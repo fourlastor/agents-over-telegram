@@ -205,6 +205,29 @@ NOT_CONNECTED_ACTION = (
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024  # The Bot API getFile limit.
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # The Bot API sendPhoto size limit.
 MAX_IMAGE_CAPTION = 1024  # The Bot API caption length limit, label header included.
+MAX_FILE_BYTES = 50 * 1024 * 1024  # The Bot API upload limit for sendDocument.
+# The file types an agent may send with file_path, by lowercase extension.
+# This guards against accidents, such as posting a .env file or a key to a
+# group. It is not a security boundary: an agent can rename or zip a file.
+TEXT_FILE_TYPES = {
+    'txt': 'text/plain', 'md': 'text/markdown', 'markdown': 'text/markdown', 'rst': 'text/plain',
+    'log': 'text/plain', 'csv': 'text/csv', 'tsv': 'text/tab-separated-values',
+    'patch': 'text/x-diff', 'diff': 'text/x-diff',
+    'json': 'application/json', 'jsonl': 'application/json', 'yaml': 'text/yaml', 'yml': 'text/yaml',
+    'toml': 'text/plain', 'xml': 'text/xml', 'html': 'text/html', 'css': 'text/css', 'svg': 'image/svg+xml',
+    'kt': 'text/plain', 'kts': 'text/plain', 'java': 'text/plain', 'gradle': 'text/plain', 'groovy': 'text/plain',
+    'scala': 'text/plain', 'swift': 'text/plain', 'm': 'text/plain', 'mm': 'text/plain',
+    'c': 'text/plain', 'h': 'text/plain', 'cc': 'text/plain', 'cpp': 'text/plain', 'hpp': 'text/plain',
+    'cs': 'text/plain', 'go': 'text/plain', 'rs': 'text/plain', 'zig': 'text/plain',
+    'py': 'text/plain', 'rb': 'text/plain', 'php': 'text/plain', 'lua': 'text/plain', 'dart': 'text/plain',
+    'js': 'text/javascript', 'mjs': 'text/javascript', 'cjs': 'text/javascript', 'ts': 'text/plain',
+    'tsx': 'text/plain', 'jsx': 'text/plain', 'vue': 'text/plain', 'svelte': 'text/plain',
+    'sh': 'text/plain', 'bash': 'text/plain', 'zsh': 'text/plain', 'fish': 'text/plain', 'ps1': 'text/plain',
+    'sql': 'text/plain', 'graphql': 'text/plain', 'proto': 'text/plain',
+}
+ARCHIVE_FILE_TYPES = {'zip': 'application/zip'}
+# A file that holds a private key is refused even when its type is allowed.
+_PRIVATE_KEY = re.compile(rb'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----')
 # What an agent reads next to an unknown send. An unknown send often did reach
 # the chat (issue 144), and a second send under a new key posts it twice.
 UNKNOWN_SEND_ACTION = (
@@ -213,6 +236,23 @@ UNKNOWN_SEND_ACTION = (
     'Another agent in the same group can also see this bot\'s messages and their ids. The operator then '
     'records the outcome with "aot resolve" (accepted with the message id, or retry); see uncertain sends in '
     'docs/OPERATIONS.md.')
+
+def _upload_name(name):
+    """The file name Telegram shows: the basename with only safe characters.
+
+    It goes into a multipart header, so quotes, line breaks and other
+    characters are replaced, and the length is bounded.
+    """
+    safe = re.sub(r'[^A-Za-z0-9._+-]', '_', name)
+    stem, _, extension = safe.rpartition('.')
+    return stem[:200] + '.' + extension[:20] if stem else safe[:200]
+
+
+def _file_mime(name):
+    """The MIME type for a stored file name, or None when its type is not on the safe list."""
+    extension = name.rsplit('.', 1)[1].lower() if '.' in name else ''
+    return TEXT_FILE_TYPES.get(extension) or ARCHIVE_FILE_TYPES.get(extension)
+
 
 def _image_type(data):
     """Classify image bytes as (send_as, extension, mime), or (None, None, None).
@@ -726,8 +766,12 @@ class Core:
                     # NULL means the built-in default.
                     db.execute(f'ALTER TABLE exchange_limits ADD COLUMN {column} INTEGER')
             # An image send stores a copy of the bytes for retries; NULL is text-only.
-            if 'image' not in {row['name'] for row in db.execute('PRAGMA table_info(outbox)')}:
+            outbox_columns = {row['name'] for row in db.execute('PRAGMA table_info(outbox)')}
+            if 'image' not in outbox_columns:
                 db.execute('ALTER TABLE outbox ADD COLUMN image TEXT')
+            # A file send keeps the name it is published under; NULL for images and text.
+            if 'file_name' not in outbox_columns:
+                db.execute('ALTER TABLE outbox ADD COLUMN file_name TEXT')
             # Reaction receive capability: NULL until first observed or probed.
             if 'bot_admin' not in binding_columns:
                 db.execute('ALTER TABLE bindings ADD COLUMN bot_admin INTEGER')
@@ -3178,6 +3222,60 @@ class Core:
         return {'data': data, 'sha256': hashlib.sha256(data).hexdigest(),
                 'send_as': send_as, 'extension': extension, 'mime': mime}
 
+    def _read_file(self, file_path):
+        """Validate one agent-provided local file for sendDocument and load its bytes.
+
+        Like _read_image, the check runs before any state is written and reads
+        only a regular file, opened once. The type must be on the safe list:
+        text and source files that are valid UTF-8, or a zip archive. A file
+        that holds a private key is refused. This is a guard against
+        accidents, not a security boundary.
+        """
+        if (not isinstance(file_path, str) or not file_path or len(file_path) > 4096
+                or '\x00' in file_path or not os.path.isabs(file_path)):
+            raise CoreError('invalid_file')
+        name = os.path.basename(file_path)
+        extension = name.rsplit('.', 1)[1].lower() if '.' in name.strip('.') else ''
+        if extension in TEXT_FILE_TYPES:
+            mime, text = TEXT_FILE_TYPES[extension], True
+        elif extension in ARCHIVE_FILE_TYPES:
+            mime, text = ARCHIVE_FILE_TYPES[extension], False
+        else:
+            raise CoreError('unsupported_file_type')
+        try:
+            fd = os.open(file_path, os.O_RDONLY | compat.O_NONBLOCK | compat.O_BINARY)
+        except OSError:
+            raise CoreError('invalid_file') from None
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise CoreError('invalid_file')
+            if info.st_size > MAX_FILE_BYTES:
+                raise CoreError('file_too_large')
+            with os.fdopen(fd, 'rb', closefd=False) as handle:
+                data = handle.read(MAX_FILE_BYTES + 1)
+        except OSError:
+            raise CoreError('invalid_file') from None
+        finally:
+            os.close(fd)
+        if len(data) > MAX_FILE_BYTES:
+            raise CoreError('file_too_large')
+        if not data:
+            raise CoreError('invalid_file')
+        if text:
+            try:
+                data.decode('utf-8')
+            except UnicodeDecodeError:
+                raise CoreError('unsupported_file_type') from None
+            if b'\x00' in data:
+                raise CoreError('unsupported_file_type')
+        elif not data.startswith(b'PK\x03\x04') and not data.startswith(b'PK\x05\x06'):
+            raise CoreError('unsupported_file_type')
+        if _PRIVATE_KEY.search(data):
+            raise CoreError('file_has_private_key')
+        return {'data': data, 'sha256': hashlib.sha256(data).hexdigest(), 'mime': mime,
+                'name': _upload_name(name)}
+
     def _store_outbox_image(self, name, data):
         """Persist the retry copy of an image under the private state directory."""
         try:
@@ -3199,12 +3297,12 @@ class Core:
 
     def _delete_outbox_image(self, name):
         # Terminal records can never be sent again; drop their retry copy.
-        if isinstance(name, str) and re.fullmatch(r'out_[0-9a-f]{24}\.(png|jpg|webp|gif)', name):
+        if isinstance(name, str) and re.fullmatch(r'out_[0-9a-f]{24}\.(png|jpg|webp|gif|file)', name):
             with contextlib.suppress(OSError):
                 (self.state_dir / 'outbox-images' / name).unlink()
 
     def send(self, client_id, text, idempotency_key, recipient=None, reply_to=None, conversation_id=None, image_path=None,
-             send_at=None):
+             send_at=None, file_path=None):
         if not isinstance(text, str) or not 1 <= len(text) <= 3500:
             raise CoreError('invalid_text')
         if not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 128:
@@ -3213,13 +3311,21 @@ class Core:
             raise CoreError('invalid_reply')
         if recipient is not None and (not isinstance(recipient, str) or len(recipient) > 100):
             raise CoreError('invalid_peer')
+        if image_path is not None and file_path is not None:
+            raise CoreError('image_and_file')
         image = self._read_image(image_path) if image_path is not None else None
+        document = self._read_file(file_path) if file_path is not None else None
+        if document is not None:
+            # A file is stored and published through the same retry copy as an image.
+            image = {**document, 'send_as': 'file', 'extension': 'file'}
         if image is not None and len(text) > MAX_IMAGE_CAPTION:
             # The label header consumes more; the exact check runs before queuing.
             raise CoreError('caption_too_long')
         # Text-only requests keep their historical hash, so old keys still match.
         parts = [text, recipient, reply_to, conversation_id]
-        if image is not None:
+        if document is not None:
+            parts.append(['file', document['sha256'], document['name']])
+        elif image is not None:
             parts.append(image['sha256'])
         now = self.clock()
         due = _send_at(send_at, now)
@@ -3298,7 +3404,7 @@ class Core:
                     # or unknown record never depends on the agent's source file.
                     self._store_outbox_image(stored_image, image['data'])
                 try:
-                    db.execute('INSERT INTO outbox(id,client_id,recipient,chat_id,thread_id,idempotency_key,request_hash,text,reply_to,conversation_id,status,image,created,updated,due) VALUES(?,?,?,?,?,?,?,?,?,?,\'queued\',?,?,?,?)', (outbox_id, client_id, recipient, binding['chat_id'], binding['thread_id'], idempotency_key, request_hash, publication, reply_to, conversation, stored_image, now, now, now if due is None else due))
+                    db.execute('INSERT INTO outbox(id,client_id,recipient,chat_id,thread_id,idempotency_key,request_hash,text,reply_to,conversation_id,status,image,file_name,created,updated,due) VALUES(?,?,?,?,?,?,?,?,?,?,\'queued\',?,?,?,?,?)', (outbox_id, client_id, recipient, binding['chat_id'], binding['thread_id'], idempotency_key, request_hash, publication, reply_to, conversation, stored_image, document['name'] if document is not None else None, now, now, now if due is None else due))
                     db.execute('UPDATE conversations SET send_count=send_count+1 WHERE id=?', (conversation,))
                     if recipient:
                         payload = {'origin': 'broker', 'kind': 'message', 'text': text, 'logical_sender': {'client_id': client_id, 'label': client['label']}, 'actual_bot': {'id': account['bot_id'], 'username': account['username']}, 'chat_id': binding['chat_id'], 'thread_id': binding['thread_id'] or None}
@@ -4086,7 +4192,12 @@ class Core:
                 if row['image']:
                     try:
                         data = (self.state_dir / 'outbox-images' / row['image']).read_bytes()
-                        send_as, _extension, mime = _image_type(data)
+                        if row['file_name']:
+                            send_as, mime = 'document', _file_mime(row['file_name'])
+                            if not data or mime is None:
+                                raise ValueError('corrupt copy')
+                        else:
+                            send_as, _extension, mime = _image_type(data)
                         if send_as is None:
                             raise ValueError('corrupt copy')
                     except (OSError, ValueError):
@@ -4105,7 +4216,7 @@ class Core:
                         else:
                             sender = self.transport.send_photo if media[1] == 'photo' else self.transport.send_document
                             response = _send_formatted(sender, row['text'], field='caption', chat_id=row['chat_id'], data=media[0],
-                                                       filename=row['image'], mime=media[2],
+                                                       filename=row['file_name'] or row['image'], mime=media[2],
                                                        thread_id=row['thread_id'] or None, reply_to=row['reply_to'])
                         if not isinstance(response, dict) or not _integer(response.get('message_id')) or response['message_id'] <= 0:
                             raise UnknownSend()

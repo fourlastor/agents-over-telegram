@@ -68,6 +68,7 @@ OWNER_ANSWER_TIMEOUT = 5
 # below the hosts' MCP tool timeouts (60 s by default in Codex) and the
 # relay's 90 s call timeout, so the agent still gets the send's outcome.
 MEDIA_SEND_TIMEOUT = 45
+MAX_MEDIA_SEND_TIMEOUT = 600
 
 
 class TelegramTransport:
@@ -253,7 +254,9 @@ class TelegramTransport:
         if reply_to is not None:
             fields["reply_parameters"] = json.dumps({"message_id": reply_to})
         body, content_type = _multipart(fields, [(field, filename, mime, bytes(data))])
-        return self._post(method, body, content_type, sending=True, timeout=MEDIA_SEND_TIMEOUT)
+        # A large file needs longer to upload: allow about 128 KiB per second on top.
+        timeout = min(MEDIA_SEND_TIMEOUT + len(data) // (128 * 1024), MAX_MEDIA_SEND_TIMEOUT)
+        return self._post(method, body, content_type, sending=True, timeout=timeout)
 
     def forward_message(self, chat_id, from_chat_id, message_id):
         """Forward one message, for example from a group to the owner's private chat."""
