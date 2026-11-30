@@ -8,6 +8,9 @@ from agents_over_telegram.mcp_server import _error_body, relayed
 from test_core import bind, env, stored_images  # noqa: F401  (env is a fixture)
 
 PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
+MP4 = b'\x00\x00\x00\x18ftypisom' + b'\x00' * 64
+MOV = b'\x00\x00\x00\x14ftypqt  ' + b'\x00' * 64
+WEBM = b'\x1a\x45\xdf\xa3' + b'\x00' * 64
 
 
 def write(tmp_path, name, data):
@@ -25,7 +28,7 @@ def test_a_source_file_is_published_as_a_document_with_its_name(env, tmp_path):
     [message] = transport.sent
     assert message['message_thread_id'] == 7
     assert message['caption'] == '[Agent: Alpha | shared bot @aot_test_bot]\nthe repro'
-    assert message['media'] == {**message['media'], 'kind': 'document', 'filename': 'Main.kt',
+    assert message['media'] == {**message['media'], 'kind': 'raw_document', 'filename': 'Main.kt',
                                 'mime': 'text/plain', 'data': b'fun main() = println("hi")\n'}
     assert stored_images(core) == []
 
@@ -45,7 +48,8 @@ def test_a_zip_archive_is_allowed(env, tmp_path):
     ('config.env', b'TOKEN=abc\n'),
     ('id_ed25519', b'key\n'),
     ('server.pem', b'cert\n'),
-    ('photo.png', PNG),  # images go through image_path
+    ('photo.png', b'not really a png'),  # media must match its extension
+    ('clip.mp4', b'not really a video'),
     ('tool.exe', b'MZ\x90\x00'),
     ('notes.txt', b'\xff\xfe not utf-8'),
     ('notes.txt', b'nul \x00 inside'),
@@ -139,3 +143,54 @@ def test_file_sends_stay_with_the_agent_and_errors_explain_themselves():
     assert called == []
     for code in ('invalid_file', 'file_too_large', 'unsupported_file_type', 'file_has_private_key', 'image_and_file'):
         assert _error_body(code)['error']['message']
+
+
+@pytest.mark.parametrize('name, data, mime', [('shot.png', PNG, 'image/png'), ('clip.mp4', MP4, 'video/mp4'),
+                                              ('clip.webm', WEBM, 'video/webm')])
+def test_images_and_videos_as_files_arrive_as_the_same_bytes(env, tmp_path, name, data, mime):
+    core, transport, _ = env
+    a, _ = bind(core, transport)
+    assert core.send(a, 'evidence', 'media', file_path=write(tmp_path, name, data))['status'] == 'sent'
+    media = transport.sent[0]['media']
+    # raw_document: Telegram is told not to convert the file into a photo or video.
+    assert (media['kind'], media['filename'], media['mime'], media['data']) == ('raw_document', name, mime, data)
+
+
+@pytest.mark.parametrize('data, mime', [(MP4, 'video/mp4'), (MOV, 'video/quicktime'), (WEBM, 'video/webm')])
+def test_a_video_is_published_as_a_playable_video(env, tmp_path, data, mime):
+    core, transport, clock = env
+    a, _ = bind(core, transport)
+    transport.outcomes = ['rate_limit']
+    result = core.send(a, 'recording', 'video', video_path=write(tmp_path, 'any-name.bin', data))
+    assert result['status'] == 'queued'
+    clock.advance(31)
+    core.flush()
+    assert core.delivery_status(a, result['outbox_id'])['status'] == 'sent'
+    media = transport.sent[-1]['media']
+    assert (media['kind'], media['mime'], media['data']) == ('video', mime, data)
+    assert stored_images(core) == []
+
+
+def test_bad_videos_are_refused(env, tmp_path):
+    core, transport, _ = env
+    a, _ = bind(core, transport)
+    with pytest.raises(CoreError, match='unsupported_video_type'):
+        core.send(a, 'x', 'v1', video_path=write(tmp_path, 'a.mp4', b'not a video'))
+    with pytest.raises(CoreError, match='invalid_video'):
+        core.send(a, 'x', 'v2', video_path=str(tmp_path / 'missing.mp4'))
+    with pytest.raises(CoreError, match='image_and_file'):
+        core.send(a, 'x', 'v3', video_path=write(tmp_path, 'b.mp4', MP4), image_path=write(tmp_path, 'b.png', PNG))
+    assert transport.sent == []
+    for code in ('invalid_video', 'video_too_large', 'unsupported_video_type'):
+        assert _error_body(code)['error']['message']
+
+
+def test_a_large_upload_is_queued_for_the_next_flush(env, tmp_path, monkeypatch):
+    from agents_over_telegram import core as core_module
+    core, transport, _ = env
+    a, _ = bind(core, transport)
+    monkeypatch.setattr(core_module, 'INLINE_UPLOAD_BYTES', 10)
+    result = core.send(a, 'big log', 'big', file_path=write(tmp_path, 'run.log', b'x' * 11))
+    assert result['status'] == 'queued' and transport.sent == []
+    core.flush()
+    assert core.delivery_status(a, result['outbox_id'])['status'] == 'sent'

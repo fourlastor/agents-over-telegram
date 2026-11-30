@@ -58,7 +58,7 @@ The agent uses these MCP tools. Each tool works only on the agent's own connecti
 | Tool | What it does |
 |---|---|
 | `messages_poll`, `messages_ack` | Read new deliveries, then confirm them after handling. |
-| `message_send` | Send a labeled message. It can reply to a message (`reply_to`) and attach one image (`image_path`: PNG, JPEG, WebP or GIF, up to 10 MB) or one file (`file_path`: text, source, patch, log or `.zip`, up to 50 MB). |
+| `message_send` | Send a labeled message. It can reply to a message (`reply_to`) and attach one image (`image_path`: PNG, JPEG, WebP or GIF, up to 10 MB) one video (`video_path`: MP4, MOV or WebM, up to 50 MB), or one file (`file_path`: text, source, patch, log, `.zip`, image or video, up to 50 MB, sent as the same bytes). |
 | `message_react` | Set or remove the bot's emoji reaction on a message in the agent's own group or topic. |
 | `messages_history` | Read captured messages from the last 24 hours. |
 | `attachment_fetch` | Download a file from an incoming message into private local state. |

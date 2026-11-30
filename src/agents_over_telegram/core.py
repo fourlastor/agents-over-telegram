@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import datetime
+import functools
 import hashlib
 import hmac
 import json
@@ -226,6 +227,12 @@ TEXT_FILE_TYPES = {
     'sql': 'text/plain', 'graphql': 'text/plain', 'proto': 'text/plain',
 }
 ARCHIVE_FILE_TYPES = {'zip': 'application/zip'}
+# Images and videos sent as files arrive as the same bytes, at full quality.
+MEDIA_FILE_TYPES = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'webp': 'image/webp',
+                    'gif': 'image/gif', 'mp4': 'video/mp4', 'm4v': 'video/mp4', 'mov': 'video/quicktime',
+                    'webm': 'video/webm'}
+MAX_VIDEO_BYTES = 50 * 1024 * 1024  # The Bot API upload limit for sendVideo.
+INLINE_UPLOAD_BYTES = 8 * 1024 * 1024  # Larger uploads are left to the next flush.
 # A file that holds a private key is refused even when its type is allowed.
 _PRIVATE_KEY = re.compile(rb'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----')
 # What an agent reads next to an unknown send. An unknown send often did reach
@@ -251,7 +258,30 @@ def _upload_name(name):
 def _file_mime(name):
     """The MIME type for a stored file name, or None when its type is not on the safe list."""
     extension = name.rsplit('.', 1)[1].lower() if '.' in name else ''
-    return TEXT_FILE_TYPES.get(extension) or ARCHIVE_FILE_TYPES.get(extension)
+    return TEXT_FILE_TYPES.get(extension) or ARCHIVE_FILE_TYPES.get(extension) or MEDIA_FILE_TYPES.get(extension)
+
+
+def _video_type(data):
+    """Classify video bytes as (extension, mime), or (None, None).
+
+    MP4 and QuickTime files start with an ftyp box; WebM starts with an EBML header.
+    """
+    if data[4:8] == b'ftyp':
+        brand = data[8:12]
+        return ('mov', 'video/quicktime') if brand == b'qt  ' else ('mp4', 'video/mp4')
+    if data.startswith(b'\x1a\x45\xdf\xa3'):
+        return 'webm', 'video/webm'
+    return None, None
+
+
+def _media_matches(extension, data):
+    """True when media bytes match the type their extension claims."""
+    if extension in ('mp4', 'm4v', 'mov'):
+        return data[4:8] == b'ftyp'
+    if extension == 'webm':
+        return _video_type(data)[0] == 'webm'
+    expected = {'png': 'png', 'jpg': 'jpg', 'jpeg': 'jpg', 'webp': 'webp', 'gif': 'gif'}[extension]
+    return _image_type(data)[1] == expected
 
 
 def _image_type(data):
@@ -3240,6 +3270,8 @@ class Core:
             mime, text = TEXT_FILE_TYPES[extension], True
         elif extension in ARCHIVE_FILE_TYPES:
             mime, text = ARCHIVE_FILE_TYPES[extension], False
+        elif extension in MEDIA_FILE_TYPES:
+            mime, text = MEDIA_FILE_TYPES[extension], None
         else:
             raise CoreError('unsupported_file_type')
         try:
@@ -3269,12 +3301,44 @@ class Core:
                 raise CoreError('unsupported_file_type') from None
             if b'\x00' in data:
                 raise CoreError('unsupported_file_type')
+        elif text is None:
+            if not _media_matches(extension, data):
+                raise CoreError('unsupported_file_type')
         elif not data.startswith(b'PK\x03\x04') and not data.startswith(b'PK\x05\x06'):
             raise CoreError('unsupported_file_type')
-        if _PRIVATE_KEY.search(data):
+        if text is not None and _PRIVATE_KEY.search(data):
             raise CoreError('file_has_private_key')
         return {'data': data, 'sha256': hashlib.sha256(data).hexdigest(), 'mime': mime,
                 'name': _upload_name(name)}
+
+    def _read_video(self, video_path):
+        """Validate one agent-provided local MP4, QuickTime or WebM video and load its bytes."""
+        if (not isinstance(video_path, str) or not video_path or len(video_path) > 4096
+                or '\x00' in video_path or not os.path.isabs(video_path)):
+            raise CoreError('invalid_video')
+        try:
+            fd = os.open(video_path, os.O_RDONLY | compat.O_NONBLOCK | compat.O_BINARY)
+        except OSError:
+            raise CoreError('invalid_video') from None
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise CoreError('invalid_video')
+            if info.st_size > MAX_VIDEO_BYTES:
+                raise CoreError('video_too_large')
+            with os.fdopen(fd, 'rb', closefd=False) as handle:
+                data = handle.read(MAX_VIDEO_BYTES + 1)
+        except OSError:
+            raise CoreError('invalid_video') from None
+        finally:
+            os.close(fd)
+        if len(data) > MAX_VIDEO_BYTES:
+            raise CoreError('video_too_large')
+        extension, mime = _video_type(data)
+        if extension is None:
+            raise CoreError('unsupported_video_type')
+        return {'data': data, 'sha256': hashlib.sha256(data).hexdigest(),
+                'send_as': 'video', 'extension': extension, 'mime': mime}
 
     def _store_outbox_image(self, name, data):
         """Persist the retry copy of an image under the private state directory."""
@@ -3297,12 +3361,12 @@ class Core:
 
     def _delete_outbox_image(self, name):
         # Terminal records can never be sent again; drop their retry copy.
-        if isinstance(name, str) and re.fullmatch(r'out_[0-9a-f]{24}\.(png|jpg|webp|gif|file)', name):
+        if isinstance(name, str) and re.fullmatch(r'out_[0-9a-f]{24}\.(png|jpg|webp|gif|mp4|mov|webm|file)', name):
             with contextlib.suppress(OSError):
                 (self.state_dir / 'outbox-images' / name).unlink()
 
     def send(self, client_id, text, idempotency_key, recipient=None, reply_to=None, conversation_id=None, image_path=None,
-             send_at=None, file_path=None):
+             send_at=None, file_path=None, video_path=None):
         if not isinstance(text, str) or not 1 <= len(text) <= 3500:
             raise CoreError('invalid_text')
         if not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 128:
@@ -3311,9 +3375,11 @@ class Core:
             raise CoreError('invalid_reply')
         if recipient is not None and (not isinstance(recipient, str) or len(recipient) > 100):
             raise CoreError('invalid_peer')
-        if image_path is not None and file_path is not None:
+        if sum(path is not None for path in (image_path, file_path, video_path)) > 1:
             raise CoreError('image_and_file')
         image = self._read_image(image_path) if image_path is not None else None
+        if video_path is not None:
+            image = self._read_video(video_path)
         document = self._read_file(file_path) if file_path is not None else None
         if document is not None:
             # A file is stored and published through the same retry copy as an image.
@@ -3325,6 +3391,8 @@ class Core:
         parts = [text, recipient, reply_to, conversation_id]
         if document is not None:
             parts.append(['file', document['sha256'], document['name']])
+        elif video_path is not None:
+            parts.append(['video', image['sha256']])
         elif image is not None:
             parts.append(image['sha256'])
         now = self.clock()
@@ -3414,7 +3482,10 @@ class Core:
                     if stored_image is not None:
                         self._delete_outbox_image(stored_image)
                     raise
-        self.flush(client_id=client_id, limit=20)
+        if image is None or len(image['data']) <= INLINE_UPLOAD_BYTES:
+            self.flush(client_id=client_id, limit=20)
+        # A large upload can outlast the host's tool call timeout, so it stays
+        # queued and the next flush sends it: the collector's, or a later poll.
         return self.delivery_status(client_id, outbox_id)
 
     def _known_reaction_target(self, db, binding, message_id):
@@ -4193,8 +4264,12 @@ class Core:
                     try:
                         data = (self.state_dir / 'outbox-images' / row['image']).read_bytes()
                         if row['file_name']:
-                            send_as, mime = 'document', _file_mime(row['file_name'])
+                            send_as, mime = 'file', _file_mime(row['file_name'])
                             if not data or mime is None:
+                                raise ValueError('corrupt copy')
+                        elif row['image'].rsplit('.', 1)[-1] in ('mp4', 'mov', 'webm'):
+                            send_as, mime = 'video', _video_type(data)[1]
+                            if mime is None:
                                 raise ValueError('corrupt copy')
                         else:
                             send_as, _extension, mime = _image_type(data)
@@ -4214,7 +4289,9 @@ class Core:
                             response = _send_formatted(self.transport.send_message, row['text'], chat_id=row['chat_id'],
                                                        thread_id=row['thread_id'] or None, reply_to=row['reply_to'])
                         else:
-                            sender = self.transport.send_photo if media[1] == 'photo' else self.transport.send_document
+                            sender = {'photo': self.transport.send_photo, 'video': self.transport.send_video,
+                                      'file': functools.partial(self.transport.send_document, raw=True)
+                                      }.get(media[1], self.transport.send_document)
                             response = _send_formatted(sender, row['text'], field='caption', chat_id=row['chat_id'], data=media[0],
                                                        filename=row['file_name'] or row['image'], mime=media[2],
                                                        thread_id=row['thread_id'] or None, reply_to=row['reply_to'])
