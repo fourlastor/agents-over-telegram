@@ -4290,8 +4290,9 @@ class Core:
                                                        thread_id=row['thread_id'] or None, reply_to=row['reply_to'])
                         else:
                             sender = {'photo': self.transport.send_photo, 'video': self.transport.send_video,
-                                      'file': functools.partial(self.transport.send_document, raw=True)
-                                      }.get(media[1], self.transport.send_document)
+                                      # Telegram turns a GIF document into a 320 px wide MP4
+                                      # (measured), so GIFs and files go out raw, unchanged.
+                                      }.get(media[1], functools.partial(self.transport.send_document, raw=True))
                             response = _send_formatted(sender, row['text'], field='caption', chat_id=row['chat_id'], data=media[0],
                                                        filename=row['file_name'] or row['image'], mime=media[2],
                                                        thread_id=row['thread_id'] or None, reply_to=row['reply_to'])
