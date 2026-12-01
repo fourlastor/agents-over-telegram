@@ -260,3 +260,28 @@ def test_only_uploads_over_ten_megabytes_wait_longer():
     transport.send_document(-100, b"x" * (SCALED_UPLOAD_BYTES + 1), raw=True)
     assert opener.timeouts[0] == MEDIA_SEND_TIMEOUT
     assert opener.timeouts[1] == MEDIA_SEND_TIMEOUT + (SCALED_UPLOAD_BYTES + 1) // (128 * 1024)
+
+
+def test_an_album_is_one_multipart_upload_with_attach_references():
+    import json as _json
+    opener = Opener(b'{"ok":true,"result":[{"message_id":9},{"message_id":10}]}')
+    transport = TelegramTransport(SECRET, opener=opener)
+    result = transport.send_media_group(-100, [("photo", b"\x89PNG", "a.png", "image/png"),
+                                               ("document", b"text", "b.txt", "text/plain")],
+                                        caption="cap", parse_mode="HTML", thread_id=4, reply_to=2)
+    assert [m["message_id"] for m in result] == [9, 10]
+    body = opener.requests[0].data
+    assert opener.requests[0].full_url.endswith("/sendMediaGroup")
+    start = body.index(b'name="media"\r\n\r\n') + len(b'name="media"\r\n\r\n')
+    media = _json.loads(body[start:body.index(b"\r\n", start)])
+    assert media == [{"type": "photo", "media": "attach://file0", "caption": "cap", "parse_mode": "HTML"},
+                     {"type": "document", "media": "attach://file1", "disable_content_type_detection": True}]
+    assert b'name="file0"; filename="a.png"' in body and b'name="file1"; filename="b.txt"' in body
+    assert b'name="message_thread_id"\r\n\r\n4\r\n' in body
+
+
+def test_an_album_answer_without_messages_is_an_unknown_send():
+    from agents_over_telegram.transport import UnknownSend
+    transport = TelegramTransport(SECRET, opener=Opener(b'{"ok":true,"result":[]}'))
+    with pytest.raises(UnknownSend):
+        transport.send_media_group(-100, [("photo", b"a", "a.png", "image/png"), ("photo", b"b", "b.png", "image/png")])

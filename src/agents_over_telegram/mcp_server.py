@@ -104,7 +104,10 @@ ERROR_MESSAGES = {
     "file_too_large": "This file is larger than Telegram's 50 MB upload limit for bots.",
     "unsupported_file_type": "This file type is not on the safe list, or its content does not match its extension. Send text or source files (UTF-8), patches, Markdown, logs, a .zip archive, or an image or video (png, jpg, webp, gif, mp4, mov, webm).",
     "file_has_private_key": "This file contains a private key, so AOT refuses to send it.",
-    "image_and_file": "Pass only one of image_path, video_path and file_path.",
+    "image_and_file": "Pass only one of image_path, video_path, file_path and attachments.",
+    "invalid_attachments": "attachments must be a list of 2 to 10 items, each {path, kind} with kind photo, video or document.",
+    "gif_in_album": "Telegram takes no GIF as an album photo; give it kind document.",
+    "attachments_too_large": "All attachments of one send together must be at most 50 MB.",
     "invalid_video": "video_path must be an absolute path to a readable regular video file.",
     "video_too_large": "This video is larger than Telegram's 50 MB upload limit for bots.",
     "unsupported_video_type": "This video type is not allowed; use an MP4, QuickTime (.mov) or WebM file.",
@@ -202,7 +205,7 @@ TOOLS = (
         "delivery_ids": {"type": "array", "items": _string(), "minItems": 1, "maxItems": 50, "uniqueItems": True},
         "lease_token": _string(128),
     }, ("delivery_ids", "lease_token")), destructive=True, idempotent=True),
-    _tool("message_send", "Publish a message labeled as this logical agent through the owner's actual shared bot. To reach a specific agent in the group, @-mention its bot or pass reply_to with one of its messages: agents may receive only messages addressed to them, so a plain name does not reach them. The text may use a small Markdown subset, which Telegram shows formatted: `code`, ``` code blocks, **bold**, *italic*, ~~strikethrough~~, [links](https://example.com), # headings (shown bold) and - bullets. Other Markdown, such as tables, is shown as written. Reuse the same idempotency key for the same intent. An optional recipient must be an owner-authorized logical peer. Optionally attach one local image with image_path: an absolute path to a regular PNG, JPEG, WebP or GIF file of at most 10 MB. It is published as a photo, or as a document for a GIF, with text as its caption; the caption, agent label included, is limited to 1024 characters. Or attach one local file with file_path: an absolute path to a file of at most 50 MB, published as a document with text as its caption. Only a safe list of types is allowed: text and source files in UTF-8 (for example .txt, .md, .kt, .py, .json, .patch, .diff, .log), .zip archives, and images and videos (png, jpg, webp, gif, mp4, mov, webm); a text file that holds a private key is refused. A file arrives as the same bytes, so use it for full-quality screenshots and recordings. Or attach one video that people can play in the chat with video_path: an MP4, QuickTime or WebM file of at most 50 MB. Pass only one of image_path, video_path and file_path. An unknown outcome means the message may already be in the chat: never send it again under a new idempotency key; a human checks the chat and the operator records the outcome. If the call itself fails or times out, treat the send as unknown too: repeat it only with the same idempotency key, which returns its recorded outcome instead of sending again. To send later, pass send_at: an ISO 8601 time with a UTC offset (for example 2026-11-24T09:00:00+01:00), at most 7 days ahead. The message is stored as queued and AOT's collector sends it at that time, also when no agent session is running; a time in the past sends at once. Not with recipient. Limits count the message when it is queued.", _schema({
+    _tool("message_send", "Publish a message labeled as this logical agent through the owner's actual shared bot. To reach a specific agent in the group, @-mention its bot or pass reply_to with one of its messages: agents may receive only messages addressed to them, so a plain name does not reach them. The text may use a small Markdown subset, which Telegram shows formatted: `code`, ``` code blocks, **bold**, *italic*, ~~strikethrough~~, [links](https://example.com), # headings (shown bold) and - bullets. Other Markdown, such as tables, is shown as written. Reuse the same idempotency key for the same intent. An optional recipient must be an owner-authorized logical peer. Optionally attach one local image with image_path: an absolute path to a regular PNG, JPEG, WebP or GIF file of at most 10 MB. It is published as a photo, or as a document for a GIF, with text as its caption; the caption, agent label included, is limited to 1024 characters. Or attach one local file with file_path: an absolute path to a file of at most 50 MB, published as a document with text as its caption. Only a safe list of types is allowed: text and source files in UTF-8 (for example .txt, .md, .kt, .py, .json, .patch, .diff, .log), .zip archives, and images and videos (png, jpg, webp, gif, mp4, mov, webm); a text file that holds a private key is refused. A file arrives as the same bytes, so use it for full-quality screenshots and recordings. Or attach one video that people can play in the chat with video_path: an MP4, QuickTime or WebM file of at most 50 MB. To post several files as one album, pass attachments: 2 to 10 items, each {path, kind} with kind photo (PNG, JPEG or WebP), video (MP4, MOV or WebM) or document (the file_path safe list), at most 50 MB together, with text as the album caption. Photos and videos share one album. Documents cannot be in the same album as photos or videos, so a mixed list is posted as two messages: the photo and video album with the text, then the documents; the result then has a documents field with the second post's status. Pass only one of image_path, video_path, file_path and attachments. An unknown outcome means the message may already be in the chat: never send it again under a new idempotency key; a human checks the chat and the operator records the outcome. If the call itself fails or times out, treat the send as unknown too: repeat it only with the same idempotency key, which returns its recorded outcome instead of sending again. To send later, pass send_at: an ISO 8601 time with a UTC offset (for example 2026-11-24T09:00:00+01:00), at most 7 days ahead. The message is stored as queued and AOT's collector sends it at that time, also when no agent session is running; a time in the past sends at once. Not with recipient. Limits count the message when it is queued.", _schema({
         "text": _string(3500), "idempotency_key": _string(),
         "recipient": _string(100),
         "reply_to": {"type": "integer", "minimum": 1},
@@ -210,6 +213,10 @@ TOOLS = (
         "image_path": {"type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^/"},
         "file_path": {"type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^/"},
         "video_path": {"type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^/"},
+        "attachments": {"type": "array", "minItems": 2, "maxItems": 10, "items": {
+            "type": "object", "additionalProperties": False, "required": ["path", "kind"],
+            "properties": {"path": {"type": "string", "minLength": 1, "maxLength": 4096, "pattern": "^/"},
+                           "kind": {"type": "string", "enum": ["photo", "video", "document"]}}}},
         "send_at": _string(64),
     }, ("text", "idempotency_key")), destructive=True, idempotent=True, open_world=True),
     _tool("message_react", "Set or remove the shared bot's reaction on one message in this agent's own bound group or topic. Pass exactly one standard emoji Telegram allows for bots (connection_status lists the rule; variation-selector forms are accepted), or an empty emoji to remove the bot's reaction. The message id must belong to a message captured or published in that destination. Reactions post no message, never count toward any message send limit and carry their own per-agent limit. Reuse the same idempotency key for the same intent; unknown outcomes need private operator recovery.", _schema({
@@ -512,7 +519,8 @@ def _dispatch(core: Any, client_id: str, name: str, arguments: dict[str, Any],
                          recipient=arguments.get("recipient"), reply_to=arguments.get("reply_to"),
                          conversation_id=arguments.get("conversation_id"),
                          image_path=arguments.get("image_path"), send_at=arguments.get("send_at"),
-                         file_path=arguments.get("file_path"), video_path=arguments.get("video_path"))
+                         file_path=arguments.get("file_path"), video_path=arguments.get("video_path"),
+                         attachments=arguments.get("attachments"))
     if name == "message_react":
         return core.react(client_id, arguments["message_id"], arguments.get("emoji"),
                           arguments["idempotency_key"])
@@ -563,7 +571,7 @@ def relayed(forward: Any, name: str, arguments: dict[str, Any], client_file: Any
     if forward is None:
         return None
     if name == "message_send" and (arguments.get("image_path") or arguments.get("file_path")
-                                    or arguments.get("video_path")):
+                                    or arguments.get("video_path") or arguments.get("attachments")):
         # The image or file is read by whoever runs the send. The agent may reach
         # files the collector's service cannot (macOS privacy folders), so
         # image sends stay with the agent.

@@ -233,6 +233,8 @@ MEDIA_FILE_TYPES = {'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg
                     'webm': 'video/webm'}
 MAX_VIDEO_BYTES = 50 * 1024 * 1024  # The Bot API upload limit for sendVideo.
 INLINE_UPLOAD_BYTES = 8 * 1024 * 1024  # Larger uploads are left to the next flush.
+MAX_ALBUM_BYTES = 50 * 1024 * 1024  # All attachments of one send together.
+ALBUM_KINDS = ('photo', 'video', 'document')
 # A file that holds a private key is refused even when its type is allowed.
 _PRIVATE_KEY = re.compile(rb'-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----')
 # What an agent reads next to an unknown send. An unknown send often did reach
@@ -243,6 +245,20 @@ UNKNOWN_SEND_ACTION = (
     'Another agent in the same group can also see this bot\'s messages and their ids. The operator then '
     'records the outcome with "aot resolve" (accepted with the message id, or retry); see uncertain sends in '
     'docs/OPERATIONS.md.')
+
+# The idempotency key of the documents post that a mixed attachments list
+# splits off. Agent keys are text, so this prefix cannot come from a normal key.
+ALBUM_PART_KEY = '\x00documents\x00'
+
+
+def _album(row):
+    """The album items stored on an outbox row, or an empty list."""
+    try:
+        value = json.loads(row['album']) if row['album'] else []
+    except (IndexError, KeyError, TypeError, ValueError):
+        return []
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
 
 def _owner_conversation(conversation_id):
     """True for a private-chat conversation with the owner (notices, replies, approvals).
@@ -811,6 +827,9 @@ class Core:
             # A file send keeps the name it is published under; NULL for images and text.
             if 'file_name' not in outbox_columns:
                 db.execute('ALTER TABLE outbox ADD COLUMN file_name TEXT')
+            # An album send keeps its items as JSON; NULL for everything else.
+            if 'album' not in outbox_columns:
+                db.execute('ALTER TABLE outbox ADD COLUMN album TEXT')
             # Reaction receive capability: NULL until first observed or probed.
             if 'bot_admin' not in binding_columns:
                 db.execute('ALTER TABLE bindings ADD COLUMN bot_admin INTEGER')
@@ -3066,16 +3085,16 @@ class Core:
     def disconnect(self, client_id):
         with self._tx() as db:
             self._client(db, client_id)
-            images = [row['image'] for row in db.execute(
-                'SELECT image FROM outbox WHERE status=\'queued\' AND (client_id=? OR recipient=?) AND image IS NOT NULL', (client_id, client_id))]
+            images = db.execute(
+                'SELECT image,album FROM outbox WHERE status=\'queued\' AND (client_id=? OR recipient=?) AND (image IS NOT NULL OR album IS NOT NULL)', (client_id, client_id)).fetchall()
             db.execute('UPDATE outbox SET status=\'rejected\',error=\'client_revoked\',updated=? WHERE status=\'queued\' AND (client_id=? OR recipient=?)', (self.clock(), client_id, client_id))
             db.execute('UPDATE reaction_outbox SET status=\'rejected\',error=\'client_revoked\',updated=? WHERE status=\'queued\' AND client_id=?', (self.clock(), client_id))
             db.execute('UPDATE owner_outbox SET status=\'rejected\',error=\'client_revoked\',updated=? WHERE status=\'queued\' AND client_id=?', (self.clock(), client_id))
             db.execute('UPDATE bindings SET connected=0 WHERE client_id=?', (client_id,))
             db.execute('UPDATE clients SET active=0 WHERE id=?', (client_id,))
             db.execute('UPDATE pairings SET consumed=1 WHERE client_id=?', (client_id,))
-        for image in images:
-            self._delete_outbox_image(image)
+        for row in images:
+            self._delete_outbox_copies(row)
         return {'client_id': client_id, 'connected': False, 'revoked': True, 'queued_work_preserved': True}
 
     def _conversation_send_limit(self, db, conversation_id, now, limits):
@@ -3374,14 +3393,56 @@ class Core:
                 partial.unlink()
             raise
 
+    def _delete_outbox_copies(self, row):
+        """Delete every retry copy of one outbox row: its image or its album items."""
+        self._delete_outbox_image(row['image'])
+        for item in _album(row):
+            self._delete_outbox_image(item.get('copy'))
+
+    def _read_attachments(self, attachments):
+        """Validate an attachments list and split it into the posts it becomes.
+
+        Photos and videos share one album; documents go in another, because
+        Telegram does not mix them. Each item gets the checks of image_path,
+        video_path or file_path. Returns a list of one or two parts, each a
+        list of items in the given order.
+        """
+        if not isinstance(attachments, list) or not 2 <= len(attachments) <= 10:
+            raise CoreError('invalid_attachments')
+        items, total = [], 0
+        for entry in attachments:
+            if (not isinstance(entry, dict) or set(entry) - {'path', 'kind'}
+                    or entry.get('kind') not in ALBUM_KINDS):
+                raise CoreError('invalid_attachments')
+            kind, path = entry['kind'], entry.get('path')
+            if kind == 'photo':
+                read = self._read_image(path)
+                if read['send_as'] != 'photo':
+                    # Telegram takes no GIF as an album photo.
+                    raise CoreError('gif_in_album')
+                item = {'kind': kind, 'extension': read['extension'], 'mime': read['mime'], 'name': None}
+            elif kind == 'video':
+                read = self._read_video(path)
+                item = {'kind': kind, 'extension': read['extension'], 'mime': read['mime'], 'name': None}
+            else:
+                read = self._read_file(path)
+                item = {'kind': kind, 'extension': 'file', 'mime': read['mime'], 'name': read['name']}
+            total += len(read['data'])
+            if total > MAX_ALBUM_BYTES:
+                raise CoreError('attachments_too_large')
+            items.append({**item, 'data': read['data'], 'sha256': read['sha256']})
+        media = [item for item in items if item['kind'] != 'document']
+        documents = [item for item in items if item['kind'] == 'document']
+        return [part for part in (media, documents) if part]
+
     def _delete_outbox_image(self, name):
         # Terminal records can never be sent again; drop their retry copy.
-        if isinstance(name, str) and re.fullmatch(r'out_[0-9a-f]{24}\.(png|jpg|webp|gif|mp4|mov|webm|file)', name):
+        if isinstance(name, str) and re.fullmatch(r'out_[0-9a-f]{24}(-[0-9])?\.(png|jpg|webp|gif|mp4|mov|webm|file)', name):
             with contextlib.suppress(OSError):
                 (self.state_dir / 'outbox-images' / name).unlink()
 
     def send(self, client_id, text, idempotency_key, recipient=None, reply_to=None, conversation_id=None, image_path=None,
-             send_at=None, file_path=None, video_path=None):
+             send_at=None, file_path=None, video_path=None, attachments=None):
         if not isinstance(text, str) or not 1 <= len(text) <= 3500:
             raise CoreError('invalid_text')
         if not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 128:
@@ -3390,8 +3451,11 @@ class Core:
             raise CoreError('invalid_reply')
         if recipient is not None and (not isinstance(recipient, str) or len(recipient) > 100):
             raise CoreError('invalid_peer')
-        if sum(path is not None for path in (image_path, file_path, video_path)) > 1:
+        if sum(path is not None for path in (image_path, file_path, video_path, attachments)) > 1:
             raise CoreError('image_and_file')
+        album_parts = self._read_attachments(attachments) if attachments is not None else None
+        if album_parts is not None and len(text) > MAX_IMAGE_CAPTION:
+            raise CoreError('caption_too_long')
         image = self._read_image(image_path) if image_path is not None else None
         if video_path is not None:
             image = self._read_video(video_path)
@@ -3404,7 +3468,10 @@ class Core:
             raise CoreError('caption_too_long')
         # Text-only requests keep their historical hash, so old keys still match.
         parts = [text, recipient, reply_to, conversation_id]
-        if document is not None:
+        if album_parts is not None:
+            parts.append(['attachments', [[item['kind'], item['sha256'], item['name']]
+                                          for part in album_parts for item in part]])
+        elif document is not None:
             parts.append(['file', document['sha256'], document['name']])
         elif video_path is not None:
             parts.append(['video', image['sha256']])
@@ -3479,29 +3546,58 @@ class Core:
                 peer = db.execute('SELECT * FROM peer_commands WHERE client_id=?', (client_id,)).fetchone() if recipient is None else None
                 if peer:
                     publication = f'/{peer["command"]}@{peer["bot_username"]}\n' + publication
-                if image is not None and len(publication) > MAX_IMAGE_CAPTION:
+                if (image is not None or album_parts is not None) and len(publication) > MAX_IMAGE_CAPTION:
                     raise CoreError('caption_too_long')
                 stored_image = outbox_id + '.' + image['extension'] if image is not None else None
-                if stored_image is not None:
-                    # The retry copy is written before the row exists, so a queued
-                    # or unknown record never depends on the agent's source file.
-                    self._store_outbox_image(stored_image, image['data'])
+                # One row per post: a mixed list becomes the media album, with the
+                # text, then the documents, under the agent label alone.
+                rows = []
+                for number, part in enumerate(album_parts or []):
+                    row_id = outbox_id if number == 0 else 'out_' + secrets.token_hex(12)
+                    album = [{'copy': f'{row_id}-{index}.{item["extension"]}', 'kind': item['kind'],
+                              'mime': item['mime'], 'name': item['name']} for index, item in enumerate(part)]
+                    caption = publication if number == 0 else publication[:len(publication) - len(text) - 1]
+                    key = idempotency_key if number == 0 else ALBUM_PART_KEY + idempotency_key
+                    rows.append((row_id, key, caption, album, part))
+                stored = [stored_image] if stored_image is not None else []
                 try:
-                    db.execute('INSERT INTO outbox(id,client_id,recipient,chat_id,thread_id,idempotency_key,request_hash,text,reply_to,conversation_id,status,image,file_name,created,updated,due) VALUES(?,?,?,?,?,?,?,?,?,?,\'queued\',?,?,?,?,?)', (outbox_id, client_id, recipient, binding['chat_id'], binding['thread_id'], idempotency_key, request_hash, publication, reply_to, conversation, stored_image, document['name'] if document is not None else None, now, now, now if due is None else due))
-                    db.execute('UPDATE conversations SET send_count=send_count+1 WHERE id=?', (conversation,))
+                    # The retry copies are written before the rows exist, so a queued
+                    # or unknown record never depends on the agent's source files.
+                    if stored_image is not None:
+                        self._store_outbox_image(stored_image, image['data'])
+                    for row_id, key, caption, album, part in rows:
+                        for entry, item in zip(album, part):
+                            stored.append(entry['copy'])
+                            self._store_outbox_image(entry['copy'], item['data'])
+                    if not rows:
+                        db.execute('INSERT INTO outbox(id,client_id,recipient,chat_id,thread_id,idempotency_key,request_hash,text,reply_to,conversation_id,status,image,file_name,created,updated,due) VALUES(?,?,?,?,?,?,?,?,?,?,\'queued\',?,?,?,?,?)', (outbox_id, client_id, recipient, binding['chat_id'], binding['thread_id'], idempotency_key, request_hash, publication, reply_to, conversation, stored_image, document['name'] if document is not None else None, now, now, now if due is None else due))
+                    for number, (row_id, key, caption, album, _part) in enumerate(rows):
+                        # The documents post replies to nothing: it follows the album.
+                        db.execute('INSERT INTO outbox(id,client_id,recipient,chat_id,thread_id,idempotency_key,request_hash,text,reply_to,conversation_id,status,album,created,updated,due) VALUES(?,?,?,?,?,?,?,?,?,?,\'queued\',?,?,?,?)', (row_id, client_id, recipient, binding['chat_id'], binding['thread_id'], key, request_hash, caption, reply_to if number == 0 else None, conversation, json.dumps(album), now, now, now if due is None else due))
+                    db.execute('UPDATE conversations SET send_count=send_count+? WHERE id=?', (max(1, len(rows)), conversation))
                     if recipient:
                         payload = {'origin': 'broker', 'kind': 'message', 'text': text, 'logical_sender': {'client_id': client_id, 'label': client['label']}, 'actual_bot': {'id': account['bot_id'], 'username': account['username']}, 'chat_id': binding['chat_id'], 'thread_id': binding['thread_id'] or None}
                         self._enqueue(db, recipient, 'broker:' + outbox_id, payload, conversation, now, outbox_id,
                                       overflow='raise')
                 except BaseException:
-                    if stored_image is not None:
-                        self._delete_outbox_image(stored_image)
+                    for name in stored:
+                        self._delete_outbox_image(name)
                     raise
-        if image is None or len(image['data']) <= INLINE_UPLOAD_BYTES:
+        size = len(image['data']) if image is not None else 0
+        size += sum(len(item['data']) for part in album_parts or [] for item in part)
+        if size <= INLINE_UPLOAD_BYTES:
             self.flush(client_id=client_id, limit=20)
         # A large upload can outlast the host's tool call timeout, so it stays
         # queued and the next flush sends it: the collector's, or a later poll.
-        return self.delivery_status(client_id, outbox_id)
+        status = self.delivery_status(client_id, outbox_id)
+        if album_parts is not None and len(album_parts) > 1:
+            with self._db() as db:
+                part = db.execute('SELECT id FROM outbox WHERE client_id=? AND idempotency_key=?',
+                                  (client_id, ALBUM_PART_KEY + idempotency_key)).fetchone()
+            if part is not None:
+                # The documents were posted separately; report both posts.
+                status['documents'] = self.delivery_status(client_id, part['id'])
+        return status
 
     def _known_reaction_target(self, db, binding, message_id):
         """True when the message id was captured or published in this destination.
@@ -4275,7 +4371,23 @@ class Core:
                 media = None
                 local_reject = None
                 migrated_to = None
-                if row['image']:
+                album = _album(row)
+                if album:
+                    try:
+                        parts = []
+                        for item in album:
+                            if (item.get('kind') not in ALBUM_KINDS or not isinstance(item.get('copy'), str)
+                                    or not isinstance(item.get('mime'), str)):
+                                raise ValueError('corrupt album')
+                            data = (self.state_dir / 'outbox-images' / item['copy']).read_bytes()
+                            if not data:
+                                raise ValueError('corrupt copy')
+                            parts.append((item['kind'], data, item.get('name') or item['copy'], item['mime']))
+                    except (OSError, ValueError):
+                        local_reject = 'outbox_image_unavailable'
+                    else:
+                        media = (parts, 'album', None)
+                elif row['image']:
                     try:
                         data = (self.state_dir / 'outbox-images' / row['image']).read_bytes()
                         if row['file_name']:
@@ -4302,6 +4414,20 @@ class Core:
                     try:
                         if media is None:
                             response = _send_formatted(self.transport.send_message, row['text'], chat_id=row['chat_id'],
+                                                       thread_id=row['thread_id'] or None, reply_to=row['reply_to'])
+                        elif media[1] == 'album' and len(media[0]) > 1:
+                            response = _send_formatted(self.transport.send_media_group, row['text'], field='caption',
+                                                       chat_id=row['chat_id'], items=media[0],
+                                                       thread_id=row['thread_id'] or None, reply_to=row['reply_to'])
+                            # One message per item; the first one stands for the album.
+                            response = response[0] if isinstance(response, list) and response else None
+                        elif media[1] == 'album':
+                            # A split-off part can hold one item, which is no album.
+                            kind, data, name, mime = media[0][0]
+                            sender = {'photo': self.transport.send_photo, 'video': self.transport.send_video
+                                      }.get(kind, functools.partial(self.transport.send_document, raw=True))
+                            response = _send_formatted(sender, row['text'], field='caption', chat_id=row['chat_id'],
+                                                       data=data, filename=name, mime=mime,
                                                        thread_id=row['thread_id'] or None, reply_to=row['reply_to'])
                         else:
                             sender = {'photo': self.transport.send_photo, 'video': self.transport.send_video,
@@ -4344,9 +4470,9 @@ class Core:
                         self._follow_send_migration(db, row, migrated_to)
                     if error == 'rate_limited':
                         db.execute('INSERT INTO rate_limits(scope,next_at) VALUES(\'bot\',?) ON CONFLICT(scope) DO UPDATE SET next_at=max(next_at,excluded.next_at)', (due,))
-                if status in ('sent', 'rejected') and row['image']:
+                if status in ('sent', 'rejected') and (row['image'] or row['album']):
                     # An unknown record keeps its copy: an operator retry sends it again.
-                    self._delete_outbox_image(row['image'])
+                    self._delete_outbox_copies(row)
             reacted = self._flush_reactions(reactions)
             notified = self._flush_owner_notes(notes)
             return {'status': 'ok', 'attempted': attempted, 'reactions': reacted, 'owner_notifications': notified}
@@ -4529,7 +4655,7 @@ class Core:
                 result = db.execute(f'SELECT * FROM {table} WHERE id=?', (outbox_id,)).fetchone()
                 resolved = {'outbox': self._outbox_status, 'reaction_outbox': self._reaction_status,
                             'owner_outbox': self._owner_status}[table](result)
-            if table == 'outbox' and resolution in ('accepted', 'cancel') and row['image']:
+            if table == 'outbox' and resolution in ('accepted', 'cancel') and (row['image'] or row['album']):
                 # Terminal: no later attempt can need the copy again. A retry keeps it.
-                self._delete_outbox_image(row['image'])
+                self._delete_outbox_copies(row)
             return resolved
