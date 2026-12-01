@@ -68,6 +68,8 @@ OWNER_ANSWER_TIMEOUT = 5
 # below the hosts' MCP tool timeouts (60 s by default in Codex) and the
 # relay's 90 s call timeout, so the agent still gets the send's outcome.
 MEDIA_SEND_TIMEOUT = 45
+MAX_MEDIA_SEND_TIMEOUT = 600
+SCALED_UPLOAD_BYTES = 10 * 1024 * 1024
 
 
 class TelegramTransport:
@@ -236,14 +238,27 @@ class TelegramTransport:
                                 mime=mime, thread_id=thread_id, reply_to=reply_to, parse_mode=parse_mode)
 
     def send_document(self, chat_id, data, *, caption=None, filename="document.bin",
-                      mime="application/octet-stream", thread_id=None, reply_to=None, parse_mode=None):
-        """Upload one local file as a document; caption length is the caller's duty."""
+                      mime="application/octet-stream", thread_id=None, reply_to=None, parse_mode=None, raw=False):
+        """Upload one local file as a document; caption length is the caller's duty.
+
+        With raw, Telegram is asked not to detect the content type, so the file
+        arrives as the same bytes and not as a converted photo or video.
+        """
+        extra = {"disable_content_type_detection": "true"} if raw else {}
         return self._send_media("sendDocument", "document", chat_id, data, caption=caption, filename=filename,
-                                mime=mime, thread_id=thread_id, reply_to=reply_to, parse_mode=parse_mode)
+                                mime=mime, thread_id=thread_id, reply_to=reply_to, parse_mode=parse_mode,
+                                extra=extra)
+
+    def send_video(self, chat_id, data, *, caption=None, filename="video.mp4",
+                   mime="video/mp4", thread_id=None, reply_to=None, parse_mode=None):
+        """Upload one local video that people can play in the chat."""
+        return self._send_media("sendVideo", "video", chat_id, data, caption=caption, filename=filename,
+                                mime=mime, thread_id=thread_id, reply_to=reply_to, parse_mode=parse_mode,
+                                extra={"supports_streaming": "true"})
 
     def _send_media(self, method, field, chat_id, data, *, caption, filename, mime, thread_id, reply_to,
-                    parse_mode=None):
-        fields = {"chat_id": str(chat_id)}
+                    parse_mode=None, extra=None):
+        fields = {"chat_id": str(chat_id), **(extra or {})}
         if caption:
             fields["caption"] = caption
             if parse_mode is not None:
@@ -253,7 +268,13 @@ class TelegramTransport:
         if reply_to is not None:
             fields["reply_parameters"] = json.dumps({"message_id": reply_to})
         body, content_type = _multipart(fields, [(field, filename, mime, bytes(data))])
-        return self._post(method, body, content_type, sending=True, timeout=MEDIA_SEND_TIMEOUT)
+        # Up to 10 MB keeps the fixed timeout, which stays under hosts' 60 s tool
+        # timeouts. Core sends larger files only from a later flush, never inline,
+        # so they may wait about one more second for each 128 KiB.
+        timeout = MEDIA_SEND_TIMEOUT
+        if len(data) > SCALED_UPLOAD_BYTES:
+            timeout = min(MEDIA_SEND_TIMEOUT + len(data) // (128 * 1024), MAX_MEDIA_SEND_TIMEOUT)
+        return self._post(method, body, content_type, sending=True, timeout=timeout)
 
     def forward_message(self, chat_id, from_chat_id, message_id):
         """Forward one message, for example from a group to the owner's private chat."""
@@ -414,8 +435,13 @@ class FakeTransport:
         return self._send_media("photo", chat_id, data, caption, filename, mime, thread_id, reply_to, parse_mode)
 
     def send_document(self, chat_id, data, *, caption=None, filename=None, mime=None,
-                      thread_id=None, reply_to=None, parse_mode=None):
-        return self._send_media("document", chat_id, data, caption, filename, mime, thread_id, reply_to, parse_mode)
+                      thread_id=None, reply_to=None, parse_mode=None, raw=False):
+        return self._send_media("raw_document" if raw else "document", chat_id, data, caption, filename, mime,
+                                thread_id, reply_to, parse_mode)
+
+    def send_video(self, chat_id, data, *, caption=None, filename=None, mime=None,
+                   thread_id=None, reply_to=None, parse_mode=None):
+        return self._send_media("video", chat_id, data, caption, filename, mime, thread_id, reply_to, parse_mode)
 
     def _outcome(self, parse_mode):
         if self.outcomes and self.outcomes[0] == "bad_entities":
@@ -613,8 +639,13 @@ class FileFakeTransport:
         return self._send_media("photo", chat_id, data, caption, filename, mime, thread_id, reply_to)
 
     def send_document(self, chat_id, data, *, caption=None, filename=None, mime=None,
-                      thread_id=None, reply_to=None, parse_mode=None):
-        return self._send_media("document", chat_id, data, caption, filename, mime, thread_id, reply_to)
+                      thread_id=None, reply_to=None, parse_mode=None, raw=False):
+        return self._send_media("raw_document" if raw else "document", chat_id, data, caption, filename, mime,
+                                thread_id, reply_to)
+
+    def send_video(self, chat_id, data, *, caption=None, filename=None, mime=None,
+                   thread_id=None, reply_to=None, parse_mode=None):
+        return self._send_media("video", chat_id, data, caption, filename, mime, thread_id, reply_to)
 
     def _send_media(self, kind, chat_id, data, caption, filename, mime, thread_id, reply_to):
         payload = bytes(data)

@@ -643,7 +643,7 @@ def test_image_send_gif_as_document_and_content_hashed_idempotency(env, tmp_path
     a, _ = bind(core, transport)
     result = core.send(a, 'animation', 'gif-1', image_path=image_file(tmp_path, GIF, 'loop.bin'))
     assert result['status'] == 'sent'
-    assert transport.sent[0]['media']['kind'] == 'document'
+    assert transport.sent[0]['media']['kind'] == 'raw_document'
     assert transport.sent[0]['media']['filename'].endswith('.gif')
     assert transport.sent[0]['media']['mime'] == 'image/gif'
     repeated = core.send(a, 'animation', 'gif-1', image_path=image_file(tmp_path, GIF, 'same-bytes.bin'))
