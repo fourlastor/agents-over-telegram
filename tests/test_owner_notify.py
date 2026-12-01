@@ -772,3 +772,58 @@ def test_collect_without_a_queued_answer_leaves_the_sender_lock_free(env, monkey
     private(transport, 'hello')
     core.collect()
     assert 'sender' not in taken
+
+
+def group_reply(transport, text, reply_to, sender=OWNER):
+    number = max((u['update_id'] for u in transport.updates), default=0) + 1
+    transport.updates.append({'update_id': number, 'message': {
+        'message_id': 700 + number, 'chat': {'id': GROUP, 'type': 'supergroup', 'title': 'Test group'},
+        'from': {'id': sender, 'is_bot': False, 'username': 'participant'}, 'text': text,
+        'reply_to_message': {'message_id': reply_to, 'chat': {'id': GROUP, 'type': 'supergroup'},
+                             'from': {'id': transport.bot_id, 'is_bot': True, 'username': transport.username},
+                             'text': 'earlier'}}})
+
+
+def test_a_group_send_never_continues_an_owner_conversation(env):
+    core, transport, _ = env
+    sender = bind(core, transport)
+    notice = core.owner_notify(sender, 'Approve?', 'n1')
+    private_reply(transport, 'Yes', notice['message_id'])
+    core.collect()
+    core.poll(sender)
+    # The owner's private reply is the newest delivery, but a group send
+    # without reply_to must not take its private-chat conversation.
+    sent = core.send(sender, 'Shipped', 'g1')
+    assert not sent['conversation_id'].startswith('owner:')
+
+
+def test_a_group_reply_to_a_send_tagged_with_an_owner_conversation_starts_its_own(env):
+    core, transport, _ = env
+    sender = bind(core, transport)
+    notice = core.owner_notify(sender, 'Approve?', 'n1')
+    private_reply(transport, 'Yes', notice['message_id'])
+    core.collect()
+    core.poll(sender)
+    owner_conversation = f'owner:{sender}:{notice["notify_id"]}'
+    # Sends made before the fix carry the owner conversation.
+    legacy = core.send(sender, 'Shipped', 'g1', conversation_id=owner_conversation)
+    assert legacy['conversation_id'] == owner_conversation
+    group_reply(transport, 'Nice', legacy['message_id'])
+    core.collect()
+    [delivery] = core.poll(sender)['deliveries']
+    assert delivery['text'] == 'Nice'
+    assert not delivery['conversation_id'].startswith('owner')
+
+
+def test_a_group_send_skips_group_deliveries_tagged_with_an_owner_conversation(env):
+    core, transport, _ = env
+    sender = bind(core, transport)
+    notice = core.owner_notify(sender, 'Approve?', 'n1')
+    private_reply(transport, 'Yes', notice['message_id'])
+    core.collect()
+    core.poll(sender)
+    with core._tx() as db:
+        # A group delivery that took the owner ID before the fix is the newest one.
+        db.execute("UPDATE inbox SET conversation_id=? WHERE client_id=?",
+                   (f'owner:{sender}:{notice["notify_id"]}', sender))
+    assert not core.send(sender, 'Shipped', 'g1')['conversation_id'].startswith('owner')
