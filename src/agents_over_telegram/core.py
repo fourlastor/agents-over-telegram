@@ -247,7 +247,8 @@ UNKNOWN_SEND_ACTION = (
     'docs/OPERATIONS.md.')
 
 # The idempotency key of the documents post that a mixed attachments list
-# splits off. Agent keys are text, so this prefix cannot come from a normal key.
+# splits off. An agent key would need these NUL bytes to match it, and such a
+# key could then only conflict with the agent's own album.
 ALBUM_PART_KEY = '\x00documents\x00'
 
 
@@ -1376,24 +1377,25 @@ class Core:
             return self._limits(db)
 
     @staticmethod
-    def _window_usage(stamps, limit, window):
+    def _window_usage(stamps, limit, window, need=1):
         """Count reservations in a rolling window, newest first.
 
-        Returns the count and, when the window is full, the time the newest
-        limit-th reservation expires so that one more send fits.
+        Returns the count and, when ``need`` more sends do not fit, the time
+        enough reservations expire for them to fit.
         """
-        return len(stamps), (stamps[limit - 1] + window if len(stamps) >= limit else None)
+        free = limit - need  # Reservations that may stay while the new ones fit.
+        return len(stamps), (stamps[free] + window if len(stamps) > free >= 0 else None)
 
-    def _bot_pair_usage(self, db, client_id, sender_id, now, limits):
+    def _bot_pair_usage(self, db, client_id, sender_id, now, limits, need=1):
         window = limits['pair_window_seconds']
         stamps = [r[0] for r in db.execute('''SELECT o.created FROM bot_exchange_members p
             JOIN outbox o ON o.conversation_id=p.conversation_id
             WHERE p.client_id=? AND p.sender_id=? AND o.created>?
             ORDER BY o.created DESC''',
             (client_id, sender_id, now - window))]
-        return self._window_usage(stamps, limits['pair_send_limit'], window)
+        return self._window_usage(stamps, limits['pair_send_limit'], window, need)
 
-    def _conversation_usage(self, db, conversation_id, now, limit, limits):
+    def _conversation_usage(self, db, conversation_id, now, limit, limits, need=1):
         window = limits['conversation_window_seconds']
         # A message from the owner in this conversation starts its window again:
         # sends before it no longer count toward this conversation's limit.
@@ -1403,14 +1405,14 @@ class Core:
         stamps = [r[0] for r in db.execute(
             'SELECT created FROM outbox WHERE conversation_id=? AND created>? AND created>=? ORDER BY created DESC',
             (conversation_id, now - window, reset_at if reset_at is not None else now - window))]
-        return self._window_usage(stamps, limit, window)
+        return self._window_usage(stamps, limit, window, need)
 
-    def _client_usage(self, db, client_id, now, limits):
+    def _client_usage(self, db, client_id, now, limits, need=1):
         window = limits['client_window_seconds']
         stamps = [r[0] for r in db.execute(
             'SELECT created FROM outbox WHERE client_id=? AND created>? ORDER BY created DESC',
             (client_id, now - window))]
-        return self._window_usage(stamps, limits['client_send_limit'], window)
+        return self._window_usage(stamps, limits['client_send_limit'], window, need)
 
     @staticmethod
     def _limit_error(code, used, limit, window, retry_at, now):
@@ -3521,20 +3523,22 @@ class Core:
                     raise CoreError('reply_conversation_mismatch')
                 db.execute('INSERT OR IGNORE INTO conversations(id) VALUES(?)', (conversation,))
                 limits = self._limits(db)
+                # A mixed attachments list posts twice and must fit both posts.
+                posts = len(album_parts) if album_parts else 1
                 limit = self._conversation_send_limit(db, conversation, now, limits)
-                used, retry_at = self._conversation_usage(db, conversation, now, limit, limits)
-                if used >= limit:
+                used, retry_at = self._conversation_usage(db, conversation, now, limit, limits, posts)
+                if retry_at is not None:
                     raise self._limit_error('conversation_limit', used, limit,
                                             limits['conversation_window_seconds'], retry_at, now)
-                used, retry_at = self._client_usage(db, client_id, now, limits)
-                if used >= limits['client_send_limit']:
+                used, retry_at = self._client_usage(db, client_id, now, limits, posts)
+                if retry_at is not None:
                     raise self._limit_error('client_limit', used, limits['client_send_limit'],
                                             limits['client_window_seconds'], retry_at, now)
                 full = []
                 for pair in db.execute('SELECT client_id,sender_id FROM bot_exchange_members WHERE conversation_id=?',
                                        (conversation,)).fetchall():
-                    used, retry_at = self._bot_pair_usage(db, pair['client_id'], pair['sender_id'], now, limits)
-                    if used >= limits['pair_send_limit']:
+                    used, retry_at = self._bot_pair_usage(db, pair['client_id'], pair['sender_id'], now, limits, posts)
+                    if retry_at is not None:
                         full.append((retry_at, used))
                 if full:
                     # Report the latest time, when every full pair has room again.

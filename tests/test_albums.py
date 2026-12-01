@@ -150,3 +150,21 @@ def test_album_sends_stay_with_the_agent_and_errors_explain_themselves():
     assert called == []
     for code in ('invalid_attachments', 'gif_in_album', 'attachments_too_large'):
         assert _error_body(code)['error']['message']
+
+
+def test_a_mixed_list_must_fit_both_posts_in_the_send_limit(env, tmp_path, monkeypatch):
+    core, transport, clock = env
+    a, _ = bind(core, transport)
+    limits = core._limits
+    monkeypatch.setattr(core, '_limits', lambda db: {**limits(db), 'client_send_limit': 3})
+    core.send(a, 'first', 'fill-1')
+    clock.advance(2)
+    core.send(a, 'second', 'fill-2')
+    png, log = write(tmp_path, 'a.png', PNG), write(tmp_path, 'run.log', b'x\n')
+    # Two sends used, one left: the two posts of a mixed list do not fit.
+    with pytest.raises(CoreError, match='client_limit') as error:
+        core.send(a, 'x', 'mixed', attachments=[{'path': png, 'kind': 'photo'}, {'path': log, 'kind': 'document'}])
+    assert error.value.details['retry_at'] is not None
+    # A single album still fits.
+    assert core.send(a, 'x', 'one', attachments=[{'path': png, 'kind': 'photo'},
+                                                 {'path': png, 'kind': 'photo'}])['status'] in ('sent', 'queued')
