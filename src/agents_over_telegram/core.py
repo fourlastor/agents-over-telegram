@@ -244,6 +244,15 @@ UNKNOWN_SEND_ACTION = (
     'records the outcome with "aot resolve" (accepted with the message id, or retry); see uncertain sends in '
     'docs/OPERATIONS.md.')
 
+def _owner_conversation(conversation_id):
+    """True for a private-chat conversation with the owner (notices, replies, approvals).
+
+    Before 0.11.10 a group send could take such an ID by mistake; a group
+    message that replies to that send starts its own conversation instead.
+    """
+    return isinstance(conversation_id, str) and conversation_id.startswith(('owner:', 'owner_approval:'))
+
+
 def _upload_name(name):
     """The file name Telegram shows: the basename with only safe characters.
 
@@ -1828,7 +1837,7 @@ class Core:
         # conversations or minting new ones cannot raise an agent's throughput.
         reply_to = _mapping(msg.get('reply_to_message')).get('message_id')
         known = db.execute('SELECT conversation_id FROM outbox WHERE chat_id=? AND thread_id=? AND message_id=? AND status=\'sent\' ORDER BY created DESC LIMIT 1', (chat_id, thread_id, reply_to)).fetchone() if _integer(reply_to) else None
-        if known:
+        if known and not _owner_conversation(known['conversation_id']):
             conversation = known['conversation_id']
         elif sender['is_bot']:
             conversation = f'bot:{binding["client_id"]}:{sender_id}'
@@ -3209,7 +3218,11 @@ class Core:
             return conversation_id
         # Continue the most recent admitted conversation, including broker work.
         # Explicit conversation IDs always keep their own rolling send budget.
-        row = db.execute('SELECT conversation_id FROM inbox WHERE client_id=? AND context=0 ORDER BY created DESC,rowid DESC LIMIT 1', (client_id,)).fetchone()
+        # Owner notices, button presses and approvals live in the private chat:
+        # a group send must never continue their conversation.
+        row = db.execute("SELECT conversation_id FROM inbox WHERE client_id=? AND context=0 "
+                         "AND json_extract(payload,'$.owner_notice') IS NULL "
+                         'ORDER BY created DESC,rowid DESC LIMIT 1', (client_id,)).fetchone()
         if row:
             return row['conversation_id']
         return 'local:' + client_id
