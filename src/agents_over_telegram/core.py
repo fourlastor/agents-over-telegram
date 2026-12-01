@@ -3222,6 +3222,8 @@ class Core:
         # a group send must never continue their conversation.
         row = db.execute("SELECT conversation_id FROM inbox WHERE client_id=? AND context=0 "
                          "AND json_extract(payload,'$.owner_notice') IS NULL "
+                         # Group deliveries tagged with an owner ID before 0.11.10.
+                         "AND conversation_id NOT LIKE 'owner:%' AND conversation_id NOT LIKE 'owner_approval:%' "
                          'ORDER BY created DESC,rowid DESC LIMIT 1', (client_id,)).fetchone()
         if row:
             return row['conversation_id']

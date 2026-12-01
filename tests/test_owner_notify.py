@@ -813,3 +813,17 @@ def test_a_group_reply_to_a_send_tagged_with_an_owner_conversation_starts_its_ow
     [delivery] = core.poll(sender)['deliveries']
     assert delivery['text'] == 'Nice'
     assert not delivery['conversation_id'].startswith('owner')
+
+
+def test_a_group_send_skips_group_deliveries_tagged_with_an_owner_conversation(env):
+    core, transport, _ = env
+    sender = bind(core, transport)
+    notice = core.owner_notify(sender, 'Approve?', 'n1')
+    private_reply(transport, 'Yes', notice['message_id'])
+    core.collect()
+    core.poll(sender)
+    with core._tx() as db:
+        # A group delivery that took the owner ID before the fix is the newest one.
+        db.execute("UPDATE inbox SET conversation_id=? WHERE client_id=?",
+                   (f'owner:{sender}:{notice["notify_id"]}', sender))
+    assert not core.send(sender, 'Shipped', 'g1')['conversation_id'].startswith('owner')
