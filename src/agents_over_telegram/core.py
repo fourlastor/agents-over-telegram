@@ -3526,6 +3526,9 @@ class Core:
                 # A mixed attachments list posts twice and must fit both posts.
                 posts = len(album_parts) if album_parts else 1
                 limit = self._conversation_send_limit(db, conversation, now, limits)
+                if posts > min(limit, limits['client_send_limit'], limits['pair_send_limit']):
+                    # Both posts could never fit in one window, so no retry time helps.
+                    raise CoreError('mixed_attachments_over_limit')
                 used, retry_at = self._conversation_usage(db, conversation, now, limit, limits, posts)
                 if retry_at is not None:
                     raise self._limit_error('conversation_limit', used, limit,

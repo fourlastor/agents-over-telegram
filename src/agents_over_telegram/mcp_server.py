@@ -108,6 +108,7 @@ ERROR_MESSAGES = {
     "invalid_attachments": "attachments must be a list of 2 to 10 items, each {path, kind} with kind photo, video or document.",
     "gif_in_album": "Telegram takes no GIF as an album photo; give it kind document.",
     "attachments_too_large": "All attachments of one send together must be at most 50 MB.",
+    "mixed_attachments_over_limit": "This mixed list posts twice, but a send limit here allows only one send per window. Send the photos and videos and the documents in separate calls.",
     "invalid_video": "video_path must be an absolute path to a readable regular video file.",
     "video_too_large": "This video is larger than Telegram's 50 MB upload limit for bots.",
     "unsupported_video_type": "This video type is not allowed; use an MP4, QuickTime (.mov) or WebM file.",

@@ -168,3 +168,15 @@ def test_a_mixed_list_must_fit_both_posts_in_the_send_limit(env, tmp_path, monke
     # A single album still fits.
     assert core.send(a, 'x', 'one', attachments=[{'path': png, 'kind': 'photo'},
                                                  {'path': png, 'kind': 'photo'}])['status'] in ('sent', 'queued')
+
+
+def test_a_mixed_list_is_refused_when_a_limit_allows_only_one_send(env, tmp_path, monkeypatch):
+    core, transport, _ = env
+    a, _ = bind(core, transport)
+    limits = core._limits
+    monkeypatch.setattr(core, '_limits', lambda db: {**limits(db), 'client_send_limit': 1})
+    png, log = write(tmp_path, 'a.png', PNG), write(tmp_path, 'run.log', b'x\n')
+    with pytest.raises(CoreError, match='mixed_attachments_over_limit'):
+        core.send(a, 'x', 'mixed', attachments=[{'path': png, 'kind': 'photo'}, {'path': log, 'kind': 'document'}])
+    assert transport.sent == [] and stored_images(core) == []
+    assert _error_body('mixed_attachments_over_limit')['error']['message']
