@@ -132,6 +132,11 @@ class TelegramTransport:
             result = payload["result"]
             if sending and expects == "message" and (not isinstance(result, dict) or type(result.get("message_id")) is not int):
                 raise ValueError()
+            # sendMediaGroup answers with one message per album item.
+            if sending and expects == "messages" and (
+                    not isinstance(result, list) or not result
+                    or any(not isinstance(item, dict) or type(item.get("message_id")) is not int for item in result)):
+                raise ValueError()
             # setMessageReaction answers with the bare boolean True.
             if sending and expects == "bool" and result is not True:
                 raise ValueError()
@@ -256,6 +261,36 @@ class TelegramTransport:
                                 mime=mime, thread_id=thread_id, reply_to=reply_to, parse_mode=parse_mode,
                                 extra={"supports_streaming": "true"})
 
+    def send_media_group(self, chat_id, items, *, caption=None, thread_id=None, reply_to=None, parse_mode=None):
+        """Upload 2 to 10 local files as one album; answers with one message per item.
+
+        Each item is (kind, data, filename, mime) with kind photo, video or
+        document. The caption goes on the first item, which Telegram shows as
+        the album caption. Documents keep their bytes: content type detection
+        is off. The caller keeps documents out of albums with photos or videos.
+        """
+        media, files = [], []
+        for index, (kind, data, filename, mime) in enumerate(items):
+            entry = {"type": kind, "media": f"attach://file{index}"}
+            if kind == "document":
+                entry["disable_content_type_detection"] = True
+            elif kind == "video":
+                entry["supports_streaming"] = True
+            if index == 0 and caption:
+                entry["caption"] = caption
+                if parse_mode is not None:
+                    entry["parse_mode"] = parse_mode
+            media.append(entry)
+            files.append((f"file{index}", filename, mime, bytes(data)))
+        fields = {"chat_id": str(chat_id), "media": json.dumps(media)}
+        if thread_id is not None:
+            fields["message_thread_id"] = str(thread_id)
+        if reply_to is not None:
+            fields["reply_parameters"] = json.dumps({"message_id": reply_to})
+        body, content_type = _multipart(fields, files)
+        return self._post("sendMediaGroup", body, content_type, sending=True,
+                          timeout=_upload_timeout(sum(len(item[1]) for item in items)), expects="messages")
+
     def _send_media(self, method, field, chat_id, data, *, caption, filename, mime, thread_id, reply_to,
                     parse_mode=None, extra=None):
         fields = {"chat_id": str(chat_id), **(extra or {})}
@@ -271,10 +306,7 @@ class TelegramTransport:
         # Up to 10 MB keeps the fixed timeout, which stays under hosts' 60 s tool
         # timeouts. Core sends larger files only from a later flush, never inline,
         # so they may wait about one more second for each 128 KiB.
-        timeout = MEDIA_SEND_TIMEOUT
-        if len(data) > SCALED_UPLOAD_BYTES:
-            timeout = min(MEDIA_SEND_TIMEOUT + len(data) // (128 * 1024), MAX_MEDIA_SEND_TIMEOUT)
-        return self._post(method, body, content_type, sending=True, timeout=timeout)
+        return self._post(method, body, content_type, sending=True, timeout=_upload_timeout(len(data)))
 
     def forward_message(self, chat_id, from_chat_id, message_id):
         """Forward one message, for example from a group to the owner's private chat."""
@@ -325,6 +357,15 @@ def _file_path(value):
             or value.startswith("/") or ".." in value.split("/")):
         raise TransportError("invalid_file")
     return value
+
+
+def _upload_timeout(size):
+    """Up to 10 MB keeps the fixed timeout, which stays under hosts' 60 s tool
+    timeouts. Core sends larger uploads only from a later flush, never inline,
+    so they may wait about one more second for each 128 KiB."""
+    if size <= SCALED_UPLOAD_BYTES:
+        return MEDIA_SEND_TIMEOUT
+    return min(MEDIA_SEND_TIMEOUT + size // (128 * 1024), MAX_MEDIA_SEND_TIMEOUT)
 
 
 def _multipart(fields, files):
@@ -442,6 +483,28 @@ class FakeTransport:
     def send_video(self, chat_id, data, *, caption=None, filename=None, mime=None,
                    thread_id=None, reply_to=None, parse_mode=None):
         return self._send_media("video", chat_id, data, caption, filename, mime, thread_id, reply_to, parse_mode)
+
+    def send_media_group(self, chat_id, items, *, caption=None, thread_id=None, reply_to=None, parse_mode=None):
+        """Record one album as one sent entry; answer with one message per item."""
+        with self._lock:
+            outcome = self._outcome(parse_mode)
+            if isinstance(outcome, BaseException):
+                raise outcome
+            if outcome == "reject":
+                raise TransportError(403)
+            if outcome == "rate_limit":
+                raise TransportError(429, 30)
+            first = len(self.sent) + 1
+            message = {"message_id": first, "chat": {"id": chat_id}, "caption": caption,
+                       "message_thread_id": thread_id, "reply_to_message_id": reply_to,
+                       "album": [{"kind": kind, "data": bytes(data), "filename": filename, "mime": mime}
+                                 for kind, data, filename, mime in items]}
+            if parse_mode is not None:
+                message["parse_mode"] = parse_mode
+            self.sent.append(message)
+            if outcome == "unknown":
+                raise UnknownSend()
+            return [{"message_id": first + index, "chat": {"id": chat_id}} for index in range(len(items))]
 
     def _outcome(self, parse_mode):
         if self.outcomes and self.outcomes[0] == "bad_entities":
@@ -646,6 +709,25 @@ class FileFakeTransport:
     def send_video(self, chat_id, data, *, caption=None, filename=None, mime=None,
                    thread_id=None, reply_to=None, parse_mode=None):
         return self._send_media("video", chat_id, data, caption, filename, mime, thread_id, reply_to)
+
+    def send_media_group(self, chat_id, items, *, caption=None, thread_id=None, reply_to=None, parse_mode=None):
+        with self._data() as stored:
+            outcome = stored["outcomes"].pop(0) if stored["outcomes"] else "sent"
+            first = len(stored["sent"]) + 1
+            result = {"message_id": first, "chat": {"id": chat_id}, "caption": caption,
+                      "message_thread_id": thread_id, "reply_to_message_id": reply_to,
+                      "album": [{"kind": kind, "sha256": hashlib.sha256(bytes(data)).hexdigest(),
+                                 "size": len(data), "filename": filename, "mime": mime}
+                                for kind, data, filename, mime in items]}
+            if outcome not in ("reject", "rate_limit"):
+                stored["sent"].append(result)
+        if outcome == "reject":
+            raise TransportError(403)
+        if outcome == "rate_limit":
+            raise TransportError(429, 30)
+        if outcome == "unknown":
+            raise UnknownSend()
+        return [{"message_id": first + index, "chat": {"id": chat_id}} for index in range(len(items))]
 
     def _send_media(self, kind, chat_id, data, caption, filename, mime, thread_id, reply_to):
         payload = bytes(data)
