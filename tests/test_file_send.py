@@ -99,12 +99,12 @@ def test_image_and_file_together_are_refused(env, tmp_path):
                   file_path=write(tmp_path, 'a.md', b'# hi\n'))
 
 
-def test_the_published_name_is_made_safe_for_the_upload_header(env, tmp_path):
-    core, transport, _ = env
-    a, _ = bind(core, transport)
-    path = write(tmp_path, 'my "repro" notes.md', b'# notes\n')
-    core.send(a, 'x', 'name', file_path=path)
-    assert transport.sent[0]['media']['filename'] == 'my__repro__notes.md'
+def test_the_published_name_is_made_safe_for_the_upload_header():
+    # Windows does not allow quotes in file names, so this checks the helper directly.
+    from agents_over_telegram.core import _upload_name
+    assert _upload_name('my "repro"\r\nnotes.md') == 'my__repro___notes.md'
+    assert _upload_name('Main.kt') == 'Main.kt'
+    assert len(_upload_name('a' * 300 + '.md')) == 203
 
 
 def test_the_key_covers_the_file_content_and_name(env, tmp_path):

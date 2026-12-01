@@ -69,6 +69,7 @@ OWNER_ANSWER_TIMEOUT = 5
 # relay's 90 s call timeout, so the agent still gets the send's outcome.
 MEDIA_SEND_TIMEOUT = 45
 MAX_MEDIA_SEND_TIMEOUT = 600
+SCALED_UPLOAD_BYTES = 10 * 1024 * 1024
 
 
 class TelegramTransport:
@@ -267,8 +268,12 @@ class TelegramTransport:
         if reply_to is not None:
             fields["reply_parameters"] = json.dumps({"message_id": reply_to})
         body, content_type = _multipart(fields, [(field, filename, mime, bytes(data))])
-        # A large file needs longer to upload: allow about 128 KiB per second on top.
-        timeout = min(MEDIA_SEND_TIMEOUT + len(data) // (128 * 1024), MAX_MEDIA_SEND_TIMEOUT)
+        # Up to 10 MB keeps the fixed timeout, which stays under hosts' 60 s tool
+        # timeouts. Core sends larger files only from a later flush, never inline,
+        # so they may wait about one more second for each 128 KiB.
+        timeout = MEDIA_SEND_TIMEOUT
+        if len(data) > SCALED_UPLOAD_BYTES:
+            timeout = min(MEDIA_SEND_TIMEOUT + len(data) // (128 * 1024), MAX_MEDIA_SEND_TIMEOUT)
         return self._post(method, body, content_type, sending=True, timeout=timeout)
 
     def forward_message(self, chat_id, from_chat_id, message_id):

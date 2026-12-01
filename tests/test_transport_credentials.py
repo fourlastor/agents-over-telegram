@@ -250,3 +250,13 @@ def test_raw_documents_and_videos_tell_telegram_how_to_treat_them():
     assert b'name="disable_content_type_detection"\r\n\r\ntrue\r\n' in raw
     assert b'name="supports_streaming"\r\n\r\ntrue\r\n' in video and b'name="video"' in video
     assert b'disable_content_type_detection' not in plain
+
+
+def test_only_uploads_over_ten_megabytes_wait_longer():
+    from agents_over_telegram.transport import MEDIA_SEND_TIMEOUT, SCALED_UPLOAD_BYTES
+    opener = Opener(b'{"ok":true,"result":{"message_id":9}}')
+    transport = TelegramTransport(SECRET, opener=opener)
+    transport.send_document(-100, b"x" * SCALED_UPLOAD_BYTES, raw=True)
+    transport.send_document(-100, b"x" * (SCALED_UPLOAD_BYTES + 1), raw=True)
+    assert opener.timeouts[0] == MEDIA_SEND_TIMEOUT
+    assert opener.timeouts[1] == MEDIA_SEND_TIMEOUT + (SCALED_UPLOAD_BYTES + 1) // (128 * 1024)
