@@ -289,8 +289,9 @@ def test_media_messages_carry_caption_and_attachment_metadata(group):
     assert [(d['text'], d['attachments']) for d in got] == [
         ('the plan', [{'kind': 'document', 'file_id': 'DOC1', 'file_unique_id': 'uDoc1', 'file_name': 'plan.md',
                        'mime_type': 'text/markdown', 'file_size': 12}]),
-        ('', [{'kind': 'photo', 'file_id': 'large', 'file_unique_id': 'uL', 'file_size': 99}])]
-    assert rows(core, "SELECT count(*) FROM unmatched WHERE reason='unsupported_message'") == [(2,)]
+        ('', [{'kind': 'photo', 'file_id': 'large', 'file_unique_id': 'uL', 'file_size': 99}]),
+        ('', [{'kind': 'sticker', 'file_id': 'S', 'file_unique_id': 'uSt', 'mime_type': 'image/webp'}])]
+    assert rows(core, "SELECT count(*) FROM unmatched WHERE reason='unsupported_message'") == [(1,)]
 
 
 @posix_only
@@ -522,3 +523,28 @@ def test_follow_ups_stay_inside_their_forum_topic(env):
     core.collect()
     assert [(d['text'], d.get('follow_up')) for d in deliveries(core, client)] == [
         (f'@{transport.username} in the topic', None), ('more in the topic', True)]
+
+
+def test_a_sticker_arrives_with_its_emoji_as_text(group):
+    core, transport, clock, client = group
+    media(transport, sticker={'file_id': 'K', 'file_unique_id': 'uK', 'emoji': '👍', 'set_name': 'Hands',
+                              'is_animated': False, 'is_video': False, 'file_size': 9})
+    media(transport, sticker={'file_id': 'V', 'file_unique_id': 'uV', 'emoji': '🎉', 'is_video': True})
+    media(transport, sticker={'file_id': 'A', 'file_unique_id': 'uA', 'is_animated': True})
+    core.collect()
+    first, second, third = deliveries(core, client)
+    assert first['text'] == '👍'
+    assert first['attachments'] == [{'kind': 'sticker', 'file_id': 'K', 'file_unique_id': 'uK', 'file_size': 9,
+                                     'emoji': '👍', 'set_name': 'Hands', 'mime_type': 'image/webp'}]
+    assert (second['text'], second['attachments'][0]['mime_type']) == ('🎉', 'video/webm')
+    # A sticker without an emoji still arrives, with empty text.
+    assert (third['text'], third['attachments'][0]['mime_type']) == ('', 'application/x-tgsticker')
+
+
+def test_a_refused_sticker_still_says_its_emoji(group):
+    core, transport, clock, client = group
+    core.delivery_settings(client, accept_media=False)
+    media(transport, sticker={'file_id': 'K', 'file_unique_id': 'uK', 'emoji': '😂'})
+    core.collect()
+    [delivery] = deliveries(core, client)
+    assert (delivery['text'], delivery['media_refused'], 'attachments' in delivery) == ('😂', ['sticker'], False)
