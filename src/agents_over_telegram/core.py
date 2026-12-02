@@ -350,6 +350,11 @@ def _attachment(kind, media):
             item['set_name'] = _bounded(media['set_name'], 64)
         item.setdefault('mime_type', next((mime for flag, mime in _STICKER_MIME.items() if media.get(flag) is True),
                                           'image/webp'))
+        # Animated and video stickers are files an agent cannot look at; their
+        # still thumbnail (WebP or JPEG) is an image for every sticker.
+        thumbnail = _attachment('sticker_thumbnail', media['thumbnail']) if isinstance(media.get('thumbnail'), dict) else None
+        if thumbnail is not None:
+            item['thumbnail'] = thumbnail
     return item
 
 
@@ -3196,6 +3201,7 @@ class Core:
         payload = json.loads(row['payload']) if row else {}
         # A reply's quoted message carries its own attachments; they are fetched the same way.
         candidates = [*payload.get('attachments', []), *_mapping(payload.get('reply_to_message')).get('attachments', [])]
+        candidates += [a['thumbnail'] for a in candidates if isinstance(a, dict) and isinstance(a.get('thumbnail'), dict)]
         item = next((a for a in candidates if a.get('file_unique_id') == file_unique_id), None)
         if item is None:
             raise CoreError('unknown_attachment')

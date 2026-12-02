@@ -548,3 +548,17 @@ def test_a_refused_sticker_still_says_its_emoji(group):
     core.collect()
     [delivery] = deliveries(core, client)
     assert (delivery['text'], delivery['media_refused'], 'attachments' in delivery) == ('😂', ['sticker'], False)
+
+
+def test_a_sticker_thumbnail_can_be_fetched(group):
+    core, transport, clock, client = group
+    transport.files['T'] = {'content': b'thumb webp'}
+    media(transport, sticker={'file_id': 'A', 'file_unique_id': 'uA', 'emoji': '🔥', 'is_animated': True,
+                              'thumbnail': {'file_id': 'T', 'file_unique_id': 'uT', 'file_size': 10,
+                                            'width': 128, 'height': 128}})
+    core.collect()
+    [delivery] = deliveries(core, client)
+    thumbnail = delivery['attachments'][0]['thumbnail']
+    assert thumbnail == {'kind': 'sticker_thumbnail', 'file_id': 'T', 'file_unique_id': 'uT', 'file_size': 10}
+    result = core.fetch_attachment(client, delivery['delivery_id'], 'uT')
+    assert result['size'] == len(b'thumb webp')
