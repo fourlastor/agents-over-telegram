@@ -17,6 +17,9 @@
         {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/aot_host_launch.py\" hook --host claude", "timeout": 10},
         {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/aot_host_launch.py\" wake --host claude", "asyncRewake": true, "timeout": 86400}
       ]}
+    ],
+    "StopFailure": [
+      {"hooks": [{"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/aot_host_launch.py\" wake --host claude", "asyncRewake": true, "timeout": 86400}]}
     ]
   }
 }
