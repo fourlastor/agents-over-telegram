@@ -195,7 +195,9 @@ def _choice_buttons(notify_id, choices):
                                 for index, label in enumerate(json.loads(choices))]}
 
 
-_MEDIA_KINDS = ('document', 'photo', 'video', 'audio', 'voice', 'animation')
+_MEDIA_KINDS = ('document', 'photo', 'video', 'audio', 'voice', 'animation', 'sticker')
+# Telegram gives no mime_type for stickers; their format follows from these flags.
+_STICKER_MIME = {'is_animated': 'application/x-tgsticker', 'is_video': 'video/webm'}
 # A send whose connection failed before the request went out waits this long
 # before the next attempt (issue 150): typically the network is still coming
 # back after sleep.
@@ -341,6 +343,18 @@ def _attachment(kind, media):
         item['mime_type'] = _bounded(media['mime_type'], 128)
     if _integer(media.get('file_size')) and media['file_size'] >= 0:
         item['file_size'] = media['file_size']
+    if kind == 'sticker':
+        if isinstance(media.get('emoji'), str):
+            item['emoji'] = _bounded(media['emoji'], 16)
+        if isinstance(media.get('set_name'), str):
+            item['set_name'] = _bounded(media['set_name'], 64)
+        item.setdefault('mime_type', next((mime for flag, mime in _STICKER_MIME.items() if media.get(flag) is True),
+                                          'image/webp'))
+        # Animated and video stickers are files an agent cannot look at; their
+        # still thumbnail (WebP or JPEG) is an image for every sticker.
+        thumbnail = _attachment('sticker_thumbnail', media['thumbnail']) if isinstance(media.get('thumbnail'), dict) else None
+        if thumbnail is not None:
+            item['thumbnail'] = thumbnail
     return item
 
 
@@ -384,7 +398,9 @@ def _message_content(msg):
                 attachments.append(item)
     text = msg.get('text') if isinstance(msg.get('text'), str) else msg.get('caption')
     if not isinstance(text, str):
-        text = '' if attachments else None
+        # A sticker has no caption: its emoji stands for what it says.
+        sticker = next((item for item in attachments if item['kind'] == 'sticker'), None)
+        text = (sticker or {}).get('emoji', '') if attachments else None
     if text is None or len(text) > 4096:
         return None, []
     # Telegram strips code markers and link targets into entities; put them
@@ -3185,6 +3201,7 @@ class Core:
         payload = json.loads(row['payload']) if row else {}
         # A reply's quoted message carries its own attachments; they are fetched the same way.
         candidates = [*payload.get('attachments', []), *_mapping(payload.get('reply_to_message')).get('attachments', [])]
+        candidates += [a['thumbnail'] for a in candidates if isinstance(a, dict) and isinstance(a.get('thumbnail'), dict)]
         item = next((a for a in candidates if a.get('file_unique_id') == file_unique_id), None)
         if item is None:
             raise CoreError('unknown_attachment')
