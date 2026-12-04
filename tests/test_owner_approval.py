@@ -305,3 +305,21 @@ def test_keep_alive_needs_the_owner_and_applies_on_approval(owner, monkeypatch):
     assert core.delivery_settings(client)['keep_alive'] is True
     # Turning it off needs nobody's approval.
     assert run(parser().parse_args(args + ['--keep-alive', 'off']))['keep_alive'] is False
+
+
+def test_turning_owner_notices_back_on_needs_the_owner(owner, monkeypatch):
+    core, transport, clock, client, credentials = owner
+    client_file = core.state_dir / 'client.json'
+    client_file.write_text(json.dumps(credentials), encoding='utf-8', newline='\n')
+    client_file.chmod(0o600)
+    monkeypatch.setattr('sys.stdin', types.SimpleNamespace(isatty=lambda: False))
+    args = ['--state-dir', str(core.state_dir), '--fake', 'delivery-settings', '--client-file', str(client_file)]
+    assert core.delivery_settings(client)['owner_notify'] is True
+    # Turning it off needs nobody's approval.
+    assert run(parser().parse_args(args + ['--owner-notify', 'off']))['owner_notify'] is False
+    result = run(parser().parse_args(args + ['--owner-notify', 'on']))
+    assert result['status'] == 'owner_approval_pending'
+    assert core.delivery_settings(client)['owner_notify'] is False
+    press(transport, result['approval_id'])
+    core.collect()
+    assert core.delivery_settings(client)['owner_notify'] is True

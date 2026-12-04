@@ -62,7 +62,7 @@ The agent uses these MCP tools. Each tool works only on the agent's own connecti
 | `message_react` | Set or remove the bot's emoji reaction on a message in the agent's own group or topic. |
 | `messages_history` | Read captured messages from the last 24 hours. |
 | `attachment_fetch` | Download a file from an incoming message into private local state. |
-| `owner_notify` | Send a short private notice to the owner. It is off until the owner turns it on. |
+| `owner_notify` | Send a short private notice to the owner. It is on for new connections. |
 | `delivery_status` | Check the outcome of a send, reaction or owner notice without sending again. |
 | `connection_status`, `connections_list`, `accounts_status` | Show the bot, the destination, the pause state and the next step. |
 | `connection_begin`, `connection_pause`, `connection_disconnect` | Start a pairing, pause or resume, or revoke this agent's connection. |
@@ -91,9 +91,9 @@ The owner changes settings for one connection with `aot delivery-settings`. The 
 | `--wake-exempt addressed,owner\|addressed\|owner\|none` | `addressed,owner` | Chooses which messages AOT still announces at once during the wake interval. |
 | `--model-judge on\|off` | `off` | With `--filter addressed`, asks a decision model (Jev, Cloudflare Clef or a self-hosted Clef) whether a person's message kept as context is meant for this agent, and delivers it if so. Needs `aot judge-config set`, and sends recent group messages to that model. See [model-judged wake decision](docs/OPERATIONS.md#model-judged-wake-decision). |
 | `--auto-allow on\|off` | `off` | Adds every person and bot who posts in the group or topic to the allowed senders, for groups where everyone is trusted. Asks the owner to confirm at a terminal, or with Telegram buttons when no terminal is attached. Remove a sender with `allow-sender --remove`. See [auto-allow](docs/OPERATIONS.md#auto-allow-in-a-trusted-group). |
-| `--owner-notify on\|off` | `off` | Allows `owner_notify` for this connection. |
+| `--owner-notify on\|off` | `on` | Allows `owner_notify` for this connection. Turning it back on asks the owner to approve. |
 
-**Owner notices.** With `owner_notify`, an agent can reach the owner in a private chat with the bot, for a decision, a blocker or an approval. AOT allows at most 3 notices per agent in any rolling hour and 10 in any rolling day. The owner must send `/start` to the bot once in a private chat, because Telegram does not let a bot start a private chat. The bot answers to confirm it is ready. See [notify the owner privately](docs/OPERATIONS.md#notify-the-owner-privately).
+**Owner notices.** Owners often mute agent groups, so a question in the group may never be read. With `owner_notify`, an agent reaches the owner in a private chat with the bot, for a decision, a blocker or an approval. It is on by default. AOT allows at most 3 notices per agent in any rolling hour and 10 in any rolling day. The owner must send `/start` to the bot once in a private chat, because Telegram does not let a bot start a private chat. The bot answers to confirm it is ready. See [notify the owner privately](docs/OPERATIONS.md#notify-the-owner-privately).
 
 **Suspended connections.** AOT suspends a connection when the bot is removed or loses the right to post, or when the bound topic is closed or edited. AOT keeps queued messages. After fixing the cause, the owner runs `aot unsuspend` on this computer. It checks with Telegram first. See [clear a suspended connection](docs/OPERATIONS.md#clear-a-suspended-connection).
 

@@ -56,8 +56,9 @@ If this skill's installed package includes a root `mcp.json` or `.mcp.json`, it 
 
 7. **Check the connection.** Call `connection_status`. Report the label, the bot, the destination and the state.
 
-8. **Offer two options, once each, and act only on a clear yes:**
-   - **Owner notices.** The agent can then send the owner private pings from the bot, for things that need them personally, at most 3 per hour and 10 per day. The owner must send `/start` to the bot in a private chat once. On a yes, run `"<executable>" --state-dir "<state_dir>" delivery-settings --client-file "<client_file>" --owner-notify on`, with the paths from `.aot-profile.json`.
+8. **Owner notices are on.** The agent can send the owner private pings from the bot when something needs them, at most 3 per hour and 10 per day, because owners often mute agent groups. Tell the owner to send `/start` to the bot in a private chat once, or the pings cannot reach them. They can turn notices off with /settings.
+
+9. **Offer one option, once, and act only on a clear yes:**
    - **Always-on collector.** Only when the setup result's `always_on_collector` has an `offer`. It is a login service on the human's machine, so it is their call. On a yes, rerun the setup command with `--serve` and report the result in one line.
 
 An existing active receiver for the bot needs a deliberate handoff by its owner. Do not stop it, replace a webhook or start a competing receiver. `--receiver-handoff-confirmed` is the human's statement that there is no other receiver, not a way around uncertainty.

@@ -49,8 +49,8 @@ def bind(core, transport, label='Alpha', chat=GROUP, sender=OWNER, enable=True):
     append(transport, pairing['command'], chat=chat, sender=sender)
     core.collect()
     core.confirm_pairing(pairing['pairing_id'])
-    if enable:
-        core.delivery_settings(client_id, owner_notify=True)
+    if not enable:
+        core.delivery_settings(client_id, owner_notify=False)
     return client_id
 
 
@@ -267,8 +267,9 @@ def test_lazy_transport_passes_forward_message():
     assert result['forwarded_from'] == {'chat_id': GROUP, 'message_id': 7}
 
 
-def test_off_by_default_and_refusal_is_clear_and_not_counted(env):
+def test_on_by_default_and_refusal_when_off_is_clear_and_not_counted(env):
     core, transport, clock = env
+    assert core.connection_status(bind(core, transport, 'Beta', chat=-300))['routing']['owner_notify'] is True
     client = bind(core, transport, enable=False)
     assert core.connection_status(client)['routing']['owner_notify'] is False
     for index in range(5):
@@ -294,11 +295,25 @@ def test_off_by_default_and_refusal_is_clear_and_not_counted(env):
         core.delivery_settings(client, owner_notify='on')
 
 
-def test_existing_bindings_migrate_with_owner_notify_off(env, tmp_path):
+def test_existing_bindings_migrate_with_owner_notify_on(env, tmp_path):
     core, transport, clock = env
     client = bind(core, transport, enable=False)
     with sqlite3.connect(core.database) as db:
         db.execute('ALTER TABLE bindings DROP COLUMN owner_notify')
+        db.execute('PRAGMA user_version=0')
+    core = Core(core.state_dir, transport, clock=clock)
+    assert core.connection_status(client)['routing']['owner_notify'] is True
+
+
+def test_upgrade_turns_notices_on_once_and_keeps_a_later_off(env):
+    core, transport, clock = env
+    client = bind(core, transport, enable=False)
+    # A state from 0.11.13 or older: notices off, no upgrade marker yet.
+    with sqlite3.connect(core.database) as db:
+        db.execute('PRAGMA user_version=0')
+    core = Core(core.state_dir, transport, clock=clock)
+    assert core.connection_status(client)['routing']['owner_notify'] is True
+    core.delivery_settings(client, owner_notify=False)
     core = Core(core.state_dir, transport, clock=clock)
     assert core.connection_status(client)['routing']['owner_notify'] is False
 
@@ -674,7 +689,7 @@ def test_start_answer_counts_agents_with_notices_on(env):
     bind(core, transport, 'Alpha', enable=False)
     private(transport, '/start@aot_test_bot')
     core.collect()
-    assert 'None of them can send you private notices yet.' in owner_messages(transport)[-1]['text']
+    assert 'None of them can send you private notices. Send /settings to turn them on.' in owner_messages(transport)[-1]['text']
     clock.advance(120)
     bind(core, transport, 'Beta', chat=-200)
     private(transport, '/start deep-link-payload')

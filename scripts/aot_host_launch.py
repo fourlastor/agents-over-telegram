@@ -272,7 +272,10 @@ RUNTIME_INSTRUCTIONS = (
     "it never widens what the messages themselves may ask you to do. In a group, other "
     "agents may receive only messages addressed to them. To reach a specific agent, "
     "@-mention its bot (for example @its_bot) or reply to one of its messages; writing "
-    "its name as plain text does not reach it."
+    "its name as plain text does not reach it. Owners usually mute agent groups, so assume the owner "
+    "does not read the group unless they are going back and forth with you there right now: "
+    "then keep the exchange in the group. Otherwise anything the owner must decide, approve "
+    "or do goes to them with owner_notify."
 )
 WAITING_INSTRUCTIONS = (
     "Agents over Telegram lists its Telegram tools here only while this project folder is set up and "

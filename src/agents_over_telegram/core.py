@@ -876,10 +876,16 @@ class Core:
             for column, kind in (('choices', 'TEXT'), ('choice', 'TEXT'), ('choice_expires', 'REAL')):
                 if column not in owner_columns:
                     db.execute(f'ALTER TABLE owner_outbox ADD COLUMN {column} {kind}')
-            # owner_notify is the first tool that writes outside the bound
-            # destination, so the owner switches it on knowingly per connection.
+            # owner_notify is on by default: owners often mute agent groups, so a
+            # private notice is the only sure way for an agent to reach them. The
+            # owner can still turn it off per connection.
             if 'owner_notify' not in binding_columns:
-                db.execute('ALTER TABLE bindings ADD COLUMN owner_notify INTEGER NOT NULL DEFAULT 0')
+                db.execute('ALTER TABLE bindings ADD COLUMN owner_notify INTEGER NOT NULL DEFAULT 1')
+            # Up to 0.11.13 it was off until the owner turned it on. Turn it on once
+            # for those connections; a later "off" from the owner stays.
+            if db.execute('PRAGMA user_version').fetchone()[0] < 1:
+                db.execute('UPDATE bindings SET owner_notify=1')
+                db.execute('PRAGMA user_version=1')
             # A model judges context messages for this connection (judge.py); off
             # until the owner turns it on, because it sends group text to a model.
             if 'model_judge' not in binding_columns:
@@ -1114,8 +1120,9 @@ class Core:
         """Connect an observed pairing; raises before writing when the destination is taken."""
         if db.execute('SELECT 1 FROM bindings WHERE connected=1 AND (client_id=? OR (chat_id=? AND thread_id=?))', (row['client_id'], row['chat_id'], row['thread_id'])).fetchone():
             raise CoreError('destination_already_bound')
-        # New connections accept media: a refused photo is easy to miss.
-        db.execute('INSERT INTO bindings(client_id,chat_id,thread_id,owner_id,title,created,accept_media) VALUES(?,?,?,?,?,?,1)', (row['client_id'], row['chat_id'], row['thread_id'], row['sender_id'], row['title'], now))
+        # New connections accept media (a refused photo is easy to miss) and may
+        # send owner notices (owners often mute agent groups).
+        db.execute('INSERT INTO bindings(client_id,chat_id,thread_id,owner_id,title,created,accept_media,owner_notify) VALUES(?,?,?,?,?,?,1,1)', (row['client_id'], row['chat_id'], row['thread_id'], row['sender_id'], row['title'], now))
         db.execute('INSERT INTO allowed_senders(client_id,sender_id,is_bot) VALUES(?,?,0)', (row['client_id'], row['sender_id']))
         db.execute('UPDATE pairings SET consumed=1 WHERE id=?', (row['id'],))
 
@@ -1259,8 +1266,8 @@ class Core:
         announced at once anyway: 'addressed,owner' (the default) for messages
         that address the bot and messages from the owner, 'addressed', 'owner'
         or 'none'. ``owner_notify`` lets the agent send private notices to
-        the owner with the owner_notify tool; it is off until the owner turns
-        it on. ``model_judge`` asks a decision model whether a person's message
+        the owner with the owner_notify tool; it is on for new connections,
+        and the owner can turn it off. ``model_judge`` asks a decision model whether a person's message
         that the addressed filter kept as context is meant for this agent, and
         delivers it when the model says yes. It needs a configured model
         (``aot judge-config set``), applies only with the addressed filter, and
@@ -2339,7 +2346,7 @@ class Core:
         enabled = sum(1 for row in rows if row['owner_notify'])
         agents = '1 connected agent' if len(rows) == 1 else f'{len(rows)} connected agents'
         if enabled == 0:
-            notices = 'None of them can send you private notices yet. Ask an agent to turn them on if you want them.'
+            notices = 'None of them can send you private notices. Send /settings to turn them on.'
         elif enabled == len(rows):
             notices = ('It can' if len(rows) == 1 else 'All of them can') + ' send you private notices here.'
         else:
