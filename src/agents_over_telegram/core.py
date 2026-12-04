@@ -880,12 +880,13 @@ class Core:
             # private notice is the only sure way for an agent to reach them. The
             # owner can still turn it off per connection.
             if 'owner_notify' not in binding_columns:
-                db.execute('ALTER TABLE bindings ADD COLUMN owner_notify INTEGER NOT NULL DEFAULT 1')
-            # Up to 0.11.13 it was off until the owner turned it on. Turn it on once
-            # for those connections; a later "off" from the owner stays.
-            if db.execute('PRAGMA user_version').fetchone()[0] < 1:
-                db.execute('UPDATE bindings SET owner_notify=1')
-                db.execute('PRAGMA user_version=1')
+                # Older states had no setting at all: their connections count as off.
+                db.execute('ALTER TABLE bindings ADD COLUMN owner_notify INTEGER NOT NULL DEFAULT 0')
+            # PRAGMA user_version counts one-time data upgrades; see SCHEMA_VERSION.
+            version = db.execute('PRAGMA user_version').fetchone()[0]
+            if version < 2:
+                self._upgrade_owner_notices(db, version)
+                db.execute(f'PRAGMA user_version={self.SCHEMA_VERSION}')
             # A model judges context messages for this connection (judge.py); off
             # until the owner turns it on, because it sends group text to a model.
             if 'model_judge' not in binding_columns:
@@ -1607,6 +1608,43 @@ class Core:
     QUEUE_FULL_NOTICE_INTERVAL = 86400
     QUEUE_FULL_NOTICE_KEY = 'aot-queue-full:'
 
+    # PRAGMA user_version marks one-time data upgrades. 1: owner notices turned
+    # on (0.11.14). 2: owners told about it. The next one-time upgrade checks
+    # for < 3 and sets 3; never reuse a number.
+    SCHEMA_VERSION = 2
+    NOTICES_ON_KEY = 'aot-notices-on:'
+
+    def _upgrade_owner_notices(self, db, version):
+        """Turn owner notices on for older connections and tell each owner once.
+
+        Up to 0.11.13 owner_notify was off until the owner turned it on, so an
+        "off" there may be the owner's choice. The upgrade cannot tell, so it
+        names the agents it turned on in one private notice per owner. 0.11.14
+        (version 1) turned them on without a word, so from there the notice
+        names every connection that has notices on.
+        """
+        rows = db.execute('SELECT b.client_id,b.owner_id,b.title,b.owner_notify,c.label FROM bindings b '
+                          'JOIN clients c ON c.id=b.client_id WHERE b.connected=1 AND c.active=1 '
+                          'ORDER BY b.owner_id,c.label').fetchall()
+        changed = [row for row in rows if (not row['owner_notify'] if version < 1 else row['owner_notify'])]
+        if version < 1:
+            db.execute('UPDATE bindings SET owner_notify=1')
+        now = self.clock()
+        owners = {}
+        for row in changed:
+            owners.setdefault(row['owner_id'], []).append(row)
+        for owner_id, agents in owners.items():
+            names = '\n'.join(f'- "{row["label"]}" in {" ".join(str(row["title"]).split())}' for row in agents)
+            text = ('[Agents over Telegram]\n'
+                    'Agents can now send you private notices here by default, because a question in a muted '
+                    'group is easy to miss. This update turned notices on for:\n'
+                    f'{names}\n'
+                    'To turn them off for an agent, send /settings here.')
+            db.execute("INSERT INTO owner_outbox(id,client_id,owner_id,text,idempotency_key,request_hash,status,"
+                       "created,updated,due) VALUES(?,?,?,?,?,?,'queued',?,?,?)",
+                       ('owner_' + secrets.token_hex(12), agents[0]['client_id'], owner_id, text,
+                        self.NOTICES_ON_KEY + str(int(now)), _digest(json.dumps([text])), now, now, now))
+
     def _queue_full_notice(self, db, client_id, pending, now):
         """Tell the owner privately that this agent's queue is full; at most once a day.
 
@@ -1636,15 +1674,16 @@ class Core:
                     _digest(json.dumps([text])), now, now, now))
 
     def _send_queue_full_notices(self):
-        """Send queued full-queue notices from the collector.
+        """Send queued full-queue and upgrade notices from the collector.
 
         Other owner notices go out with their agent's own tool calls, but an
-        agent whose queue filled is often not running, so the collector sends
-        these itself.
+        agent whose queue filled is often not running, and the upgrade notice
+        is the runtime's own, so the collector sends these itself.
         """
         with self._db() as db:
-            notes = db.execute("SELECT id FROM owner_outbox WHERE status='queued' AND due<=? AND idempotency_key LIKE ? "
-                               'ORDER BY created,rowid LIMIT 5', (self.clock(), self.QUEUE_FULL_NOTICE_KEY + '%')).fetchall()
+            notes = db.execute("SELECT id FROM owner_outbox WHERE status='queued' AND due<=? "
+                               'AND (idempotency_key LIKE ? OR idempotency_key LIKE ?) ORDER BY created,rowid LIMIT 5',
+                               (self.clock(), self.QUEUE_FULL_NOTICE_KEY + '%', self.NOTICES_ON_KEY + '%')).fetchall()
         if not notes:
             return
         with self._lock('sender') as acquired:

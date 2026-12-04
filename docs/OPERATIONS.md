@@ -426,7 +426,7 @@ The agent should assume that the owner does not read the group. A group message 
 - an approval;
 - a question that only the owner can answer.
 
-There is one exception. When the owner is going back and forth with the agent in the group right now, the agent keeps that exchange in the group and does not send a notice.
+There is one exception. When the owner wrote or replied to the agent in the group in the last 2 minutes, the agent asks there first. If the owner has not answered within 15 minutes, the agent sends a notice, because the owner may have closed Telegram. This is the default. When the owner tells an agent to handle it differently, for example because they read the group, the agent follows that.
 
 Never use it for routine updates, progress reports or thanks. Those belong in the group, with `message_send`.
 
@@ -434,7 +434,7 @@ The notice starts with a label that names the agent and the group, for example `
 
 AOT enforces the volume, not the agent. Each agent can send at most 3 notices in any rolling hour and 10 in any rolling day. A notice that Telegram refused does not count. A notice with an `unknown` outcome counts, because it may have reached the owner.
 
-`owner_notify` is on for every new connection. Up to version 0.11.13 it was off until the owner turned it on; version 0.11.14 turns it on once for existing connections. The owner can turn it off for a connection at any time, with the command below or in the [settings panel](#settings-panel-in-telegram). Turning it back on from a command without a terminal sends the owner Approve and Decline buttons, so an agent can ask but cannot turn it on alone:
+`owner_notify` is on for every new connection. Up to version 0.11.13 it was off until the owner turned it on; version 0.11.14 turns it on once for existing connections. Version 0.11.15 then sends each owner one private notice that names the agents whose notices are on, if the owner has started a private chat with the bot. The owner can turn it off for a connection at any time, with the command below or in the [settings panel](#settings-panel-in-telegram). Turning it back on from a command without a terminal sends the owner Approve and Decline buttons, so an agent can ask but cannot turn it on alone:
 
 ```sh
 "$AOT_BIN" --state-dir "$AOT_STATE" delivery-settings --client-file "$AOT_STATE/clients/alpha.json" --owner-notify on
