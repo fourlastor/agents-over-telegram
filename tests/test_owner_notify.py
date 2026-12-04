@@ -842,3 +842,37 @@ def test_a_group_send_skips_group_deliveries_tagged_with_an_owner_conversation(e
         db.execute("UPDATE inbox SET conversation_id=? WHERE client_id=?",
                    (f'owner:{sender}:{notice["notify_id"]}', sender))
     assert not core.send(sender, 'Shipped', 'g1')['conversation_id'].startswith('owner')
+
+
+def _reopen_at(core, transport, clock, version):
+    with sqlite3.connect(core.database) as db:
+        db.execute(f'PRAGMA user_version={version}')
+    return Core(core.state_dir, transport, clock=clock)
+
+
+def test_upgrade_from_off_by_default_names_only_the_agents_it_turned_on(env):
+    core, transport, clock = env
+    alpha = bind(core, transport, 'Alpha', enable=False)
+    bind(core, transport, 'Beta', chat=-300)
+    core = _reopen_at(core, transport, clock, 0)
+    assert core.connection_status(alpha)['routing']['owner_notify'] is True
+    core.collect()
+    [notice] = [m for m in owner_messages(transport) if 'This update turned notices on' in m['text']]
+    assert '"Alpha"' in notice['text'] and '"Beta"' not in notice['text']
+    assert 'send /settings here' in notice['text']
+    # The upgrade runs once: reopening sends nothing more.
+    clock.advance(120)
+    core = Core(core.state_dir, transport, clock=clock)
+    core.collect()
+    assert len([m for m in owner_messages(transport) if 'This update turned notices on' in m['text']]) == 1
+
+
+def test_upgrade_from_0_11_14_names_every_agent_with_notices_on(env):
+    core, transport, clock = env
+    bind(core, transport, 'Alpha')
+    bind(core, transport, 'Beta', chat=-300)
+    bind(core, transport, 'Gamma', chat=-400, enable=False)
+    core = _reopen_at(core, transport, clock, 1)
+    core.collect()
+    [notice] = [m for m in owner_messages(transport) if 'This update turned notices on' in m['text']]
+    assert '"Alpha"' in notice['text'] and '"Beta"' in notice['text'] and '"Gamma"' not in notice['text']
