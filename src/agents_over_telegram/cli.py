@@ -644,6 +644,10 @@ def run(args):
             warnings.append("Every person and bot who posts in this group or topic will become an allowed sender "
                             "and can give this agent work. That includes anyone who joins later, for example "
                             "through an invite link. Remove one with allow-sender --remove.")
+        if args.owner_notify == "on":
+            # Connections start with notices on, so "off" was the owner's choice.
+            warnings.append("This agent will be able to send you private notices from the bot, at most 3 per "
+                            "hour and 10 per day.")
         if args.keep_alive == "on":
             warnings.append("Claude Code only: when this idle session's background listener reaches its 23-hour "
                             "limit, it wakes the session for one short turn so a new listener starts. Each such "
