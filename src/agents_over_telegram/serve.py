@@ -407,6 +407,11 @@ def _loop(core, state, poll_timeout, sleep, keep_running, log, watchdog, relay=N
             result = core.collect(timeout=poll_timeout, judge=True,
                                   routed=relay.notify if relay is not None else None)
         except Exception as error:  # the core records intake errors; keep going
+            if compat.python_replaced():
+                # Retrying cannot load modules whose files are gone: exit, so the
+                # service manager (or the next agent) starts a collector on the new Python.
+                log('aot serve: the Python install changed under this collector; restarting on the new one')
+                return RUNTIME_MOVED_EXIT
             failures += 1
             code = getattr(error, 'code', type(error).__name__)
             pause = min(BACKOFF_MAX, BACKOFF * 2 ** min(failures - 1, 16))

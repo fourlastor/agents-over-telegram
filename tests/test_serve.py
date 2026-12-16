@@ -75,6 +75,24 @@ def test_serve_backs_off_on_failures_and_recovers(env, monkeypatch):
     assert 'transport_failure' in logs[1]
 
 
+def test_serve_restarts_when_python_was_replaced_under_it(env, monkeypatch):
+    # Homebrew deleted the old Python: retrying fails forever (LookupError), so exit for a new process.
+    core, transport, clock = env
+    monkeypatch.setattr(core, 'collect', lambda **kw: (_ for _ in ()).throw(LookupError('unknown encoding: idna')))
+    monkeypatch.setattr(serve.compat, 'python_replaced', lambda: True)
+    code, logs, pauses = loop(core, core.state_dir, 5)
+    assert code == 3 and pauses == []
+    assert logs[-1] == 'aot serve: the Python install changed under this collector; restarting on the new one'
+
+
+def test_serve_keeps_retrying_while_its_python_is_still_there(env, monkeypatch):
+    core, transport, clock = env
+    monkeypatch.setattr(core, 'collect', lambda **kw: (_ for _ in ()).throw(LookupError('unknown encoding: idna')))
+    monkeypatch.setattr(serve.compat, 'python_replaced', lambda: False)
+    code, logs, pauses = loop(core, core.state_dir, 2)
+    assert code == 0 and pauses == [serve.BACKOFF, serve.BACKOFF * 2]
+
+
 def test_serve_restarts_when_a_newer_runtime_is_installed(env, tmp_path):
     core, transport, clock = env
     write_private_json(core.state_dir / serve.POINTER, {'version': 1, 'executable': str(tmp_path / 'other' / 'aot')})
