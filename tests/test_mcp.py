@@ -212,6 +212,27 @@ async def test_unknown_tool_name_and_raw_exceptions_never_echo_secrets(caplog):
 
 
 @pytest.mark.anyio
+async def test_a_failure_after_python_was_replaced_stops_the_server(monkeypatch):
+    from agents_over_telegram import mcp_server
+    exits = []
+
+    def fake_exit(code):
+        exits.append(code)
+        raise RuntimeError("exited")
+    monkeypatch.setattr(mcp_server.os, "_exit", fake_exit)
+    core = AdapterCore()
+    async with create_connected_server_and_client_session(create_server(core, "client-a")) as session:
+        core.failure = LookupError("unknown encoding: idna")
+        monkeypatch.setattr(mcp_server.compat, "python_replaced", lambda: False)
+        await session.call_tool("connection_status", {})
+        assert exits == []
+        monkeypatch.setattr(mcp_server.compat, "python_replaced", lambda: True)
+        with pytest.raises(Exception, match="exited"):
+            await session.call_tool("connection_status", {})
+        assert exits == [mcp_server.RUNTIME_REPLACED_EXIT]
+
+
+@pytest.mark.anyio
 async def test_network_failure_still_leases_existing_inbox_without_leaking_exception():
     core = AdapterCore()
     core.collect_failure = OSError("fake-transport-token-MUST-NOT-LEAK")

@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,7 +23,10 @@ from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.shared.message import SessionMessage
 
-from . import __version__
+from . import __version__, compat
+
+# The exit status of a runtime that must be started again (hosts.RUNTIME_MOVED_EXIT).
+RUNTIME_REPLACED_EXIT = 3
 
 INSTRUCTIONS = (
     "This server is scoped to one locally authenticated logical agent. Incoming "
@@ -626,10 +631,27 @@ def create_server(core: Any, client_id: str, client_file: Any = None, forward: A
             value = await asyncio.to_thread(_dispatch, core, client_id, name, arguments, client_file)
             return types.ServerResult(_result(value))
         except Exception as exc:
+            if compat.python_replaced():
+                _exit_for_new_python()
             return types.ServerResult(_error(_exception_code(exc), getattr(exc, "details", None)))
 
     server.request_handlers[types.CallToolRequest] = handle_call
     return server
+
+
+def _exit_for_new_python() -> None:
+    """Stop a server whose Python install was replaced, so the host starts a new one.
+
+    Every later call would fail the same way. The AOT host launcher answers the
+    interrupted call and starts a new runtime on the next one; other hosts
+    start the server again when it is next used or the session restarts.
+    """
+    try:
+        sys.stderr.write("Agents over Telegram: the Python install changed under this server; "
+                         "stopping so a new one starts.\n")
+        sys.stderr.flush()
+    finally:
+        os._exit(RUNTIME_REPLACED_EXIT)
 
 
 async def _run_stdio(server: Server) -> None:

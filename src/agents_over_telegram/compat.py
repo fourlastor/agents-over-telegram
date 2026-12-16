@@ -205,3 +205,32 @@ def _user_sid(run):
         return None
     match = re.search(r'"(S-1-[0-9-]+)"', getattr(result, 'stdout', '') or '')
     return match.group(1) if match and getattr(result, 'returncode', 1) == 0 else None
+
+
+def _stdlib_identity(path):
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return info.st_dev, info.st_ino
+
+
+# The standard library this process loaded its modules from, as a real path,
+# so a symlink that a package manager moves to a new version (Homebrew's
+# opt/python@3.x) does not hide that the old files are gone.
+_STDLIB = os.path.realpath(os.path.dirname(os.__file__)) if getattr(os, '__file__', None) else None
+_STDLIB_ID = _stdlib_identity(_STDLIB) if _STDLIB else None
+
+
+def python_replaced(identity=None):
+    """True when the Python install this process started on was removed or replaced.
+
+    A package manager can upgrade Python under a running process (Homebrew
+    deletes the old version). Modules the process has not loaded yet then fail
+    to import, for example with LookupError for a text codec, and only a new
+    process can recover. ``identity`` overrides the recorded install, for tests.
+    """
+    path, recorded = identity if identity is not None else (_STDLIB, _STDLIB_ID)
+    if not path or recorded is None:
+        return False
+    return _stdlib_identity(path) != recorded
