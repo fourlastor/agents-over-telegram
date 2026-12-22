@@ -271,6 +271,30 @@ def test_a_collector_that_keeps_stopping_is_started_ever_later(drive, state, tel
 
 
 @posix_only
+def test_a_runtime_repaired_in_place_starts_with_a_clean_count(drive, state, telegram, tmp_path, capfd):
+    aot = make_runtime(tmp_path / 'runtime')
+    python = aot.parent / 'python'
+    point(state, aot)
+    drive.go(turns=8)
+    python.unlink()
+    python.symlink_to(sys.executable)
+    drive.go()
+    drive.pauses.clear()
+    # The first quick stop costs nothing; a collector that keeps stopping still slows down.
+    for _ in range(4):
+        drive.now += 5
+        drive.go(turns=2)
+    assert drive.pauses == [10, 20, 40] and len(drive.starts) == 5
+    assert 'its start 9 times' not in capfd.readouterr().out
+    # Gone again before it ever ran for a while: the pauses start over, but nobody is told twice.
+    python.unlink()
+    drive.pauses.clear()
+    drive.now += 5
+    drive.go(turns=6)
+    assert drive.pauses == [5, 10, 20, 40, 80, 160] and len(telegram.requests) == 1
+
+
+@posix_only
 def test_a_script_whose_interpreter_is_gone_is_reported(drive, state, telegram, tmp_path):
     # Not in a virtual environment: only trying to start it shows that it cannot.
     aot = tmp_path / 'aot'
@@ -279,7 +303,7 @@ def test_a_script_whose_interpreter_is_gone_is_reported(drive, state, telegram, 
     point(state, aot)
     drive.run = lambda program: os.execv(program, [program])
     drive.go(turns=6)
-    assert len(telegram.requests) == 1 and drive.pauses[:3] == [5, 10, 20]
+    assert len(telegram.requests) == 1 and drive.pauses == [5, 10, 20, 40, 80, 160]
 
 
 def test_an_unreadable_pointer_slows_down_too(drive, state, telegram):

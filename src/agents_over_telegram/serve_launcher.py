@@ -25,8 +25,9 @@ import time
 
 STATE = os.path.dirname(os.path.abspath(__file__))
 POINTER = 'serve-runtime.json'
-# What the launcher remembers between starts: the last start, how many failed
-# in a row, and which owners were told. Never the bot token.
+# What the launcher remembers between starts: the last start, how many quick
+# stops in a row ("failures"), how many checks in a row found a runtime that
+# cannot start ("blocked"), and which owners were told. Never the bot token.
 MEMORY = 'serve-launch.json'
 LOG = 'serve.log'
 API = 'https://api.telegram.org'
@@ -110,8 +111,11 @@ def recall(program):
         value = None
     if not isinstance(value, dict) or value.get('executable') != program:
         value = {}
-    failures, started, told = value.get('failures'), value.get('started'), value.get('told')
-    return {'executable': program, 'failures': failures if type(failures) is int and failures > 0 else 0,
+    started, told = value.get('started'), value.get('told')
+
+    def count(key):
+        return value[key] if type(value.get(key)) is int and value[key] > 0 else 0
+    return {'executable': program, 'failures': count('failures'), 'blocked': count('blocked'),
             'started': started if type(started) in (int, float) else None,
             'told': told if isinstance(told, dict) else {}}
 
@@ -316,7 +320,8 @@ def main():
                 memory['failures'] += 1
             else:
                 memory['failures'], memory['told'] = 0, {}
-            memory['started'] = None
+            # It did start, so whatever blocked it before is over.
+            memory['started'], memory['blocked'] = None, 0
             remember(memory)
             # The first quick stop is often a planned restart, so it costs nothing extra.
             if memory['failures'] > 1 and gone is None:
@@ -336,16 +341,18 @@ def main():
             else:
                 if code == 3:
                     # A newer runtime is installed; start it at once.
-                    memory['started'] = None
+                    memory['started'], memory['blocked'] = None, 0
                     remember(memory)
                 time.sleep(1 if code == 3 else PAUSE)
                 continue
-        memory['failures'] += 1
+        # Counted apart from quick stops, so a repaired runtime starts afresh.
+        memory['blocked'] += 1
+        memory['failures'] = 0
         remember(memory)
-        seconds = growing(memory['failures'])
+        seconds = growing(memory['blocked'])
         log(f'the collector cannot start: {gone} is missing or cannot be run. Rebuild the runtime and run setup again. '
             f'Next try in {seconds}s, or as soon as that changed')
-        if memory['failures'] >= NOTICE_AT:
+        if memory['blocked'] >= NOTICE_AT:
             seconds = max(seconds, tell(memory, program, gone))
         pause(seconds)
 
