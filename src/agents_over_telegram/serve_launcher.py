@@ -1,0 +1,354 @@
+"""Start AOT's collector on the runtime named in serve-runtime.json.
+
+``aot serve --install`` copies this file to serve_launch.py in the state
+directory, and setup updates the copy. The service manager runs the copy with
+the system Python, so it uses only the standard library, never imports AOT,
+and avoids syntax that an older Python 3 lacks: AOT's runtime may be the very
+thing that is broken.
+
+On Linux and macOS it replaces itself with the collector, and the service
+manager starts it again when the collector stops. Windows has no exec and Task
+Scheduler does not restart a task that exits, so there it stays and restarts
+the collector itself until the service is uninstalled.
+
+A collector that keeps stopping soon after its start is started again after a
+growing pause. When the runtime's Python is gone it cannot start at all: the
+launcher then tells the owner once in their private chat, and waits until the
+runtime works again or setup has named another one.
+"""
+import json
+import os
+import re
+import stat
+import tempfile
+import time
+
+STATE = os.path.dirname(os.path.abspath(__file__))
+POINTER = 'serve-runtime.json'
+# What the launcher remembers between starts: the last start, how many failed
+# in a row, and which owners were told. Never the bot token.
+MEMORY = 'serve-launch.json'
+LOG = 'serve.log'
+API = 'https://api.telegram.org'
+# A collector that ran this long started fine; one that stopped sooner failed.
+HEALTHY = 60
+PAUSE = 5
+PAUSE_MAX = 600
+# A pause ends early when the runtime changed; this is how often it looks.
+LOOK = 5
+# An upgrade can remove a Python moments before it installs the next one, so
+# the owner is told only when it is still gone at this check, about 35s in.
+NOTICE_AT = 4
+
+
+def log(text):
+    line = 'aot serve launcher: ' + text
+    if os.name == 'nt':
+        # pythonw has no output streams.
+        try:
+            with open(os.path.join(STATE, LOG), 'a', encoding='utf-8') as stream:
+                stream.write(line + '\n')
+        except OSError:
+            pass
+    else:
+        print(line, flush=True)
+
+
+def executable():
+    """The AOT executable setup recorded, or None when it cannot be read."""
+    try:
+        with open(os.path.join(STATE, POINTER), encoding='utf-8') as stream:
+            program = json.load(stream)['executable']
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return program if isinstance(program, str) and os.path.isabs(program) else None
+
+
+def missing(program):
+    """The file whose absence keeps this runtime from starting, or None."""
+    if not os.path.exists(program):
+        return program
+    folder = os.path.dirname(program)
+    config = os.path.join(os.path.dirname(folder), 'pyvenv.cfg')
+    if os.name == 'nt':
+        # python.exe in a Windows venv is a copy that starts the one in "home".
+        python = os.path.join(folder, 'python.exe')
+        if os.path.exists(config) and not os.path.exists(python):
+            return python
+        return _missing_home(config)
+    python = os.path.join(folder, 'python')
+    if (os.path.lexists(python) or os.path.exists(config)) and not os.path.exists(python):
+        # Name what the link points at: that is what was removed.
+        return os.path.realpath(python)
+    return None
+
+
+def _missing_home(config):
+    try:
+        with open(config, encoding='utf-8') as stream:
+            values = dict(line.split('=', 1) for line in stream if '=' in line)
+    except (OSError, ValueError):
+        return None
+    home = next((value.strip() for key, value in values.items() if key.strip().lower() == 'home'), '')
+    if not home:
+        return None
+    try:
+        names = [name.lower() for name in os.listdir(home)]
+    except (FileNotFoundError, NotADirectoryError):
+        return home
+    except OSError:
+        return None  # it is there but cannot be listed: let it try
+    return None if any(name.startswith('python') and name.endswith('.exe') for name in names) else home
+
+
+def recall(program):
+    """What is remembered about this runtime; empty for another one, so it starts at once."""
+    try:
+        with open(os.path.join(STATE, MEMORY), encoding='utf-8') as stream:
+            value = json.load(stream)
+    except (OSError, ValueError):
+        value = None
+    if not isinstance(value, dict) or value.get('executable') != program:
+        value = {}
+    failures, started, told = value.get('failures'), value.get('started'), value.get('told')
+    return {'executable': program, 'failures': failures if type(failures) is int and failures > 0 else 0,
+            'started': started if type(started) in (int, float) else None,
+            'told': told if isinstance(told, dict) else {}}
+
+
+def remember(memory):
+    """Save it; False when it could not be saved."""
+    temp = None
+    try:
+        fd, temp = tempfile.mkstemp(prefix='.aot-', dir=STATE)
+        with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+            json.dump(memory, stream)
+        os.replace(temp, os.path.join(STATE, MEMORY))
+        return True
+    except OSError:
+        if temp is not None:
+            try:
+                os.unlink(temp)
+            except OSError:
+                pass
+        return False
+
+
+def growing(failures):
+    return min(PAUSE_MAX, PAUSE * 2 ** min(failures - 1, 16))
+
+
+def pause(seconds):
+    """Wait, but no longer than until setup names another runtime or this one is repaired."""
+    def look():
+        program = executable()
+        return program, program and missing(program)
+    before = look()
+    end = time.monotonic() + seconds
+    while True:
+        left = end - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(LOOK, left))
+        if look() != before:
+            return
+
+
+def read_private(name):
+    """A private JSON file, by the same rules as AOT's credentials.py; ValueError when unsafe."""
+    path = os.path.join(STATE, name)
+    if os.path.islink(path):
+        raise ValueError()
+    with os.fdopen(os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)), 'r', encoding='utf-8') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError()
+        if os.name != 'nt' and (info.st_uid != os.getuid() or info.st_mode & 0o077):
+            raise ValueError()
+        value = json.loads(stream.read(65536))
+    if not isinstance(value, dict):
+        raise ValueError()
+    return value
+
+
+def owners():
+    """The people who connected this bot's agents. Their user id is their private chat with the bot."""
+    import pathlib
+    import sqlite3
+    database = pathlib.Path(STATE, 'state.sqlite3').as_uri() + '?mode=ro'
+    db = sqlite3.connect(database, uri=True, timeout=5)
+    try:
+        rows = db.execute('SELECT DISTINCT b.owner_id FROM bindings b JOIN clients c ON c.id=b.client_id '
+                          'WHERE b.connected=1 AND b.suspended IS NULL AND c.active=1 ORDER BY b.owner_id').fetchall()
+    finally:
+        db.close()
+    return [row[0] for row in rows if type(row[0]) is int and row[0] > 0]
+
+
+def send(token, chat_id, text):
+    """(outcome, seconds to wait): sent, refused, unknown (it may have arrived) or retry (it did not)."""
+    import urllib.error
+    import urllib.request
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    body = {'chat_id': chat_id, 'text': text, 'link_preview_options': {'is_disabled': True}}
+    request = urllib.request.Request(API + '/bot' + token + '/sendMessage', data=json.dumps(body).encode(),
+                                     headers={'Content-Type': 'application/json'}, method='POST')
+    try:
+        # No proxy from the environment, like AOT's own transport.
+        opener = urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=15) as response:
+            answer = json.loads(response.read(1000000))
+        return ('sent' if answer.get('ok') is True else 'unknown'), 0
+    except urllib.error.HTTPError as error:
+        if error.code == 429:
+            try:
+                wait = int(json.loads(error.read(16384))['parameters']['retry_after'])
+            except Exception:
+                wait = 30
+            return 'retry', max(1, min(86400, wait))
+        return ('unknown' if error.code >= 500 else 'refused'), 0
+    except urllib.error.URLError:
+        return 'retry', 0  # no connection, so nothing was sent
+    except Exception:
+        return 'unknown', 0
+
+
+def notice(program, gone):
+    what = ('its files are gone or cannot be run' if gone == program else
+            'the Python it was installed with is gone, often because a system upgrade replaced it')
+    return ('[Agents over Telegram]\n'
+            f'The always-on collector can\'t start: {what}.\n'
+            f'File: {gone}\n\n'
+            'Until this is fixed, new messages may not reach your agents, and settings and approvals may not '
+            'respond.\n\n'
+            'To fix it, ask a coding agent in one of your connected projects: "Rebuild the Agents over Telegram '
+            'runtime and run setup again". Or do it yourself:\n'
+            '1. Run scripts/bootstrap_runtime.py from the installed plugin with Python 3.11 or newer.\n'
+            '2. Run setup in the project with the executable it prints.\n\n'
+            'The collector then starts by itself. You get this notice once.')
+
+
+def tell(memory, program, gone):
+    """Tell each owner once; returns how long Telegram asked to wait before a retry.
+
+    Logs only outcomes: an exception's text could contain the request's URL,
+    and with it the bot token.
+    """
+    try:
+        if read_private('mode.json').get('mode') != 'live':
+            return 0
+        token = read_private('credentials.json').get('token')
+        if not isinstance(token, str) or not re.match(r'[0-9]{1,20}:[A-Za-z0-9_-]{20,200}\Z', token):
+            raise ValueError()
+        people = owners()
+    except Exception as error:
+        log('cannot tell the owner yet (' + type(error).__name__ + ' while reading the state directory)')
+        return 0
+    wait = 0
+    for owner in people:
+        key = str(owner)
+        if key in memory['told']:
+            continue
+        # Saved before sending: a launcher stopped halfway must not send it
+        # again, and one that cannot remember must not send it at all.
+        memory['told'][key] = 'unknown'
+        if not remember(memory):
+            del memory['told'][key]
+            log('cannot tell the owner yet (the state directory is not writable)')
+            return wait
+        outcome, seconds = send(token, owner, notice(program, gone))
+        if outcome == 'retry':
+            del memory['told'][key]
+            wait = max(wait, seconds)
+        else:
+            memory['told'][key] = outcome
+        remember(memory)
+        log('notice to the owner: ' + {'sent': 'sent', 'refused': 'refused by Telegram',
+                                       'unknown': 'outcome unknown, not sent again',
+                                       'retry': 'not sent, trying again later'}[outcome])
+    return wait
+
+
+def run(program):
+    """Run the collector. On Linux and macOS this never returns; raises OSError when it cannot start."""
+    if os.name != 'nt':
+        os.execv(program, [program, '--state-dir', STATE, 'serve'])
+    # Windows: this launcher supervises the collector. Mark it, so the collector
+    # stops once the service is removed even if stopping the task left it running.
+    os.environ['AOT_SERVE_SUPERVISED'] = '1'
+    import subprocess
+    path = os.path.join(STATE, LOG)
+    try:
+        if os.path.getsize(path) > 1000000:
+            os.replace(path, path + '.1')
+    except OSError:
+        pass
+    try:
+        output = open(path, 'ab')
+    except OSError:
+        output = open(os.devnull, 'ab')
+    with output:
+        # CREATE_NO_WINDOW: no console window for the collector.
+        return subprocess.call([program, '--state-dir', STATE, 'serve'], stdin=subprocess.DEVNULL,
+                               stdout=output, stderr=output, creationflags=0x08000000)
+
+
+def main():
+    unreadable = 0
+    while True:
+        if os.name == 'nt' and not os.path.exists(os.path.join(STATE, POINTER)):
+            return  # uninstalled
+        program = executable()
+        if program is None:
+            unreadable += 1
+            log(f'cannot read {POINTER}; run setup again. Next try in {growing(unreadable)}s')
+            pause(growing(unreadable))
+            continue
+        unreadable = 0
+        memory = recall(program)
+        gone = missing(program)
+        if memory['started'] is not None:
+            # The collector ran since the last look, and stopped.
+            if 0 <= time.time() - memory['started'] < HEALTHY:
+                memory['failures'] += 1
+            else:
+                memory['failures'], memory['told'] = 0, {}
+            memory['started'] = None
+            remember(memory)
+            # The first quick stop is often a planned restart, so it costs nothing extra.
+            if memory['failures'] > 1 and gone is None:
+                seconds = growing(memory['failures'])
+                log(f'the collector stopped soon after its start {memory["failures"]} times in a row; '
+                    f'starting it again in {seconds}s')
+                pause(seconds)
+                continue
+        if gone is None:
+            memory['started'] = time.time()
+            remember(memory)
+            try:
+                code = run(program)
+            except OSError:
+                memory['started'] = None
+                gone = program
+            else:
+                if code == 3:
+                    # A newer runtime is installed; start it at once.
+                    memory['started'] = None
+                    remember(memory)
+                time.sleep(1 if code == 3 else PAUSE)
+                continue
+        memory['failures'] += 1
+        remember(memory)
+        seconds = growing(memory['failures'])
+        log(f'the collector cannot start: {gone} is missing or cannot be run. Rebuild the runtime and run setup again. '
+            f'Next try in {seconds}s, or as soon as that changed')
+        if memory['failures'] >= NOTICE_AT:
+            seconds = max(seconds, tell(memory, program, gone))
+        pause(seconds)
+
+
+if __name__ == '__main__':
+    main()
