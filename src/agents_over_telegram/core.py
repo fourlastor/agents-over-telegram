@@ -3586,13 +3586,13 @@ class Core:
                 return 0
             if not names:
                 return 0
-            needed = set()
-            for row in db.execute("SELECT image,album FROM outbox WHERE status NOT IN ('sent','rejected') "
-                                  'AND (image IS NOT NULL OR album IS NOT NULL)'):
-                needed.add(row['image'])
-                needed.update(item.get('copy') for item in _album(row))
+            # Every copy's name starts with its row's id. Matching on the id keeps
+            # the copies of a row whose album value is damaged, too.
+            unfinished = {row['id'] for row in db.execute(
+                "SELECT id FROM outbox WHERE status NOT IN ('sent','rejected')")}
             for name in names:
-                if name in needed or not re.fullmatch(rf'{_OUTBOX_COPY}|\.{_OUTBOX_COPY}\.[0-9a-f]{{16}}\.partial', name):
+                match = re.fullmatch(rf'{_OUTBOX_COPY}|\.{_OUTBOX_COPY}\.[0-9a-f]{{16}}\.partial', name)
+                if match is None or name.lstrip('.')[:28] in unfinished:
                     continue
                 with contextlib.suppress(OSError):
                     (directory / name).unlink()

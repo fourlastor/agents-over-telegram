@@ -1,4 +1,6 @@
 """Telegram's sendPhoto dimension limits, and retry copies that no record needs."""
+import sqlite3
+
 import pytest
 
 from agents_over_telegram import serve
@@ -88,6 +90,9 @@ def test_the_sweep_removes_only_copies_no_unfinished_record_needs(env, tmp_path)
     assert queued['status'] == 'queued'
     needed = {path.name for path in stored_images(core)}
     assert len(needed) == 3
+    # A damaged album value must not cost an unfinished record its copies.
+    with sqlite3.connect(core.database) as db:
+        db.execute("UPDATE outbox SET album='{' WHERE id=?", (queued['outbox_id'],))
     directory = core.state_dir / 'outbox-images'
     orphan = 'out_' + 'a' * 24
     for name in (f'{orphan}.png', f'{orphan}-1.file', f'.{orphan}.png.{"b" * 16}.partial', 'notes.txt'):
