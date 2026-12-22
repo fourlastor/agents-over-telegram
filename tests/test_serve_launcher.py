@@ -4,7 +4,9 @@ import http.server
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -54,6 +56,10 @@ def state(account):
     core, _ = account
     write_private_json(core.state_dir / 'mode.json', {'mode': 'live'})
     write_private_json(core.state_dir / 'credentials.json', {'token': TOKEN})
+    # As the launcher finds it while the collector is down: WAL (2 in the
+    # header), closed, and so without the -wal and -shm files.
+    assert (core.state_dir / 'state.sqlite3').read_bytes()[18:20] == b'\x02\x02'
+    assert [path.name for path in core.state_dir.glob('state.sqlite3*')] == ['state.sqlite3']
     return core.state_dir
 
 
@@ -90,6 +96,7 @@ class Driver:
         self.now, self.pauses, self.starts, self.run = 1_000_000.0, [], [], None
         monkeypatch.setattr(launcher, 'STATE', str(state))
         monkeypatch.setattr(launcher, 'API', api)
+        monkeypatch.setattr(launcher, 'unsaved', None)
         monkeypatch.setattr(launcher, 'pause', self.pause)
         monkeypatch.setattr(launcher, 'run', self.started)
         monkeypatch.setattr(launcher.time, 'time', lambda: self.now)
@@ -230,6 +237,77 @@ def test_every_owner_is_told_once_and_a_disconnected_one_is_not(drive, account, 
     point(state, make_runtime(tmp_path / 'runtime'))
     drive.go(turns=6)
     assert [body['chat_id'] for _, body in telegram.requests] == [OWNER, 202]
+
+
+def test_owners_are_read_from_the_wal_a_killed_collector_left(state, tmp_path, monkeypatch):
+    database = state / 'state.sqlite3'
+    killed = tmp_path / 'killed'
+    killed.mkdir(mode=0o700)
+    db = sqlite3.connect(database)
+    try:
+        db.execute('UPDATE bindings SET owner_id=909')
+        db.commit()
+        # Copied while the connection is open: the change is only in the -wal file.
+        for name in ('state.sqlite3', 'state.sqlite3-wal'):
+            shutil.copy(state / name, killed / name)
+    finally:
+        db.close()
+    monkeypatch.setattr(launcher, 'STATE', str(killed))
+    assert launcher.owners() == [909]
+
+
+@posix_only
+def test_a_missing_database_is_not_created(drive, state, telegram, tmp_path, capfd):
+    point(state, make_runtime(tmp_path / 'runtime'))
+    (state / 'state.sqlite3').unlink()
+    drive.go(turns=6)
+    assert list(state.glob('state.sqlite3*')) == []
+    assert telegram.requests == [] and capfd.readouterr().out.count('cannot tell the owner yet') == 3
+
+
+@posix_only
+def test_a_locked_database_only_delays_the_notice(drive, state, telegram, tmp_path, monkeypatch, capfd):
+    point(state, make_runtime(tmp_path / 'runtime'))
+    connect = sqlite3.connect
+    monkeypatch.setattr(sqlite3, 'connect', lambda *args, **kw: connect(*args, **{**kw, 'timeout': 0}))
+    holder = connect(state / 'state.sqlite3', isolation_level=None)
+    try:
+        holder.execute('PRAGMA locking_mode=EXCLUSIVE')
+        holder.execute('BEGIN IMMEDIATE')
+        drive.go(turns=6)
+    finally:
+        holder.close()
+    assert telegram.requests == [] and capfd.readouterr().out.count('cannot tell the owner yet') == 3
+    drive.go()
+    assert len(telegram.requests) == 1
+
+
+@posix_only
+@pytest.mark.skipif(os.name != 'nt' and os.geteuid() == 0, reason='root ignores file modes')
+def test_a_read_only_state_directory_does_not_stop_the_launcher(drive, state, telegram, tmp_path, capfd):
+    point(state, make_runtime(tmp_path / 'runtime'))
+    (state / 'state.sqlite3').chmod(0o400)
+    state.chmod(0o500)
+    try:
+        drive.go(turns=6)
+    finally:
+        state.chmod(0o700)
+    # Nothing can be remembered there, so nothing is sent; the pauses grow all the same.
+    assert drive.pauses == [5, 10, 20, 40, 80, 160]
+    assert telegram.requests == [] and capfd.readouterr().out.count('cannot tell the owner yet') == 3
+    # Writable again: the notice goes out.
+    (state / 'state.sqlite3').chmod(0o600)
+    drive.go()
+    assert len(telegram.requests) == 1
+
+
+@posix_only
+def test_a_read_only_database_file_does_not_stop_the_launcher(drive, state, telegram, tmp_path):
+    point(state, make_runtime(tmp_path / 'runtime'))
+    (state / 'state.sqlite3').chmod(0o400)
+    drive.go(turns=6)
+    # Whether SQLite can still read it depends on its build; at most one notice either way.
+    assert drive.pauses == [5, 10, 20, 40, 80, 160] and len(telegram.requests) <= 1
 
 
 @posix_only

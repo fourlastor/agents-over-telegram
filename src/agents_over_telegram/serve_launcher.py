@@ -40,6 +40,9 @@ LOOK = 5
 # An upgrade can remove a Python moments before it installs the next one, so
 # the owner is told only when it is still gone at this check, about 35s in.
 NOTICE_AT = 4
+# What could not be saved (a full or read-only disk), so pauses still grow
+# while this process runs.
+unsaved = None
 
 
 def log(text):
@@ -104,11 +107,13 @@ def _missing_home(config):
 
 def recall(program):
     """What is remembered about this runtime; empty for another one, so it starts at once."""
-    try:
-        with open(os.path.join(STATE, MEMORY), encoding='utf-8') as stream:
-            value = json.load(stream)
-    except (OSError, ValueError):
-        value = None
+    value = unsaved
+    if value is None:
+        try:
+            with open(os.path.join(STATE, MEMORY), encoding='utf-8') as stream:
+                value = json.load(stream)
+        except (OSError, ValueError):
+            pass
     if not isinstance(value, dict) or value.get('executable') != program:
         value = {}
     started, told = value.get('started'), value.get('told')
@@ -122,14 +127,17 @@ def recall(program):
 
 def remember(memory):
     """Save it; False when it could not be saved."""
+    global unsaved
     temp = None
     try:
         fd, temp = tempfile.mkstemp(prefix='.aot-', dir=STATE)
         with os.fdopen(fd, 'w', encoding='utf-8') as stream:
             json.dump(memory, stream)
         os.replace(temp, os.path.join(STATE, MEMORY))
+        unsaved = None
         return True
     except OSError:
+        unsaved = memory
         if temp is not None:
             try:
                 os.unlink(temp)
@@ -179,9 +187,15 @@ def owners():
     """The people who connected this bot's agents. Their user id is their private chat with the bot."""
     import pathlib
     import sqlite3
-    database = pathlib.Path(STATE, 'state.sqlite3').as_uri() + '?mode=ro'
+    # Not mode=ro: the database uses WAL, and SQLite removes its -wal and -shm
+    # files when the last connection closes, so they are absent while the
+    # collector is down. Some Pythons (Apple's 3.9) cannot open it read-only
+    # then. rw never creates a missing database, and it also reads the -wal
+    # file a killed collector left behind. query_only keeps this from writing.
+    database = pathlib.Path(STATE, 'state.sqlite3').as_uri() + '?mode=rw'
     db = sqlite3.connect(database, uri=True, timeout=5)
     try:
+        db.execute('PRAGMA query_only=ON')
         rows = db.execute('SELECT DISTINCT b.owner_id FROM bindings b JOIN clients c ON c.id=b.client_id '
                           'WHERE b.connected=1 AND b.suspended IS NULL AND c.active=1 ORDER BY b.owner_id').fetchall()
     finally:
