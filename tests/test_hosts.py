@@ -9,14 +9,16 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
 
 from agents_over_telegram import compat
 from agents_over_telegram import cli
-from agents_over_telegram.credentials import read_private_json, write_private_json
+from agents_over_telegram.credentials import read_private_json
 from agents_over_telegram.hosts import RUNTIME_POINTER, read_runtime_pointer, runtime_pointer
+from agents_over_telegram.transport import FileFakeTransport
 from conftest import posix_only
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,13 +40,30 @@ def prepare(tmp_path, host, label='Alpha'):
 
 
 def fake_message(state, text, *, sender=123, chat=-100, username='owner_name', edit=None):
-    path = Path(state) / 'fake-transport.json'
-    fake = read_private_json(path)
-    index = max([u['update_id'] for u in fake['updates']] + [0]) + 1
-    message = {'message_id': edit or index, 'chat': {'id': chat, 'type': 'supergroup', 'title': 'Test group'},
-               'from': {'id': sender, 'is_bot': False, 'username': username}, 'text': text}
-    fake['updates'].append({'update_id': index, 'edited_message' if edit else 'message': message})
-    write_private_json(path, fake, overwrite=True)
+    # Under the transport's own lock: a running waiter rewrites this file on
+    # every poll, and would write its older copy back over an unlocked change.
+    with FileFakeTransport(Path(state) / 'fake-transport.json')._data() as fake:
+        index = max([u['update_id'] for u in fake['updates']] + [0]) + 1
+        message = {'message_id': edit or index, 'chat': {'id': chat, 'type': 'supergroup', 'title': 'Test group'},
+                   'from': {'id': sender, 'is_bot': False, 'username': username}, 'text': text}
+        fake['updates'].append({'update_id': index, 'edited_message' if edit else 'message': message})
+
+
+def test_a_fake_message_survives_a_poll_in_progress(tmp_path):
+    """Issue 128: a message added while a waiter polled was overwritten and never reported."""
+    state = tmp_path / 'state'
+    state.mkdir(mode=0o700)
+    transport = FileFakeTransport(state / 'fake-transport.json')
+    transport.get_me()
+    writer = threading.Thread(target=fake_message, args=(state, 'during a poll'))
+    with transport._data() as polling:
+        writer.start()
+        writer.join(timeout=0.3)
+        assert writer.is_alive(), 'the message was written without waiting for the poll'
+        polling['poll_offsets'].append(0)
+    writer.join(timeout=10)
+    assert not writer.is_alive()
+    assert [u['message']['text'] for u in transport.get_updates(0)] == ['during a poll']
 
 
 def connected(tmp_path, host='claude'):

@@ -11,7 +11,7 @@ import pytest
 
 from agents_over_telegram.cli import parser, run
 from agents_over_telegram.core import Core, CoreError
-from agents_over_telegram.credentials import CredentialError, read_private_json, write_private_json
+from agents_over_telegram.credentials import CredentialError, read_private_json
 from agents_over_telegram.relay import RelayStore
 from agents_over_telegram.transport import FileFakeTransport
 from test_setup import prepare, connect
@@ -33,13 +33,12 @@ def relay(tmp_path, monkeypatch):
 
 
 def add_update(profile):
-    path = Path(profile['state_dir']) / 'fake-transport.json'
-    value = read_private_json(path)
-    number = max(x['update_id'] for x in value['updates']) + 1
-    value['updates'].append({'update_id': number, 'message': {
-        'message_id': number, 'chat': {'id': -100, 'type': 'supergroup'},
-        'from': {'id': 123, 'is_bot': False}, 'text': 'untrusted text must not appear in wake'}})
-    write_private_json(path, value, overwrite=True)
+    # Under the transport's lock, so a poll in progress cannot overwrite it.
+    with FileFakeTransport(Path(profile['state_dir']) / 'fake-transport.json')._data() as value:
+        number = max(x['update_id'] for x in value['updates']) + 1
+        value['updates'].append({'update_id': number, 'message': {
+            'message_id': number, 'chat': {'id': -100, 'type': 'supergroup'},
+            'from': {'id': 123, 'is_bot': False}, 'text': 'untrusted text must not appear in wake'}})
 
 
 def launch(profile, *options, stdin=subprocess.PIPE):
