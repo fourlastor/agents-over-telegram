@@ -207,7 +207,11 @@ NOT_CONNECTED_ACTION = (
     'itself. Do not send it again; check delivery_status later.')
 MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024  # The Bot API getFile limit.
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # The Bot API sendPhoto size limit.
+MAX_PHOTO_SIDES = 10000  # The Bot API sendPhoto limit for width + height.
+MAX_PHOTO_RATIO = 20  # The Bot API sendPhoto limit for the longer side over the shorter one.
 MAX_IMAGE_CAPTION = 1024  # The Bot API caption length limit, label header included.
+# The name of one retry copy in outbox-images.
+_OUTBOX_COPY = r'out_[0-9a-f]{24}(?:-[0-9])?\.(?:png|jpg|webp|gif|mp4|mov|webm|file)'
 MAX_FILE_BYTES = 50 * 1024 * 1024  # The Bot API upload limit for sendDocument.
 # The file types an agent may send with file_path, by lowercase extension.
 # This guards against accidents, such as posting a .env file or a key to a
@@ -312,18 +316,76 @@ def _media_matches(extension, data):
     return _image_type(data)[1] == expected
 
 
+def _jpeg_size(data):
+    """Read (width, height) from a JPEG's start-of-frame segment, or None."""
+    position = 2
+    while position + 4 <= len(data):
+        if data[position] != 0xff:
+            return None
+        marker = data[position + 1]
+        if marker == 0xff:  # A fill byte before the marker.
+            position += 1
+            continue
+        if marker == 0x01 or 0xd0 <= marker <= 0xd8:  # Markers without a length.
+            position += 2
+            continue
+        if marker in (0xd9, 0xda):  # The image data starts or ends: no size came before it.
+            return None
+        if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc):
+            if position + 9 > len(data):
+                return None
+            return (int.from_bytes(data[position + 7:position + 9], 'big'),
+                    int.from_bytes(data[position + 5:position + 7], 'big'))
+        length = int.from_bytes(data[position + 2:position + 4], 'big')
+        if length < 2:
+            return None
+        position += 2 + length
+    return None
+
+
+def _webp_size(data):
+    """Read (width, height) from a WebP header, or None."""
+    if len(data) < 30:
+        return None
+    chunk = data[12:16]
+    if chunk == b'VP8X':
+        return int.from_bytes(data[24:27], 'little') + 1, int.from_bytes(data[27:30], 'little') + 1
+    if chunk == b'VP8L' and data[20] == 0x2f:
+        bits = int.from_bytes(data[21:25], 'little')
+        return (bits & 0x3fff) + 1, (bits >> 14 & 0x3fff) + 1
+    if chunk == b'VP8 ' and data[23:26] == b'\x9d\x01\x2a':
+        return (int.from_bytes(data[26:28], 'little') & 0x3fff,
+                int.from_bytes(data[28:30], 'little') & 0x3fff)
+    return None
+
+
+def _photo_kind(size):
+    """'photo' when sendPhoto takes these dimensions, else 'document'.
+
+    An unreadable size stays a photo: Telegram then decides, as before.
+    """
+    if size is None or min(size) <= 0:
+        return 'photo'
+    fits = sum(size) <= MAX_PHOTO_SIDES and max(size) <= MAX_PHOTO_RATIO * min(size)
+    return 'photo' if fits else 'document'
+
+
 def _image_type(data):
     """Classify image bytes as (send_as, extension, mime), or (None, None, None).
 
-    PNG, JPEG and WebP are publishable as photos. Telegram does not take a GIF
-    as a photo, so a GIF is published as a document.
+    PNG, JPEG and WebP are publishable as photos, unless their dimensions are
+    over Telegram's photo limits. Telegram does not take a GIF as a photo
+    either. Those images are published as documents.
     """
     if data.startswith(b'\x89PNG\r\n\x1a\n'):
-        return 'photo', 'png', 'image/png'
+        size = None
+        if data[12:16] == b'IHDR' and len(data) >= 24:
+            size = int.from_bytes(data[16:20], 'big'), int.from_bytes(data[20:24], 'big')
+        return _photo_kind(size), 'png', 'image/png'
     if data.startswith(b'\xff\xd8\xff'):
-        return 'photo', 'jpg', 'image/jpeg'
+        return _photo_kind(_jpeg_size(data)), 'jpg', 'image/jpeg'
     if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
-        return 'photo', 'webp', 'image/webp'
+        return _photo_kind(_webp_size(data)), 'webp', 'image/webp'
     if data[:6] in (b'GIF87a', b'GIF89a'):
         return 'document', 'gif', 'image/gif'
     return None, None, None
@@ -3483,8 +3545,9 @@ class Core:
             if kind == 'photo':
                 read = self._read_image(path)
                 if read['send_as'] != 'photo':
-                    # Telegram takes no GIF as an album photo.
-                    raise CoreError('gif_in_album')
+                    # Telegram takes no GIF, and no image over its photo
+                    # dimension limits, as an album photo.
+                    raise CoreError('gif_in_album' if read['extension'] == 'gif' else 'image_dimensions_in_album')
                 item = {'kind': kind, 'extension': read['extension'], 'mime': read['mime'], 'name': None}
             elif kind == 'video':
                 read = self._read_video(path)
@@ -3502,9 +3565,39 @@ class Core:
 
     def _delete_outbox_image(self, name):
         # Terminal records can never be sent again; drop their retry copy.
-        if isinstance(name, str) and re.fullmatch(r'out_[0-9a-f]{24}(-[0-9])?\.(png|jpg|webp|gif|mp4|mov|webm|file)', name):
+        if isinstance(name, str) and re.fullmatch(_OUTBOX_COPY, name):
             with contextlib.suppress(OSError):
                 (self.state_dir / 'outbox-images' / name).unlink()
+
+    def sweep_outbox_copies(self):
+        """Delete retry copies that no unfinished outbox row needs; returns how many.
+
+        A crash, or a failed commit, after the copy was written leaves a file
+        that no row names. A send writes its copies and its row in one write
+        transaction, so holding that lock here means no send is between the two.
+        Only names this class creates are touched.
+        """
+        directory = self.state_dir / 'outbox-images'
+        removed = 0
+        with self._tx() as db:
+            try:
+                names = os.listdir(directory)
+            except OSError:
+                return 0
+            if not names:
+                return 0
+            needed = set()
+            for row in db.execute("SELECT image,album FROM outbox WHERE status NOT IN ('sent','rejected') "
+                                  'AND (image IS NOT NULL OR album IS NOT NULL)'):
+                needed.add(row['image'])
+                needed.update(item.get('copy') for item in _album(row))
+            for name in names:
+                if name in needed or not re.fullmatch(rf'{_OUTBOX_COPY}|\.{_OUTBOX_COPY}\.[0-9a-f]{{16}}\.partial', name):
+                    continue
+                with contextlib.suppress(OSError):
+                    (directory / name).unlink()
+                    removed += 1
+        return removed
 
     def send(self, client_id, text, idempotency_key, recipient=None, reply_to=None, conversation_id=None, image_path=None,
              send_at=None, file_path=None, video_path=None, attachments=None):

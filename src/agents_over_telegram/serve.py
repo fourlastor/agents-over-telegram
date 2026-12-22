@@ -371,6 +371,13 @@ def _serve(core, state, poll_timeout, sleep, keep_running, log, watchdog, relay,
             core.record_activity('serve', {'event': text.removeprefix('aot serve: ')})
     if watchdog is not None:
         watchdog.start(log)
+    try:
+        removed = core.sweep_outbox_copies()
+        if removed:
+            log(f'aot serve: removed {removed} leftover file copies')
+    except Exception as error:
+        # Only disk hygiene: collecting matters more, and the next start tries again.
+        log(f'aot serve: could not remove leftover file copies ({type(error).__name__}: {error})')
     if relay is not None:
         relay.log = log
         try:
