@@ -238,6 +238,41 @@ def test_an_ended_session_is_started_again(hub, alice, bob):
     assert hub.calls.count('/v1/sessions') == 2
 
 
+@pytest.mark.parametrize('forgotten', [False, True])
+def test_a_child_session_can_write_before_its_parent_did(hub, alice, bob, forgotten):
+    child = hub_link.open_session(alice.core, alice.client, 'Child', alice.session)
+    alice.session = hub_link.open_session(alice.core, alice.client, 'Grandchild', child)
+    for _ in range(2):
+        alice.send(to={'agent': bob.agent})
+        assert alice.flush() == {'sent': 1, 'refused': 0}
+        assert len(hub.sessions) == 3
+        if forgotten:
+            # As after the hub was restored from an older backup.
+            hub.sessions.clear()
+    with pytest.raises(CoreError, match='unknown_session'):
+        hub_link.open_session(alice.core, alice.client, 'Child', bob.session)
+
+
+@pytest.mark.parametrize('acknowledged', [False, True])
+def test_a_message_can_be_answered_and_reported_after_many_days(hub, alice, bob, clock, acknowledged):
+    old = alice.send('old', to={'agent': bob.agent})
+    alice.flush()
+    bob.receive()
+    if acknowledged:
+        bob.poll()
+        bob.report()
+    clock.offset += hub_inbox.KEEP_IDS + 86400
+    alice.send('new', to={'agent': bob.agent})
+    alice.flush()
+    bob.receive()
+    bob.poll()
+    assert bob.report() == (1 if acknowledged else 2)
+    assert {d['status'] for d in hub.deliveries.values()} == {'handled'}
+    answer = bob.send('late answer', reply_to=old['message_id'])
+    assert answer['conversation_id'] == old['conversation_id']
+    assert bob.flush() == {'sent': 1, 'refused': 0}
+
+
 def test_a_refusal_is_final_and_does_not_stop_the_others(hub, alice, bob):
     first, second = (alice.send(to={'agent': bob.agent}) for _ in range(2))
     hub.refuse['/v1/messages'] = Refuse(429, 'conversation_limit', retry_at=123)

@@ -30,6 +30,9 @@ def open_session(core, client_id: str, name: str, parent: str | None = None) -> 
     session = new_id('session')
     with core._tx() as db:
         core._client(db, client_id)
+        if parent is not None and not db.execute('SELECT 1 FROM hub_sessions WHERE client_id=? AND session_id=?',
+                                                 (client_id, parent)).fetchone():
+            raise CoreError('unknown_session')
         db.execute('INSERT INTO hub_sessions(client_id,session_id,name,parent,created) VALUES(?,?,?,?,?)',
                    (client_id, session, name, parent, core.clock()))
     return session
@@ -42,8 +45,17 @@ def _start_session(core, client_id, api, session, *, again=False):
         return
     body = {'session': session, 'name': row['name']}
     if row['parent']:
+        # The hub must know the parent first. A parent always exists before its child, so this ends.
+        _start_session(core, client_id, api, row['parent'])
         body['parent'] = row['parent']
-    answer = api.call('/v1/sessions', body)
+    try:
+        answer = api.call('/v1/sessions', body)
+    except HubRefused as error:
+        if error.code != 'unknown_session' or not row['parent']:
+            raise
+        # The hub knew the parent once, but not any more: for example, it was restored from a backup.
+        _start_session(core, client_id, api, row['parent'], again=True)
+        answer = api.call('/v1/sessions', body)
     with core._tx() as db:
         db.execute('UPDATE hub_sessions SET started=1 WHERE client_id=? AND session_id=?', (client_id, session))
         _keep_limit(db, client_id, answer)
@@ -165,15 +177,14 @@ def report(core, client_id: str, api: HubClient) -> int:
 
 def _answer_target(db, client_id, hub_id, reply_to):
     """The conversation and the sender of a message this agent received."""
-    row = db.execute('SELECT payload FROM inbox WHERE client_id=? AND event_key=?',
+    # Only the inbox: hub_messages forgets a message some days after it was handled.
+    row = db.execute('SELECT payload,conversation_id FROM inbox WHERE client_id=? AND event_key=?',
                      (client_id, f'hub:{hub_id}:{reply_to}')).fetchone()
-    known = db.execute('SELECT conversation_id FROM hub_messages WHERE client_id=? AND hub_id=? AND message_id=?',
-                       (client_id, hub_id, reply_to)).fetchone()
-    if row is None or known is None:
+    if row is None:
         raise CoreError('unknown_reply')
     sender = json.loads(row['payload'])['sender']
     kind = 'agent' if 'agent_id' in sender else 'service'
-    return known['conversation_id'], {kind: sender[f'{kind}_id']}
+    return row['conversation_id'].removeprefix(f'hub:{hub_id}:'), {kind: sender[f'{kind}_id']}
 
 
 def send(core, client_id: str, key: SigningKey, *, session: str, text: str, idempotency_key: str,

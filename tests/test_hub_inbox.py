@@ -147,14 +147,19 @@ def test_a_delivery_says_who_wrote_it_and_for_whom(env, hub_agent):  # noqa: F81
     assert second['sender'] == {'service_id': 'svc_1', 'session_id': 'ses_2', 'name': 'cloud'}
 
 
-def test_old_message_ids_are_forgotten_but_never_a_held_message(env, hub_agent):  # noqa: F811
+def test_old_message_ids_are_forgotten_only_when_the_hub_knows_the_end(env, hub_agent):  # noqa: F811
     core, _, clock = env
     arrive(core, hub_agent, number=1)
-    hub_inbox.hold(core, hub_agent, message(2))
-    clock.advance(hub_inbox.KEEP_IDS + 1)
+    arrive(core, hub_agent, number=2)
     hub_inbox.hold(core, hub_agent, message(3))
+    with core._tx() as db:
+        db.execute("UPDATE hub_messages SET reported=1 WHERE message_id='msg_1'")
+    clock.advance(hub_inbox.KEEP_IDS + 1)
+    hub_inbox.hold(core, hub_agent, message(4))
     with core._db() as db:
-        assert [r[0] for r in db.execute('SELECT message_id FROM hub_messages ORDER BY created')] == ['msg_2', 'msg_3']
+        # 2 was shown but not acknowledged, 3 is still held.
+        assert [r[0] for r in db.execute('SELECT message_id FROM hub_messages ORDER BY rowid')] == [
+            'msg_2', 'msg_3', 'msg_4']
 
 
 @pytest.mark.parametrize('state', ['paused', 'suspended'])

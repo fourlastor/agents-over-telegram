@@ -117,7 +117,8 @@ def hold(core, client_id: str, message: dict) -> str:
                    'to': receiver, 'sent_at': message['created'],
                    'text': message['text'], 'reply_to_hub_message_id': message.get('reply_to'),
                    'addressed': True}
-        db.execute('DELETE FROM hub_messages WHERE client_id=? AND payload IS NULL AND created<?',
+        # Until the hub knows that the agent acknowledged a message, its row is still needed.
+        db.execute('DELETE FROM hub_messages WHERE client_id=? AND payload IS NULL AND reported=1 AND created<?',
                    (client_id, now - KEEP_IDS))
         db.execute('INSERT INTO hub_messages(client_id,hub_id,message_id,digest,conversation_id,payload,created) '
                    'VALUES(?,?,?,?,?,?,?)',

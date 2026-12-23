@@ -109,6 +109,8 @@ class FakeHub:
         old = self.sessions.get(body['session'])
         if old and old['agent'] != agent:
             raise Refuse(409, 'session_conflict')
+        if 'parent' in body and body['parent'] not in self.sessions:
+            raise Refuse(400, 'unknown_session')
         self.sessions[body['session']] = {'agent': agent, 'name': body['name'], 'ended': False}
         return {'session': body['session'], 'max_text': self.max_text}
 
