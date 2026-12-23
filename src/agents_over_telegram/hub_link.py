@@ -209,17 +209,36 @@ def _answer_target(db, client_id, hub_id, reply_to):
     return row['conversation_id'].removeprefix(f'hub:{hub_id}:'), {kind: sender[f'{kind}_id']}
 
 
+def _digest(asked) -> str:
+    return hashlib.sha256(json.dumps(asked, sort_keys=True).encode()).hexdigest()
+
+
+def sent_before(core, client_id: str, idempotency_key: str, asked: list) -> dict | None:
+    """The message of an earlier call with this key. It works also when its receiver no longer exists."""
+    with core._db() as db:
+        core._client(db, client_id)
+        row = db.execute('SELECT * FROM hub_outbox WHERE client_id=? AND idempotency_key=?',
+                         (client_id, idempotency_key)).fetchone()
+    if row is None:
+        return None
+    if row['request_hash'] != _digest(asked):
+        raise CoreError('idempotency_conflict')
+    return _status(row)
+
+
 def send(core, client_id: str, key: SigningKey, *, session: str, text: str, idempotency_key: str,
-         to: dict | None = None, reply_to: str | None = None, conversation: str | None = None) -> dict:
+         to: dict | None = None, reply_to: str | None = None, conversation: str | None = None,
+         asked: list | None = None) -> dict:
     """Sign a message and store it for ``flush``. Nothing is sent here.
 
     An answer (``reply_to``) goes to the sender in the same conversation. The
     signed bytes are stored before the first attempt, so every attempt sends
-    the same message and the hub accepts it only once.
+    the same message and the hub accepts it only once. ``asked`` is the request
+    as the agent wrote it, for sent_before.
     """
     if not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 200:
         raise CoreError('invalid_idempotency_key')
-    digest = hashlib.sha256(json.dumps([session, text, to, reply_to, conversation], sort_keys=True).encode()).hexdigest()
+    digest = _digest(asked if asked is not None else [session, text, to, reply_to, conversation])
     now = core.clock()
     with core._tx() as db:
         core._client(db, client_id)

@@ -837,6 +837,10 @@ ERROR_HINTS = {
     "hub_details_needed": "Without --code, another agent on this computer must already use the hub. Otherwise give "
                           "--url, --hub, --project and --code, as the owner got them from the hub's bot.",
     "hub_already_connected": "This agent already uses a hub. See aot hub status, or run aot hub leave first.",
+    "hub_request_open": "Another request of this agent is still open. Repeat it with the same values, wait for the owner, "
+                        "or run aot hub leave first. The name of a request that you leave stays taken until it expires.",
+    "hub_files_damaged": "The private hub files of this agent are missing or damaged. Run aot hub leave, then join "
+                         "again with a new name.",
     "hub_not_connected": "This agent does not use a hub.",
     "invalid_code": "The setup code is wrong, was used, or is older than 10 minutes. Ask the owner for a new one.",
     "name_taken": "Another agent on the hub has or had this name. Choose another one.",

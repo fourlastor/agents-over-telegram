@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 
 from . import hub_inbox, hub_link
@@ -29,6 +30,17 @@ OPEN = ('asked', 'waiting')
 
 # --- The profile --------------------------------------------------------------
 
+def _steady(action, *args, **kwargs):
+    """Read or write a private file. Another process can replace it at the same moment, so a failure is tried again."""
+    for attempt in range(5):
+        try:
+            return action(*args, **kwargs)
+        except (CredentialError, HubError):
+            if attempt == 4:
+                raise CoreError('hub_files_damaged') from None
+            time.sleep(0.02)
+
+
 def _path(state, client_id) -> Path:
     if not isinstance(client_id, str) or not _CLIENT.fullmatch(client_id):
         raise CoreError('invalid_client')
@@ -40,17 +52,17 @@ def read(state, client_id) -> dict | None:
     path = _path(state, client_id)
     if not path.exists() and not path.is_symlink():
         return None
-    value = read_private_json(path)
+    value = _steady(read_private_json, path)
     if value.get('type') != TYPE or not all(isinstance(value.get(name), str) for name in _TEXTS):
-        raise CredentialError('invalid_hub_profile')
+        raise CoreError('hub_files_damaged')
     if not is_id(value['key'], 'key'):
-        raise CredentialError('invalid_hub_profile')
+        raise CoreError('hub_files_damaged')
     return value
 
 
 def _write(state, client_id, profile) -> dict:
     path = _path(state, client_id)
-    write_private_json(path, profile, overwrite=path.exists())
+    _steady(write_private_json, path, profile, overwrite=path.exists())
     return profile
 
 
@@ -64,7 +76,7 @@ def has_profile(state, client_id) -> bool:
 def uses_hub(state, client_id) -> bool:
     try:
         profile = read(state, client_id)
-    except (CredentialError, CoreError, OSError):
+    except (CoreError, OSError):
         return False
     return profile is not None and profile['status'] == 'approved'
 
@@ -83,9 +95,9 @@ def _key_path(state, name) -> Path:
 
 
 def load_key(state, profile) -> SigningKey:
-    key = SigningKey.load(_key_path(state, profile['key']))
+    key = _steady(SigningKey.load, _key_path(state, profile['key']))
     if key.id != profile['key']:
-        raise CredentialError('invalid_hub_profile')
+        raise CoreError('hub_files_damaged')
     return key
 
 
@@ -106,7 +118,7 @@ def _neighbour(state, client_id, url=None, hub=None) -> dict | None:
             continue
         try:
             profile = read(state, other)
-        except (CredentialError, CoreError):
+        except CoreError:
             continue
         if profile and profile['status'] == 'approved' and url in (None, profile['url']) and hub in (None, profile['hub']):
             return profile
@@ -136,7 +148,10 @@ def join(core, client_id, *, name, url=None, hub=None, project=None, code=None) 
         raise HubError('invalid_name')
     wanted = {'type': TYPE, 'url': url, 'hub': hub, 'name': name, 'project': project}
     old = read(state, client_id)
-    if old and old['status'] in OPEN and all(old[field] == wanted[field] for field in ('hub', 'name', 'project')):
+    if old and old['status'] in OPEN:
+        if any(old[field] != wanted[field] for field in ('hub', 'name', 'project')):
+            # The owner can still approve the first request, and only this key can use it.
+            raise CoreError('hub_request_open')
         key = load_key(state, old)
     else:
         key = SigningKey.create()
@@ -214,11 +229,19 @@ def _open_session(core, client_id, name) -> None:
 def leave(core, client_id) -> dict:
     """Stop using the hub. The owner still removes the agent from the hub with the hub's bot."""
     state = core.state_dir
-    profile = read(state, client_id)
-    if profile is None or profile['status'] == 'left':
-        raise CoreError('hub_not_connected')
-    if profile['status'] == 'approved':
-        api = connect(state, profile)
+    try:
+        profile = read(state, client_id)
+        api = connect(state, profile) if profile and profile['status'] == 'approved' else None
+    except CoreError as error:
+        if error.code != 'hub_files_damaged':
+            raise
+        # Without the files, this computer cannot ask the hub anything. Leaving is then the way to start again.
+        profile, api = None, None
+        _path(state, client_id).unlink(missing_ok=True)
+    else:
+        if profile is None or profile['status'] == 'left':
+            raise CoreError('hub_not_connected')
+    if api is not None:
         try:
             # The hub may count a held message as received. It would be lost if it were only forgotten here.
             hub_link.settle(core, client_id, api)
@@ -233,6 +256,8 @@ def leave(core, client_id) -> dict:
         db.execute("UPDATE hub_outbox SET status='cancelled',updated=? WHERE client_id=? AND status='queued'",
                    (core.clock(), client_id))
     hub_inbox.disconnect(core, client_id)
+    if profile is None:
+        return {'status': 'left'}
     _write(state, client_id, {**profile, 'status': 'left'})
     _forget_key(state, profile)
     return status(core, client_id)
@@ -356,12 +381,10 @@ def agent_send(core, client_id, *, text, idempotency_key, to=None, reply_to=None
     if to is None and reply_to is None:
         raise CoreError('hub_receiver_needed')
     api = connect(core.state_dir, profile)
-    try:
-        receiver = _receiver(core, client_id, api, to) if to is not None else None
-    except (HubUnavailable, HubRefused) as error:
-        raise CoreError(_public(_hub_error(error))) from None
-    sent = hub_link.send(core, client_id, api.key, session=_connection(core, client_id)['session_id'], text=text,
-                         idempotency_key=idempotency_key, to=receiver, reply_to=reply_to)
+    asked = [text, to, reply_to]
+    sent = hub_link.sent_before(core, client_id, idempotency_key, asked)
+    if sent is None:
+        sent = _new_message(core, client_id, api, asked, idempotency_key)
     problem = None
     if sent['status'] == 'queued':
         try:
@@ -369,7 +392,20 @@ def agent_send(core, client_id, *, text, idempotency_key, to=None, reply_to=None
         except (HubUnavailable, HubRefused) as error:
             problem = _hub_error(error)
         sent = hub_link.status(core, client_id, sent['message_id'])
+    if sent['status'] == 'refused':
+        # aot serve may have sent it just before. The agent gets the result here, so it needs no notice.
+        hub_inbox.notice_read(core, client_id, profile['hub'], f"refused:{sent['message_id']}")
     return _explain(sent, problem)
+
+
+def _new_message(core, client_id, api, asked, idempotency_key) -> dict:
+    text, to, reply_to = asked
+    try:
+        receiver = _receiver(core, client_id, api, to) if to is not None else None
+    except (HubUnavailable, HubRefused) as error:
+        raise CoreError(_public(_hub_error(error))) from None
+    return hub_link.send(core, client_id, api.key, session=_connection(core, client_id)['session_id'], text=text,
+                         idempotency_key=idempotency_key, to=receiver, reply_to=reply_to, asked=asked)
 
 
 def _public(code) -> str:
@@ -466,7 +502,11 @@ def exchange(core, client_id) -> dict | None:
     if not uses_hub(core.state_dir, client_id) or serve.running(core.state_dir):
         return None
     try:
-        api = connect(core.state_dir, _on_hub(core, client_id))
+        try:
+            api = connect(core.state_dir, _on_hub(core, client_id))
+        except CoreError as error:
+            # Never in the way of Telegram messages.
+            return {'status': 'unavailable', 'error': error.code}
         hub_link.flush(core, client_id, api)
         hub_link.report(core, client_id, api)
         received = hub_link.receive(core, client_id, api)

@@ -226,6 +226,35 @@ def test_a_refused_join_leaves_nothing_behind(machines, hub):
     assert list((machine.path / 'hub').iterdir()) == []
 
 
+@pytest.mark.parametrize('change', [{'project': 'other'}, {'name': 'ada-two', 'code': 'wrong'}])
+def test_another_join_never_loses_an_open_request(machines, hub, change):
+    ada = machines[0].agent('ada', approve=False)
+    options = dict(name='ada', url=hub.url, hub=hub.store.hub, project='project', code='used')
+    with pytest.raises(CoreError) as error:
+        hub_agent.join(ada.core, ada.client, **{**options, **change})
+    assert error.value.code == 'hub_request_open'
+    # The same request again only finds the first one.
+    assert hub_agent.join(ada.core, ada.client, **options)['status'] == 'waiting'
+    hub.answer({'name': 'ada'})
+    assert hub_agent.check(ada.core, ada.client)['status'] == 'approved'
+
+
+def test_many_checks_at_once_never_fail(machines, hub):
+    ada = machines[0].agent('ada', approve=False)
+    hub.answer({'name': 'ada'})
+    failed = []
+
+    def check():
+        try:
+            for _ in range(5):
+                hub_agent.check(ada.core, ada.client)
+        except Exception as error:
+            failed.append(repr(error))
+    threads = [threading.Thread(target=check) for _ in range(8)]
+    [thread.start() for thread in threads], [thread.join() for thread in threads]
+    assert failed == [] and hub_agent.uses_hub(machines[0].path, ada.client)
+
+
 def test_a_second_agent_needs_no_code(machines, hub):
     machine, other = machines
     client = machine.core.create_client('early')['client_id']
@@ -389,6 +418,34 @@ def test_a_removed_agent_is_told_once(machines, hub):
     assert hub_agent.leave(ada.core, ada.client)['status'] == 'left'
 
 
+def test_a_repeated_send_gives_the_first_result_after_the_receiver_is_gone(machines, hub):
+    ada, bob = machines[0].agent('ada'), machines[1].agent('bob')
+    first = ada.send('hello', to='bob', idempotency_key='same')
+    hub.store.remove_agent(hub_agent.status(bob.core, bob.client)['agent'], by=hub.user)
+    ada.ok('agent_list')
+    again = ada.send('hello', to='bob', idempotency_key='same')
+    assert (again['message_id'], again['status']) == (first['message_id'], 'sent')
+    body = ada.tool('agent_send', text='other', to='bob', idempotency_key='same')
+    assert body['error']['code'] == 'idempotency_conflict'
+
+
+def test_a_refusal_is_told_only_once_when_aot_serve_was_faster(machines, hub, monkeypatch):
+    ada = machines[0].agent('ada')
+    machines[1].agent('kim', user=hub.other)
+    real = hub_link.flush
+    # aot serve sends the message between storing it and the attempt of the tool.
+    monkeypatch.setattr(hub_link, 'flush', lambda core, client, api, **options: (
+        real(core, client, api), real(core, client, api, **options))[1])
+    assert ada.send('hello', to='kim')['status'] == 'refused'
+    assert ada.take() == []
+
+
+def test_the_wake_up_names_the_right_tool():
+    from agents_over_telegram import push
+    assert 'agent_send' in push.notice_text(1, 1, [], '') and 'allowed senders' in push.notice_text(1, 1, [], '')
+    assert 'agent_send' not in push.notice_text(1, 1, [])
+
+
 # --- Leaving ------------------------------------------------------------------
 
 def test_an_agent_can_leave_and_join_again(machines, hub):
@@ -528,15 +585,35 @@ async def test_only_agents_on_a_hub_see_its_tools(machines):
             'agent_list', 'agent_send', 'agent_cancel', 'session_name'}
 
 
-def test_an_invalid_profile_never_uses_a_hub(machines):
-    ada = machines[0].agent('ada')
-    path = machines[0].path / 'hub' / f'{ada.client}.json'
-    path.write_text('{}')
-    assert not hub_agent.uses_hub(machines[0].path, ada.client)
-    assert ada.tool('agent_list')['error']['code'] == 'internal_error'
-    machines[0].serve()
-    time.sleep(0.2)
-    assert machines[0].service.links == {} and machines[0].service.thread.is_alive()
+@pytest.mark.parametrize('damage', ['profile', 'no key', 'wrong key'])
+def test_damaged_files_stop_only_the_hub(machines, hub, damage):
+    machine = machines[0]
+    ada = machine.agent('ada')
+    profile = machine.path / 'hub' / f'{ada.client}.json'
+    key = machine.path / 'hub' / f"{hub_agent.read(machine.path, ada.client)['key']}.json"
+    if damage == 'profile':
+        profile.write_text('{}')
+    elif damage == 'no key':
+        key.unlink()
+    else:
+        key.write_text('{}')
+    page = ada.ok('messages_poll')
+    assert page['deliveries'] == [] and page.get('hub', {}).get('error') in (None, 'hub_files_damaged')
+    assert 'state' in ada.ok('connection_status')
+    if damage == 'profile':
+        assert ada.ok('connection_status')['hub'] == {'status': 'error', 'error': 'hub_files_damaged'}
+        assert not hub_agent.uses_hub(machine.path, ada.client)
+    else:
+        assert page['hub']['error'] == 'hub_files_damaged'
+    assert ada.tool('agent_list')['error']['code'] == 'hub_files_damaged'
+    machine.serve()
+    time.sleep(0.3)
+    assert machine.service.thread.is_alive()
+    # Leaving still works, and then the agent can start again.
+    assert hub_agent.leave(ada.core, ada.client)['status'] == 'left'
+    again = hub_agent.join(ada.core, ada.client, name='ada-two', url=hub.url, hub=hub.store.hub, project='project',
+                           code=hub.store.setup_code(hub.user))
+    assert again['status'] == 'waiting'
 
 
 def test_the_hub_address_must_be_safe(machines, hub):

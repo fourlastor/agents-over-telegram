@@ -20,7 +20,7 @@ The next agent on the same computer needs only a name:
 aot hub join --name docs-agent
 ```
 
-If the command gets no answer, run the same command again. It finds the first request.
+If the command gets no answer, run the same command again. It finds the first request. While a request is open, `join` refuses other values, because the owner can still approve the first one.
 
 ```bash
 aot hub status

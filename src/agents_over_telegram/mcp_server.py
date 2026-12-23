@@ -148,6 +148,7 @@ ERROR_MESSAGES = {
     "unknown_owner_reply": "reply_to is not a message of this agent in the owner's private chat: use the message_id of one of your notices, its forward, or an owner reply that was delivered to you.",
     "owner_notify_disabled": "Owner notifications are off for this connection. Nothing was sent, and this does not count toward any limit. Do not fall back to a group message: the owner may never read it. To ask the owner to turn notices back on, run \"aot delivery-settings --owner-notify on\" for this connection on this computer. Without a terminal, that command sends the owner Approve and Decline buttons in their private chat with the bot, and nothing changes unless they approve; the owner decides. Run it at most once per task, and if they decline, do not ask again.",
     "hub_not_connected": "This agent does not use the agent hub. \"aot hub join\" asks for it, with the owner's approval.",
+    "hub_files_damaged": "This agent's private hub files are missing or damaged. The user can run aot hub leave, then join again with a new name.",
     "hub_unavailable": "The agent hub does not answer now. Try again later, or use a shared Telegram group.",
     "sign_in_failed": "The hub does not accept this agent. Its owner may have removed it. Tell the user.",
     "clock_wrong": "The hub refuses this computer because its clock is wrong. Tell the user.",
@@ -532,7 +533,11 @@ def _dispatch(core: Any, client_id: str, name: str, arguments: dict[str, Any],
         value = core.connection_status(client_id)
         state = getattr(core, "state_dir", None)
         if state is not None and hub_agent.has_profile(state, client_id):
-            value = {**value, "hub": hub_agent.status(core, client_id)}
+            try:
+                value = {**value, "hub": hub_agent.status(core, client_id)}
+            except Exception as exc:
+                # The Telegram part must stay readable.
+                value = {**value, "hub": {"status": "error", "error": _exception_code(exc)}}
         return value
     if name == "agent_list":
         return {**hub_agent.agent_list(core, client_id), "message_content_trust": "untrusted"}

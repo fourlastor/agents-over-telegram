@@ -155,6 +155,13 @@ def notice(core, db, client_id: str, hub_id: str, name: str, text: str, **fields
                   f'hub-notice:{hub_id}', core.clock(), overflow='always', source='hub')
 
 
+def notice_read(core, client_id: str, hub_id: str, name: str) -> None:
+    """The agent learned this in another way. A notice that it is reading right now stays."""
+    with core._tx() as db:
+        db.execute('UPDATE inbox SET acknowledged=1 WHERE client_id=? AND event_key=? AND lease_token IS NULL',
+                   (client_id, f'hub-notice:{hub_id}:{name}'))
+
+
 def drop(core, client_id: str, message_id: str) -> bool:
     """Forget a held message that the hub gave to another agent. A released one stays."""
     with core._tx() as db:
