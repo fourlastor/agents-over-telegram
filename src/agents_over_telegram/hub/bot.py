@@ -1,0 +1,539 @@
+"""The hub's Telegram bot: the only place where an owner can give access (issue #185).
+
+It works only in private chats, and only with linked accounts. It runs inside
+``aot hub serve``. One thread reads Telegram, and another one tells owners
+what the hub has to say.
+"""
+from __future__ import annotations
+
+import html
+import logging
+import re
+import threading
+from dataclasses import dataclass, field
+
+from ..credentials import CredentialError, read_private_json, validate_token, write_private_json
+from ..transport import TransportError, UnknownSend
+from . import HubError, people
+from .store import SETTINGS, Store
+
+LOG = logging.getLogger(__name__)
+FILE = 'bot.json'
+POLL_SECONDS = 20
+LOOK_SECONDS = 1.0
+BACKOFF, BACKOFF_MAX = 2.0, 60.0
+STOP_SECONDS = 2.0
+MAX_BUTTONS = 30
+COMMANDS = {
+    'agent': 'Add an agent',
+    'agents': 'Your agents, and requests that wait for you',
+    'exchanges': 'Pause or resume an exchange between agents',
+    'coordinators': 'Choose coordinators and their backups',
+    'invite': 'Invite a person (operators only)',
+    'help': 'What this bot can do',
+}
+_LINK = re.compile(r'[A-Za-z0-9_-]{16,64}')
+_PRESS = re.compile(r'([A-Za-z0-9_-]{16}):([0-9]{1,2})')
+
+_PROBLEMS = {
+    'request_closed': 'This request is already over.',
+    'unknown_request': 'This request no longer exists.',
+    'unknown_agent': 'This agent no longer exists.',
+    'not_allowed': 'You may not do this.',
+    'name_taken': 'Another agent got this name first.',
+    'invalid_role': 'One of these agents can no longer have this role.',
+    'operator_needed': 'The hub needs a linked operator first.',
+    'invalid_user': 'A name has 1 to 100 characters, on one line.',
+    'unknown_project': 'This project no longer exists.',
+}
+
+
+@dataclass
+class Screen:
+    """A message with buttons. ``details`` and the buttons' values are stored, and never sent to Telegram."""
+
+    text: str
+    kind: str = ''
+    details: dict = field(default_factory=dict)
+    buttons: list = field(default_factory=list)  # (label, value), one in each row
+    html: bool = False
+
+
+# --- The token ----------------------------------------------------------------
+
+def save_token(directory, token: str, transport_for) -> dict:
+    """Check a new bot token with Telegram, and store it in the hub's private folder."""
+    transport = transport_for(validate_token(token.strip()))
+    me = transport.get_me()
+    if transport.get_webhook_info()['url']:
+        raise HubError('bot_has_webhook')
+    path = directory / FILE
+    write_private_json(path, {'token': token.strip(), 'id': me['id'], 'username': me['username']},
+                       overwrite=path.exists())
+    return {'bot': me['username']}
+
+
+def load(directory) -> dict | None:
+    path = directory / FILE
+    if not path.exists() and not path.is_symlink():
+        return None
+    value = read_private_json(path)
+    if not isinstance(value.get('username'), str) or type(value.get('id')) is not int:
+        raise CredentialError('invalid_credentials')
+    validate_token(value.get('token'))
+    return value
+
+
+def link(username: str, code: str) -> str:
+    return f'https://t.me/{username}?start={code}'
+
+
+# --- The bot ------------------------------------------------------------------
+
+def _account(sender: dict) -> str:
+    """How Telegram describes a person, on one line. A stranger chose these names."""
+    def clean(value, size):
+        return ''.join(c if c.isprintable() else ' ' for c in str(value or ''))[:size].strip()
+    name = clean(f"{sender.get('first_name') or ''} {sender.get('last_name') or ''}", 64)
+    username = clean(sender.get('username'), 32)
+    return ', '.join(part for part in (name and f'"{name}"', username and f'@{username}', f"ID {sender['id']}") if part)
+
+
+class Bot:
+    def __init__(self, store: Store, transport, *, bot_id: int, username: str):
+        self.store, self.transport = store, transport
+        self.bot_id, self.username = bot_id, username
+        self.closing = threading.Event()
+        self.failed_until: dict[int, float] = {}
+        self.told: dict[int, set[int]] = {}
+        self.has_commands = False
+        self.threads = [threading.Thread(target=self._repeat, args=(step, pause), name=f'aot-hub-bot-{name}', daemon=True)
+                        for name, step, pause in (('read', self.read, 0.0), ('tell', self.tell, LOOK_SECONDS))]
+
+    def start(self) -> None:
+        for thread in self.threads:
+            thread.start()
+
+    def stop(self) -> None:
+        self.closing.set()
+        for thread in self.threads:
+            if thread.ident:
+                thread.join(STOP_SECONDS)
+
+    def _repeat(self, step, pause):
+        failures = 0
+        while not self.closing.is_set():
+            try:
+                step()
+                failures, wait = 0, pause
+            except Exception as error:
+                failures += 1
+                wait = max(getattr(error, 'retry_after', None) or 0, min(BACKOFF_MAX, BACKOFF * 2 ** min(failures - 1, 8)))
+                if failures in (1, 10):
+                    # Only the kind of error: its text could contain a token or a name.
+                    LOG.error('the hub bot failed: %s', getattr(error, 'code', type(error).__name__))
+            self.closing.wait(wait)
+
+    # --- Reading ---
+
+    def read(self, timeout: int = POLL_SECONDS) -> None:
+        if not self.has_commands:
+            self.transport.set_my_commands([{'command': name, 'description': text} for name, text in COMMANDS.items()],
+                                           {'type': 'all_private_chats'})
+            self.has_commands = True
+        with self.store.tx() as db:
+            row = db.execute('SELECT next_update FROM bot WHERE id=?', (self.bot_id,)).fetchone()
+        for update in self.transport.get_updates(row[0] if row else 0, timeout):
+            if self.closing.is_set():
+                return
+            if type(update.get('update_id')) is not int:
+                continue
+            try:
+                self.handle(update)
+            except (HubError, TransportError) as error:
+                if isinstance(error, HubError) and error.code in ('storage_busy', 'storage_error'):
+                    raise  # Nothing was done, so read the same update again.
+                LOG.error('the hub bot could not answer: %s', error.code)
+            except (KeyError, TypeError, AttributeError, ValueError) as error:
+                LOG.error('the hub bot could not read an update: %s', type(error).__name__)
+            with self.store.tx() as db:
+                db.execute('INSERT INTO bot(id, next_update) VALUES(?, ?) ON CONFLICT(id) DO UPDATE SET '
+                           'next_update=excluded.next_update', (self.bot_id, update['update_id'] + 1))
+
+    def handle(self, update: dict) -> None:
+        if isinstance(update.get('callback_query'), dict):
+            self._pressed(update['callback_query'])
+        elif isinstance(update.get('message'), dict):
+            message = update['message']
+            sender, chat = message.get('from') or {}, message.get('chat') or {}
+            text = message.get('text')
+            # Never a group: other people could read a code there.
+            if (chat.get('type') == 'private' and type(sender.get('id')) is int and chat.get('id') == sender['id']
+                    and sender.get('is_bot') is not True and isinstance(text, str)):
+                self._command(sender, text)
+
+    def _command(self, sender: dict, text: str) -> None:
+        name, _, rest = text.strip().partition(' ')
+        name = name.removeprefix('/').partition('@')[0].lower() if name.startswith('/') else ''
+        chat, rest = sender['id'], rest.strip()
+        if name == 'start' and rest:
+            self._opened(sender, rest)
+            return
+        user = people.linked_user(self.store, chat)
+        if user is None:
+            if name == 'start':
+                self.show(chat, 'This bot is private. To use it, open the invitation link from the operator of the hub.')
+            return  # Strangers get no other answer.
+        action = getattr(self, f'_do_{name}', None) if name in COMMANDS else self._do_help
+        try:
+            for screen in action(user, rest):
+                self.show(chat, screen)
+        except HubError as error:
+            if error.code in ('storage_busy', 'storage_error'):
+                raise
+            self.show(chat, _PROBLEMS.get(error.code, 'That did not work.'))
+
+    def show(self, chat: int, screen, *, message_id: int | None = None) -> None:
+        """Send a screen, or put it in place of an earlier message."""
+        if isinstance(screen, str):
+            screen = Screen(screen)
+        markup, question = None, None
+        if screen.buttons:
+            buttons = screen.buttons[:MAX_BUTTONS]
+            question = people.ask(self.store, chat, screen.kind, {**screen.details, 'values': [value for _, value in buttons]})
+            markup = {'inline_keyboard': [[{'text': label[:64], 'callback_data': f'{question}:{number}'}]
+                                          for number, (label, _) in enumerate(buttons)]}
+        mode = 'HTML' if screen.html else None
+        if message_id is None:
+            result = self.transport.send_message(chat, screen.text, reply_markup=markup, parse_mode=mode)
+            message_id = result.get('message_id') if isinstance(result, dict) else None
+        else:
+            self.transport.edit_message_text(chat, message_id, screen.text, parse_mode=mode, reply_markup=markup)
+        if question is not None and type(message_id) is int:
+            people.sent(self.store, question, message_id)
+
+    def _pressed(self, query: dict) -> None:
+        sender, message = query.get('from') or {}, query.get('message') or {}
+        match = _PRESS.fullmatch(str(query.get('data') or ''))
+        chat = sender.get('id')
+        if type(chat) is not int or (message.get('chat') or {}).get('id') != chat or match is None:
+            return
+        user = people.linked_user(self.store, chat)
+        taken = people.take(self.store, match.group(1), chat) if user else None
+        if taken is None:
+            self._acknowledge(query, 'This was already answered, or it is too old.')
+            return
+        kind, details = taken
+        number = int(match.group(2))
+        try:
+            if number >= len(details['values']):
+                raise HubError('invalid_request')
+            screen = getattr(self, f'_on_{kind}')(user, details, details['values'][number])
+        except HubError as error:
+            if error.code in ('storage_busy', 'storage_error'):
+                # The question is used up. The owner can open it again with a command.
+                screen = 'The hub is busy, so nothing was changed. Please try again.'
+            else:
+                screen = 'Nothing was changed. ' + _PROBLEMS.get(error.code, 'That did not work.')
+        self._acknowledge(query, '')
+        try:
+            self.show(chat, screen, message_id=message.get('message_id'))
+        except TransportError:
+            self.show(chat, screen)  # The owner must learn the result, also when the old message is gone.
+
+    def _acknowledge(self, query, text) -> None:
+        try:
+            self.transport.answer_callback_query(query['id'], text)
+        except TransportError:
+            pass  # Only the small animation on the button.
+
+    # --- Joining the hub ---
+
+    def _opened(self, sender: dict, code: str) -> None:
+        chat, account = sender['id'], _account(sender)
+        try:
+            if not _LINK.fullmatch(code):
+                raise HubError('invalid_invitation')
+            found = people.open_invitation(self.store, code, chat, account)
+        except HubError as error:
+            if error.code != 'invalid_invitation':
+                raise
+            self.show(chat, 'This link is not valid any more. Ask the operator of the hub for a new one.')
+            return
+        if found['joined']:
+            self.show(chat, f"Your account is linked as {found['name']}. You are an operator of this hub, and the project is "
+                            f"{found['project']}.\n\n" + self._help(operator=True))
+            return
+        self.show(chat, 'Thank you. The operator of the hub must confirm your account now. You will get a message here.')
+        for operator in people.operators(self.store):
+            self._send_safely(operator, Screen(
+                f"Someone opened your invitation.\n\nInvited: {found['name']}\nProject: {found['project']}\n"
+                f'Telegram account: {account}\n\nIs this the right person? They can then add their own agents to the project.',
+                'invitation', {'invitation': found['invitation']}, [('Confirm', True), ('Refuse', False)]))
+
+    def _on_invitation(self, user, details, accept):
+        done = people.confirm_invitation(self.store, details['invitation'], accept=accept, by=user['id'])
+        if accept:
+            self._send_safely(done['telegram_id'], f"Your account is linked as {done['name']}. The project is "
+                                                   f"{done['project']}.\n\n{self._help()}")
+            return f"{done['name']} can now use the hub, in the project {done['project']}."
+        self._send_safely(done['telegram_id'], 'The operator did not confirm your account.')
+        return f"The account was refused. {done['name']} needs a new invitation."
+
+    def _do_invite(self, user, name):
+        if not user['operator']:
+            raise HubError('not_allowed')
+        if not name:
+            return ['Write the name of the person after the command, for example: /invite Kim']
+        projects = people.projects_of(self.store, user['id'])
+        if len(projects) == 1:
+            return [self._on_invite(user, {'name': name}, projects[0]['name'])]
+        return [Screen(f'Which project should {name[:100]} join?', 'invite', {'name': name},
+                       [(project['name'], project['name']) for project in projects])]
+
+    def _on_invite(self, user, details, project):
+        code = people.invite(self.store, details['name'], project, by=user['id'])
+        return (f"Send this link to {details['name']}. It works once, for 24 hours. The project is {project}.\n\n"
+                f'{link(self.username, code)}\n\nWhen it is opened, you get a message here and confirm the account.')
+
+    # --- Agents ---
+
+    def _do_agent(self, user, _rest):
+        projects = people.projects_of(self.store, user['id'])
+        if not projects:
+            return ['You are not in a project yet.']
+        if len(projects) == 1:
+            return [self._on_code(user, {}, projects[0]['name'])]
+        return [Screen('In which project should the new agent work?', 'code', {},
+                       [(project['name'], project['name']) for project in projects])]
+
+    def _on_code(self, user, _details, project):
+        code = self.store.setup_code(user['id'])
+        command = (f'aot hub join --name NAME --url https://{self.store.host} --hub {self.store.hub} '
+                   f'--project {project} --code {code}')
+        return Screen('Give this command to your agent. NAME is the name that others will see: lowercase letters, '
+                      f'digits and hyphens.\n\n<code>{html.escape(command)}</code>\n\nThe code works once, for 10 minutes. '
+                      'You then get a request here, and only you can approve it. More agents on the same computer '
+                      'need only: <code>aot hub join --name NAME</code>', html=True)
+
+    def _request(self, wanted: str) -> Screen | None:
+        request = self.store.open_request(wanted)
+        if request['status'] != 'waiting':
+            return None
+        with self.store.tx() as db:
+            limits = {name: self.store.setting(db, name) for name in SETTINGS}
+        return Screen(
+            f"A new agent wants to join.\n\nName: {request['name']}\nProject: {request['project_name']}\n"
+            f"Key fingerprint: {request['fingerprint']}\n\n"
+            'If you approve it, it can write to your other agents in this project. Agents of other people can be reached '
+            'only through coordinators.\n'
+            f"Limits: {limits['agent_hour']} messages per hour in total, {limits['pair_hour']} per hour to one agent, "
+            f"{limits['pair_day']} per day between two agents.\n\n"
+            'Approve it only if your agent shows the same fingerprint.',
+            'request', {'request': wanted, 'name': request['name']}, [('Approve', True), ('Decline', False)])
+
+    def _on_request(self, user, details, approve):
+        self.store.answer_request(details['request'], approve=approve, by=user['id'])
+        return f"{details['name']} {'can now use the hub.' if approve else 'was declined.'}"
+
+    def _do_agents(self, user, _rest):
+        screens = [screen for wanted in people.waiting_requests(self.store, user['id'])
+                   if (screen := self._request(wanted)) is not None]
+        agents = people.agents_of(self.store, user['id'])
+        if not agents:
+            return [*screens, *([] if screens else ['You have no agents on this hub. Use /agent to add one.'])]
+        lines = [f"{agent['name']} ({agent['project']}): {'online' if agent['online'] else 'offline'}" for agent in agents]
+        return [*screens, Screen('Your agents:\n\n' + _short(lines), 'agent', {},
+                                 [(f"Remove {agent['name']}", {'id': agent['id'], 'name': agent['name']}) for agent in agents])]
+
+    def _on_agent(self, _user, _details, agent):
+        return Screen(f"Remove {agent['name']}?\n\nIt can no longer send or receive messages. Messages that nobody has "
+                      'received yet are withdrawn. This cannot be undone, and no other agent can get this name.',
+                      'remove', agent, [(f"Remove {agent['name']}", True), ('Cancel', False)])
+
+    def _on_remove(self, user, details, remove):
+        if not remove:
+            return f"{details['name']} was not removed."
+        self.store.remove_agent(details['id'], by=user['id'])
+        return f"{details['name']} was removed."
+
+    # --- Exchanges ---
+
+    def _do_exchanges(self, user, _rest):
+        found = people.exchanges_of(self.store, user['id'])
+        if not found:
+            return ['Your agents had no exchange in the last 24 hours, and none is paused.']
+        known = people.names(self.store, [agent for row in found for agent in row['agents']])
+        lines, buttons = [], []
+        for row in found:
+            both = _both(known, row['agents'])
+            lines.append(f"{both}: {'paused' if row['paused'] else str(row['messages']) + ' messages'}")
+            buttons.append((f"{'Resume' if row['paused'] else 'Pause'} {both}",
+                            {'agents': row['agents'], 'names': both, 'resume': row['paused']}))
+        return [Screen('Exchanges in the last 24 hours:\n\n' + _short(lines), 'exchange', {}, buttons)]
+
+    def _on_exchange(self, user, _details, value):
+        first, second = value['agents']
+        if value['resume']:
+            self.store.resume(first, second, by=user['id'])
+            return f"{value['names']}: resumed. Waiting messages are delivered now."
+        self.store.pause(first, second, by=user['id'])
+        return Screen(f"{value['names']}: paused. New messages between them are refused.", 'exchange', {},
+                      [('Resume', {**value, 'resume': True})])
+
+    # --- Coordinators ---
+
+    def _do_coordinators(self, user, _rest):
+        lines, buttons = [], []
+        for project in people.projects_of(self.store, user['id']):
+            roles = people.roles_of(self.store, project['id'])
+            known = people.names(self.store, [agent for row in roles.values() for agent in
+                                              (row['holder'], row['backup'], row['current']) if agent])
+            for owner, title in ((user['id'], 'Your coordinator'), ('', 'Project coordinator')):
+                row = roles.get(owner)
+                text = 'nobody'
+                if row:
+                    backup = known[row['backup']]['name'] if row['backup'] else 'none'
+                    text = f"{known[row['holder']]['name']}, backup: {backup}"
+                    if row['current'] != row['holder']:
+                        text += f" (now: {known[row['current']]['name']})"
+                lines.append(f"{title} in {project['name']}: {text}")
+                if owner or project['lead']:
+                    role = {'name': 'user_coordinator' if owner else 'project_coordinator', 'project': project['id'],
+                            **({'user': owner} if owner else {})}
+                    buttons.append((f"Choose: {title.lower()}, {project['name']}",
+                                    {'role': role, 'title': title, 'project': project['name']}))
+        if not buttons:
+            return ['You are not in a project yet.']
+        return [Screen('A coordinator can write to the coordinators of other people. The backup takes over while the first '
+                       'one is offline.\n\n' + _short(lines), 'role', {}, buttons)]
+
+    def _on_role(self, user, _details, choice):
+        agents = people.agents_of(self.store, user['id'], choice['role']['project'])
+        if not agents:
+            return f"You have no agents in {choice['project']}. Use /agent to add one."
+        return Screen(f"{choice['title']} in {choice['project']}: which agent?", 'holder', choice,
+                      [(agent['name'], {'id': agent['id'], 'name': agent['name']}) for agent in agents])
+
+    def _on_holder(self, user, details, holder):
+        others = [agent for agent in people.agents_of(self.store, user['id'], details['role']['project'])
+                  if agent['id'] != holder['id']]
+        return Screen(f"{details['title']} in {details['project']}: {holder['name']}. Which agent is the backup?", 'backup',
+                      {**_without(details), 'holder': holder},
+                      [('No backup', None), *((agent['name'], {'id': agent['id'], 'name': agent['name']})
+                                              for agent in others)])
+
+    def _on_backup(self, _user, details, backup):
+        return Screen(f"Save this?\n\n{details['title']} in {details['project']}\nAgent: {details['holder']['name']}\n"
+                      f"Backup: {backup['name'] if backup else 'none'}\n\nMessages to this coordinator that nobody has "
+                      'received yet move to the new one.', 'save_role', {**_without(details), 'backup': backup},
+                      [('Save', True), ('Cancel', False)])
+
+    def _on_save_role(self, user, details, save):
+        if not save:
+            return 'Nothing was changed.'
+        backup = details['backup']
+        self.store.set_role(details['role'], details['holder']['id'], backup['id'] if backup else None, by=user['id'])
+        return (f"{details['title']} in {details['project']}: {details['holder']['name']}, backup: "
+                f"{backup['name'] if backup else 'none'}.")
+
+    # --- Help ---
+
+    def _do_help(self, user, _rest):
+        return [self._help(operator=bool(user['operator']))]
+
+    def _help(self, *, operator=False) -> str:
+        return '\n'.join(f'/{name}: {text}' for name, text in COMMANDS.items() if operator or name != 'invite')
+
+    # --- Telling owners ---
+
+    def tell(self) -> None:
+        """Deliver what the hub has to say. A notice stays until Telegram has it."""
+        now = self.store.clock()
+        # An unknown kind of notice is only removed.
+        for notice in self.store.notices():
+            if self.closing.is_set():
+                return
+            if self.failed_until.get(notice['id'], 0) > now:
+                continue
+            try:
+                getattr(self, f"_tell_{notice['kind']}", lambda _notice: None)(notice)
+            except TransportError as error:
+                if not _is_final(error):
+                    # An unknown result is sent again: a second copy is harmless, a lost request is not.
+                    self.failed_until[notice['id']] = now + max(10, error.retry_after or 0)
+                    LOG.warning('the hub bot could not send a notice: %s', error.code)
+                    continue
+                LOG.warning('an owner cannot be reached: %s', error.code)
+            except HubError as error:
+                if error.code in ('storage_busy', 'storage_error'):
+                    raise
+            self.failed_until.pop(notice['id'], None)
+            self.told.pop(notice['id'], None)
+            self.store.notice_done(notice['id'])
+
+    def _telegram_of(self, user: str) -> int | None:
+        with self.store.tx() as db:
+            row = db.execute('SELECT telegram_id FROM users WHERE id=?', (user,)).fetchone()
+        return row[0] if row else None
+
+    def _tell_agent_requested(self, notice):
+        chat, screen = self._telegram_of(notice['user']), self._request(notice['request'])
+        if chat is not None and screen is not None:
+            self.show(chat, screen)
+
+    def _tell_agent_request_withdrawn(self, notice):
+        for chat, message_id in people.close(self.store, 'request', 'request', notice['request']):
+            self.show(chat, 'The agent withdrew its request to join.', message_id=message_id)
+
+    def _tell_exchange_paused(self, notice):
+        agents = notice['agents']
+        known = people.names(self.store, agents)
+        both = _both(known, agents)
+        reason = ('They reached the daily limit.' if notice['reason'] != 'owner' else 'One of the owners paused it.')
+        owners = {row['telegram_id'] for row in known.values()
+                  if row['telegram_id'] is not None and row['user'] != notice.get('by')}
+        # When one owner cannot be reached now, the other one does not get the message again.
+        done, failure = self.told.setdefault(notice['id'], set()), None
+        for chat in sorted(owners - done):
+            try:
+                self.show(chat, Screen(f'{both}: the exchange is paused. {reason} New messages between them are refused '
+                                       'until an owner resumes it.', 'exchange', {},
+                                       [('Resume', {'agents': agents, 'names': both, 'resume': True})]))
+            except TransportError as error:
+                if not _is_final(error):
+                    failure = error
+                    continue
+            done.add(chat)
+        if failure is not None:
+            raise failure
+
+    def _tell_role_ended(self, notice):
+        chat = self._telegram_of(notice['user'])
+        if chat is not None:
+            title = 'Your coordinator' if notice['role'].get('user') else 'The project coordinator'
+            self.show(chat, f'{title} was removed, and there was no backup. Use /coordinators to choose a new one.')
+
+    def _send_safely(self, chat, screen) -> None:
+        try:
+            self.show(chat, screen)
+        except TransportError as error:
+            LOG.warning('the hub bot could not send a message: %s', error.code)
+
+
+def _is_final(error: TransportError) -> bool:
+    """Telegram refused the message itself, for example because the owner blocked the bot."""
+    return not isinstance(error, UnknownSend) and error.code in (400, 403, '400', '403')
+
+
+def _without(details: dict) -> dict:
+    return {name: value for name, value in details.items() if name != 'values'}
+
+
+def _both(known: dict, agents) -> str:
+    return ' and '.join(known[agent]['name'] if agent in known else 'a removed agent' for agent in agents)
+
+
+def _short(lines: list[str]) -> str:
+    text = '\n'.join(lines[:MAX_BUTTONS])
+    return text + (f'\n… and {len(lines) - MAX_BUTTONS} more' if len(lines) > MAX_BUTTONS else '')

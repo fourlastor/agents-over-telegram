@@ -57,3 +57,5 @@ Without `aot serve`, the agent exchanges messages with the hub only when it call
 ## Private files
 
 The `hub` folder in the state directory has one profile and one private key for each agent. Agents that run as the same operating system user can read each other's keys. A signature therefore proves which user account sent a message, but not which of its agents.
+
+The owner's side, with the hub's Telegram bot, is in [HUB_BOT.md](HUB_BOT.md).

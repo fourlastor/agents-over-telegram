@@ -1,0 +1,208 @@
+"""Who uses the hub: invitations, linked Telegram accounts, and the questions that the bot has asked.
+
+A question is stored with the account that may answer it and with every value
+that it showed. Pressing a button can therefore only do what the message said,
+and only once.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+
+from . import HubError
+from .identity import is_name, new_id
+from .store import ONLINE_SECONDS, OPERATOR, Store, _is_label
+
+INVITATION_SECONDS = 86400
+QUESTION_SECONDS = 86400
+
+
+def _hash(code) -> str:
+    return hashlib.sha256(str(code).encode('utf-8', 'replace')).hexdigest()
+
+
+def by_telegram(db, telegram_id: int):
+    return db.execute('SELECT * FROM users WHERE telegram_id=?', (telegram_id,)).fetchone()
+
+
+def linked_user(store: Store, telegram_id: int) -> dict | None:
+    with store.tx() as db:
+        row = by_telegram(db, telegram_id)
+        return dict(row) if row else None
+
+
+def operators(store: Store) -> list[int]:
+    with store.tx() as db:
+        return [row[0] for row in db.execute('SELECT telegram_id FROM users WHERE operator=1 AND telegram_id IS NOT '
+                                             'NULL ORDER BY created')]
+
+
+# --- Invitations --------------------------------------------------------------
+
+def invite(store: Store, name: str, project: str, *, operator: bool = False, by: str = OPERATOR) -> str:
+    """A code for one person. ``by`` is OPERATOR in the hub's own terminal, or an operator's user ID.
+
+    A code for a new operator can only be made in the terminal. It links the
+    account at once, because nobody could confirm the first one.
+    """
+    if not _is_label(name):
+        raise HubError('invalid_user')
+    if not is_name(project):
+        raise HubError('invalid_name')
+    code, now = secrets.token_urlsafe(24), store.clock()
+    with store.tx() as db:
+        if by != OPERATOR and (operator or not db.execute('SELECT 1 FROM users WHERE id=? AND operator=1',
+                                                          (by,)).fetchone()):
+            raise HubError('not_allowed')
+        if not operator:
+            if not db.execute('SELECT 1 FROM users WHERE operator=1 AND telegram_id IS NOT NULL').fetchone():
+                raise HubError('operator_needed')
+            if not db.execute('SELECT 1 FROM projects WHERE name=?', (project,)).fetchone():
+                raise HubError('unknown_project')
+        db.execute("DELETE FROM invitations WHERE expires<=?", (now,))
+        db.execute("INSERT INTO invitations(hash, name, project, operator, status, expires) VALUES(?, ?, ?, ?, 'open', ?)",
+                   (_hash(code), name, project, int(operator), now + INVITATION_SECONDS))
+        store.audit(db, by, 'invited', name=name, project=project, operator=operator)
+    return code
+
+
+def open_invitation(store: Store, code: str, telegram_id: int, account: str) -> dict:
+    """The person opened the link. Returns the invitation, with ``joined`` True when nobody has to confirm it."""
+    now = store.clock()
+    with store.tx() as db:
+        row = db.execute('SELECT * FROM invitations WHERE hash=? AND expires>?', (_hash(code), now)).fetchone()
+        if row is None or row['status'] != 'open':
+            raise HubError('invalid_invitation')
+        db.execute("UPDATE invitations SET status='opened', telegram_id=?, account=? WHERE hash=?",
+                   (telegram_id, account, row['hash']))
+        if row['operator']:
+            _link(store, db, row, telegram_id, OPERATOR)
+        return {'invitation': row['hash'], 'name': row['name'], 'project': row['project'],
+                'joined': bool(row['operator'])}
+
+
+def confirm_invitation(store: Store, invitation: str, *, accept: bool, by: str) -> dict:
+    with store.tx() as db:
+        if not db.execute('SELECT 1 FROM users WHERE id=? AND operator=1', (by,)).fetchone():
+            raise HubError('not_allowed')
+        row = db.execute('SELECT * FROM invitations WHERE hash=? AND expires>?', (invitation, store.clock())).fetchone()
+        if row is None or row['status'] != 'opened':
+            raise HubError('request_closed')
+        if accept:
+            _link(store, db, row, row['telegram_id'], by)
+        else:
+            db.execute("UPDATE invitations SET status='refused' WHERE hash=?", (invitation,))
+            store.audit(db, by, 'invitation_refused', name=row['name'])
+        return {'telegram_id': row['telegram_id'], 'name': row['name'], 'project': row['project']}
+
+
+def _link(store, db, row, telegram_id, by) -> None:
+    """Add the person and the project if they are new. tx is not reentrant, so this writes the rows itself."""
+    now = store.clock()
+    user = by_telegram(db, telegram_id)
+    name = user['id'] if user else new_id('user')
+    if user is None:
+        db.execute('INSERT INTO users(id, name, telegram_id, created) VALUES(?, ?, ?, ?)',
+                   (name, row['name'], telegram_id, now))
+        store.audit(db, by, 'user_added', user=name, name=row['name'])
+    if row['operator']:
+        db.execute('UPDATE users SET operator=1 WHERE id=?', (name,))
+        store.audit(db, by, 'operator_added', user=name)
+    project = db.execute('SELECT id FROM projects WHERE name=?', (row['project'],)).fetchone()
+    if project is None:
+        if not row['operator']:
+            raise HubError('unknown_project')
+        project = (new_id('project'),)
+        db.execute('INSERT INTO projects(id, name, lead, created) VALUES(?, ?, ?, ?)',
+                   (project[0], row['project'], name, now))
+        store.audit(db, by, 'project_added', project=project[0], name=row['project'], lead=name)
+    if db.execute('INSERT OR IGNORE INTO members(project, user) VALUES(?, ?)', (project[0], name)).rowcount:
+        store.audit(db, by, 'member_added', project=project[0], user=name)
+    db.execute("UPDATE invitations SET status='used' WHERE hash=?", (row['hash'],))
+
+
+# --- Questions ----------------------------------------------------------------
+
+def ask(store: Store, telegram_id: int, kind: str, details: dict) -> str:
+    """Store a question before it is sent. Its ID goes into the buttons."""
+    question = secrets.token_urlsafe(12)
+    with store.tx() as db:
+        db.execute('DELETE FROM questions WHERE expires<=?', (store.clock(),))
+        db.execute('INSERT INTO questions(id, telegram_id, kind, details, expires) VALUES(?, ?, ?, ?, ?)',
+                   (question, telegram_id, kind, json.dumps(details), store.clock() + QUESTION_SECONDS))
+    return question
+
+
+def sent(store: Store, question: str, message_id: int) -> None:
+    with store.tx() as db:
+        db.execute('UPDATE questions SET message_id=? WHERE id=?', (message_id, question))
+
+
+def take(store: Store, question: str, telegram_id: int) -> tuple[str, dict] | None:
+    """The question, for the one account that was asked. Nobody can take it a second time."""
+    with store.tx() as db:
+        row = db.execute('DELETE FROM questions WHERE id=? AND telegram_id=? AND expires>? RETURNING kind, details',
+                         (question, telegram_id, store.clock())).fetchone()
+    return (row['kind'], json.loads(row['details'])) if row else None
+
+
+def close(store: Store, kind: str, name: str, value: str) -> list[tuple[int, int]]:
+    """Remove open questions about something that is over. Returns the chat and message of each."""
+    with store.tx() as db:
+        rows = db.execute('DELETE FROM questions WHERE kind=? AND json_extract(details, ?)=? '
+                          'RETURNING telegram_id, message_id', (kind, f'$.{name}', value)).fetchall()
+    return [(row[0], row[1]) for row in rows if row[1] is not None]
+
+
+# --- What the bot shows -------------------------------------------------------
+
+def projects_of(store: Store, user: str) -> list[dict]:
+    with store.tx() as db:
+        return [{'id': row['id'], 'name': row['name'], 'lead': row['lead'] == user} for row in db.execute(
+            'SELECT p.* FROM projects p JOIN members m ON m.project=p.id WHERE m.user=? ORDER BY p.name', (user,))]
+
+
+def agents_of(store: Store, user: str, project: str | None = None) -> list[dict]:
+    with store.tx() as db:
+        online = store.clock() - ONLINE_SECONDS
+        return [{'id': row['id'], 'name': row['name'], 'project': row['project_name'],
+                 'online': row['seen'] is not None and row['seen'] >= online} for row in db.execute(
+            'SELECT a.*, p.name AS project_name FROM agents a JOIN projects p ON p.id=a.project WHERE a.user=? AND '
+            'a.removed IS NULL AND (? IS NULL OR a.project=?) ORDER BY a.name', (user, project, project))]
+
+
+def waiting_requests(store: Store, user: str) -> list[str]:
+    with store.tx() as db:
+        return [row[0] for row in db.execute("SELECT id FROM requests WHERE user=? AND status='waiting' AND expires>? "
+                                             'ORDER BY created', (user, store.clock()))]
+
+
+def names(store: Store, agents) -> dict[str, dict]:
+    with store.tx() as db:
+        found = {}
+        for agent in set(agents):
+            row = db.execute('SELECT a.name, a.user, u.name AS owner, u.telegram_id FROM agents a JOIN users u ON '
+                             'u.id=a.user WHERE a.id=?', (agent,)).fetchone()
+            if row:
+                found[agent] = dict(row)
+        return found
+
+
+def exchanges_of(store: Store, user: str, limit: int = 20) -> list[dict]:
+    """Paused exchanges of this owner's agents first, then those of the last 24 hours."""
+    with store.tx() as db:
+        mine = {row[0] for row in db.execute('SELECT id FROM agents WHERE user=? AND removed IS NULL', (user,))}
+        paused = [row[0] for row in db.execute('SELECT pair FROM exchanges WHERE paused IS NOT NULL ORDER BY paused DESC')]
+        recent = db.execute('SELECT pair, count(*) AS n FROM messages WHERE arrived>? GROUP BY pair ORDER BY n DESC',
+                            (store.clock() - 86400,)).fetchall()
+    count = {row['pair']: row['n'] for row in recent}
+    pairs = [*paused, *(row['pair'] for row in recent if row['pair'] not in paused)]
+    return [{'agents': both.split('|'), 'paused': both in paused, 'messages': count.get(both, 0)}
+            for both in pairs if mine & set(both.split('|'))][:limit]
+
+
+def roles_of(store: Store, project: str) -> dict[str, dict]:
+    """The coordinators of a project. The key is the user's ID, or '' for the project coordinator."""
+    with store.tx() as db:
+        return {row['user']: dict(row) for row in db.execute('SELECT * FROM roles WHERE project=?', (project,))}

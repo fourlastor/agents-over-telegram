@@ -47,7 +47,8 @@ SETTINGS = {
 _SCHEMA = '''
 CREATE TABLE hub (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL, host TEXT NOT NULL);
 CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
-CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT NOT NULL, telegram_id INTEGER UNIQUE, created REAL NOT NULL);
+CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT NOT NULL, telegram_id INTEGER UNIQUE, created REAL NOT NULL,
+    operator INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, lead TEXT NOT NULL REFERENCES users(id),
     created REAL NOT NULL);
 CREATE TABLE members (project TEXT NOT NULL REFERENCES projects(id), user TEXT NOT NULL REFERENCES users(id),
@@ -65,6 +66,9 @@ CREATE TABLE roles (project TEXT NOT NULL REFERENCES projects(id), name TEXT NOT
     holder TEXT NOT NULL REFERENCES agents(id), backup TEXT REFERENCES agents(id),
     current TEXT NOT NULL REFERENCES agents(id), PRIMARY KEY(project, name, user));
 CREATE TABLE codes (hash TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(id), expires REAL NOT NULL);
+-- status: open, opened (waits for the operator), used or refused. account is what Telegram says about the person.
+CREATE TABLE invitations (hash TEXT PRIMARY KEY, name TEXT NOT NULL, project TEXT NOT NULL, operator INTEGER NOT NULL,
+    status TEXT NOT NULL, expires REAL NOT NULL, telegram_id INTEGER, account TEXT);
 CREATE TABLE requests (id TEXT PRIMARY KEY, key TEXT NOT NULL, public BLOB NOT NULL, name TEXT NOT NULL,
     project TEXT NOT NULL REFERENCES projects(id), user TEXT NOT NULL REFERENCES users(id), status TEXT NOT NULL,
     created REAL NOT NULL, expires REAL NOT NULL, agent TEXT REFERENCES agents(id));
@@ -98,6 +102,10 @@ CREATE TRIGGER messages_deleted AFTER DELETE ON messages BEGIN
     INSERT INTO messages_search(messages_search, rowid, text) VALUES('delete', old.seq, old.text); END;
 CREATE TABLE audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL,
     details TEXT NOT NULL);
+-- A message of the bot with buttons: who may press them, and every value that they apply.
+CREATE TABLE questions (id TEXT PRIMARY KEY, telegram_id INTEGER NOT NULL, kind TEXT NOT NULL, details TEXT NOT NULL,
+    expires REAL NOT NULL, message_id INTEGER);
+CREATE TABLE bot (id INTEGER PRIMARY KEY, next_update INTEGER NOT NULL);
 -- What the hub's bot must still tell an owner. It survives a restart.
 CREATE TABLE notices (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, kind TEXT NOT NULL,
     details TEXT NOT NULL);
@@ -692,7 +700,7 @@ class Store:
                              (both, self.clock(), reason)).rowcount
         if changed:
             self.audit(db, by, 'exchange_paused', agents=both.split('|'), reason=reason)
-            self.notify(db, 'exchange_paused', agents=both.split('|'), reason=reason)
+            self.notify(db, 'exchange_paused', agents=both.split('|'), reason=reason, by=by)
 
     def resume(self, first: str, second: str, *, by: str) -> None:
         with self.tx() as db:
@@ -712,7 +720,8 @@ class Store:
         with self.tx() as db:
             expire(db, now)
             db.execute('DELETE FROM nonces WHERE until_ms<?', (int(now * 1000),))
-            db.execute('DELETE FROM codes WHERE expires<=?', (now,))
+            for table in ('codes', 'invitations', 'questions'):
+                db.execute(f'DELETE FROM {table} WHERE expires<=?', (now,))
             db.execute("UPDATE requests SET status='expired' WHERE status='waiting' AND expires<=?", (now,))
             old = now - self.setting(db, 'log_days') * 86400
             db.execute('DELETE FROM messages WHERE arrived<?', (old,))
