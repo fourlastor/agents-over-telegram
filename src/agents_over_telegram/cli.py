@@ -793,6 +793,7 @@ ERROR_HINTS = {
         "The folder for the webhook file already exists, and other users can read it or it is not yours. Run "
         "chmod 700 on a folder you own, or name a file in a folder that does not exist yet; webhook-save then "
         "creates it as private."),
+    "no_home_folder": "The home folder of this user is not known. Name the private folder of the hub with --directory.",
 }
 
 

@@ -15,7 +15,11 @@ without a password, use a separate computer.
 
 
 def default_directory() -> Path:
-    return Path.home() / '.local' / 'share' / 'agents-over-telegram-hub'
+    try:
+        home = Path.home()
+    except RuntimeError:
+        raise HubError('no_home_folder') from None
+    return home / '.local' / 'share' / 'agents-over-telegram-hub'
 
 
 def add_parser(sub) -> None:
@@ -28,26 +32,29 @@ def add_parser(sub) -> None:
     serve = action.add_parser('serve', help='Run the hub. Only this computer can reach it directly')
     serve.add_argument('--port', type=int, default=8790)
     for command in (init, serve):
-        command.add_argument('--directory', type=Path, default=default_directory(), help='The private folder of the hub')
+        # Every aot command builds this parser, also where no home folder is known. So the default is found later.
+        command.add_argument('--directory', type=Path,
+                             help='The private folder of the hub (default: ~/.local/share/agents-over-telegram-hub)')
 
 
 def run(args) -> dict | None:
     from .store import Store
+    directory = args.directory or default_directory()
     if args.action == 'init':
         if not args.no_agents_here:
             print(EXPLANATION, file=sys.stderr)
             print('Is this a user that no agent can use? Type yes to continue: ', end='', file=sys.stderr, flush=True)
             if input().strip().lower() != 'yes':
                 raise HubError('cancelled')
-        store = Store.create(args.directory, args.host)
+        store = Store.create(directory, args.host)
         try:
-            return {'hub': store.hub, 'host': store.host, 'directory': str(args.directory)}
+            return {'hub': store.hub, 'host': store.host, 'directory': str(directory)}
         finally:
             store.close()
     if not 1 <= args.port <= 65535:
         raise HubError('invalid_port')
     from .server import serve
-    store = Store(args.directory)
+    store = Store(directory)
     try:
         print(f'Hub {store.hub} is listening on 127.0.0.1:{args.port}', file=sys.stderr, flush=True)
         serve(store, port=args.port)

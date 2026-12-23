@@ -7,6 +7,7 @@ import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -358,3 +359,22 @@ def test_serve_stops_quickly_while_an_agent_waits(tmp_path):
 
 def test_the_hub_listens_only_on_this_computer():
     assert server.config(None).host == '127.0.0.1' and server.config(None).proxy_headers is False
+
+
+def test_commands_start_where_no_home_folder_is_known(monkeypatch, capsys, tmp_path):
+    """The Windows installer checks a new runtime without one."""
+    from agents_over_telegram import cli
+
+    def unknown(cls):
+        raise RuntimeError('Could not determine home directory.')
+
+    monkeypatch.setattr(Path, 'home', classmethod(unknown))
+    monkeypatch.setattr(sys, 'argv', ['aot', '--help'])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code == 0 and 'hub' in capsys.readouterr().out
+    monkeypatch.setattr(sys, 'argv', ['aot', 'hub', 'init', '--host', 'hub.example.com', '--no-agents-here'])
+    assert cli.main() != 0
+    assert 'no_home_folder' in capsys.readouterr().err
+    monkeypatch.setattr(sys, 'argv', [*sys.argv, '--directory', str(tmp_path / 'hub')])
+    assert cli.main() == 0
