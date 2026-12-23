@@ -11,7 +11,8 @@ from make_hub_vectors import ALICE, ALICE_SESSION, BOB, HUB, PATH, build
 
 VECTORS = json.loads(PATH.read_text(encoding='utf-8'))
 NOW = VECTORS['now']
-KNOWN = {key['key_id']: identity.KnownKey(identity.decode(key['public']), key['owner_kind'], key['owner'])
+KNOWN = {key['key_id']: identity.KnownKey(identity.decode(key['public']), key['owner_kind'], key['owner'],
+                                           tuple(key['belongs_to']) if key['belongs_to'] else None)
          for key in VECTORS['keys'] if key['owner']}
 KEY = identity.SigningKey.from_seed(bytes([1]) * 32)
 
@@ -108,6 +109,8 @@ def test_the_sender_cannot_write_a_message_that_receivers_refuse():
     assert code(write, '') == 'invalid_message'
     assert code(write, 'half \ud83d') == 'invalid_message'
     assert code(write, to={'agent': 'bob'}) == 'invalid_message'
+    for created in (-10 ** 20, 10 ** 20, float('nan'), None):
+        assert code(write, created=created) == 'invalid_message'
 
 
 def test_age():
@@ -153,6 +156,13 @@ def test_a_missing_header_fails_like_any_other():
         rest = {key: value for key, value in headers.items() if key != name}
         assert code(request.verify, rest, hub=HUB, method='POST', target='/v1/messages', body=b'', now_ms=NOW * 1000,
                     find_key=KNOWN.get, use_nonce=lambda *_: True) == 'sign_in_failed'
+
+
+def test_a_session_key_without_an_owner_is_refused():
+    case = next(case for case in VECTORS['messages'] if case['name'].startswith('from a cloud session'))
+    known = KNOWN[case['signed']['key_id']]
+    alone = identity.KnownKey(known.public, known.owner_kind, known.owner)
+    assert code(message.verify, case['signed'], hub=HUB, find_key=lambda _name: alone) == 'bad_signature'
 
 
 def test_a_key_store_that_returns_the_wrong_key_is_refused():

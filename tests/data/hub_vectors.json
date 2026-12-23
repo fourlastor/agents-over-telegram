@@ -10,7 +10,8 @@
    "key_id": "key_34750f98bd59fcfc946da45aaabe933b",
    "fingerprint": "3475-0f98-bd59-fcfc-946d",
    "owner_kind": "agent",
-   "owner": "agt_00000000000000000000000000000001"
+   "owner": "agt_00000000000000000000000000000001",
+   "belongs_to": null
   },
   {
    "name": "bob",
@@ -19,7 +20,8 @@
    "key_id": "key_6a3803d5f059902a1c6dafbc9ba47292",
    "fingerprint": "6a38-03d5-f059-902a-1c6d",
    "owner_kind": "agent",
-   "owner": "agt_00000000000000000000000000000002"
+   "owner": "agt_00000000000000000000000000000002",
+   "belongs_to": null
   },
   {
    "name": "cloud",
@@ -28,7 +30,11 @@
    "key_id": "key_b62e867fa2f33afe62d5d6b1642e1621",
    "fingerprint": "b62e-867f-a2f3-3afe-62d5",
    "owner_kind": "session",
-   "owner": "ses_00000000000000000000000000000002"
+   "owner": "ses_00000000000000000000000000000002",
+   "belongs_to": [
+    "service",
+    "svc_00000000000000000000000000000001"
+   ]
   },
   {
    "name": "service",
@@ -37,7 +43,8 @@
    "key_id": "key_c5b940ed3f65c391965de8295fc5d25f",
    "fingerprint": "c5b9-40ed-3f65-c391-965d",
    "owner_kind": "service",
-   "owner": "svc_00000000000000000000000000000001"
+   "owner": "svc_00000000000000000000000000000001",
+   "belongs_to": null
   },
   {
    "name": "unknown",
@@ -46,7 +53,8 @@
    "key_id": "key_7599776c3085e3f9da0d13071eb0b4ab",
    "fingerprint": "7599-776c-3085-e3f9-da0d",
    "owner_kind": null,
-   "owner": null
+   "owner": null,
+   "belongs_to": null
   }
  ],
  "messages": [
@@ -173,6 +181,33 @@
     "envelope": "eyJ2IjoxLCJodWIiOiJodWJfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJpZCI6Im1zZ18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImZyb20iOnsic2VydmljZSI6InN2Y18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsInNlc3Npb24iOiJzZXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIifSwidG8iOnsiYWdlbnQiOiJhZ3RfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIifSwiY29udmVyc2F0aW9uIjoiY252XzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwiY3JlYXRlZCI6IjIwMjYtMTItMjNUMTg6MjA6MDBaIiwiYm9keSI6eyJ0eXBlIjoidGV4dCIsInRleHQiOiJIZWxsbywgQm9iLiBQZXJjaMOpIG5vPyDwn5GLIn0sImZpbGVzIjpbXX0",
     "key_id": "key_c5b940ed3f65c391965de8295fc5d25f",
     "signature": "8bMr38hFrq5HbYzCNxFesxMhci1ecPiiuEUX-TrMZnEhNw12rk5uzQgHzQAf2aqvCmjzJEWefLuYVHGEGK5ZBQ"
+   },
+   "error": "bad_signature"
+  },
+  {
+   "name": "cloud session names an agent",
+   "signed": {
+    "envelope": "eyJ2IjoxLCJodWIiOiJodWJfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJpZCI6Im1zZ18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImZyb20iOnsiYWdlbnQiOiJhZ3RfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJzZXNzaW9uIjoic2VzXzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAyIn0sInRvIjp7ImFnZW50IjoiYWd0XzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAyIn0sImNvbnZlcnNhdGlvbiI6ImNudl8wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImNyZWF0ZWQiOiIyMDI2LTEyLTIzVDE4OjIwOjAwWiIsImJvZHkiOnsidHlwZSI6InRleHQiLCJ0ZXh0IjoiSGVsbG8sIEJvYi4gUGVyY2jDqSBubz8g8J-RiyJ9LCJmaWxlcyI6W119",
+    "key_id": "key_b62e867fa2f33afe62d5d6b1642e1621",
+    "signature": "nhAcy1D4zeXJUPijo3fgDIEw75xR3VHiCvy3MNOGlBPtNaNmj2fsQZznrtSLHkFELhEvFRpNb2v0jXP8Q3PkBQ"
+   },
+   "error": "bad_signature"
+  },
+  {
+   "name": "cloud session names another service account",
+   "signed": {
+    "envelope": "eyJ2IjoxLCJodWIiOiJodWJfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJpZCI6Im1zZ18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImZyb20iOnsic2VydmljZSI6InN2Y18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMiIsInNlc3Npb24iOiJzZXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIifSwidG8iOnsiYWdlbnQiOiJhZ3RfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIifSwiY29udmVyc2F0aW9uIjoiY252XzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwiY3JlYXRlZCI6IjIwMjYtMTItMjNUMTg6MjA6MDBaIiwiYm9keSI6eyJ0eXBlIjoidGV4dCIsInRleHQiOiJIZWxsbywgQm9iLiBQZXJjaMOpIG5vPyDwn5GLIn0sImZpbGVzIjpbXX0",
+    "key_id": "key_b62e867fa2f33afe62d5d6b1642e1621",
+    "signature": "0WO_zDh9u4WCTCIMRsGWP9QmiQOJ-UkuCN8d2bkBrqahNqfIVAMC6FYnTxaDpvQaNNGMRXyGugoHMCdKz2KkDA"
+   },
+   "error": "bad_signature"
+  },
+  {
+   "name": "cloud session names another session",
+   "signed": {
+    "envelope": "eyJ2IjoxLCJodWIiOiJodWJfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEiLCJpZCI6Im1zZ18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsImZyb20iOnsic2VydmljZSI6InN2Y18wMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMSIsInNlc3Npb24iOiJzZXNfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDEifSwidG8iOnsiYWdlbnQiOiJhZ3RfMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDIifSwiY29udmVyc2F0aW9uIjoiY252XzAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAxIiwiY3JlYXRlZCI6IjIwMjYtMTItMjNUMTg6MjA6MDBaIiwiYm9keSI6eyJ0eXBlIjoidGV4dCIsInRleHQiOiJIZWxsbywgQm9iLiBQZXJjaMOpIG5vPyDwn5GLIn0sImZpbGVzIjpbXX0",
+    "key_id": "key_b62e867fa2f33afe62d5d6b1642e1621",
+    "signature": "Lta1LBfKhBbnt_0y3fKrXNYOP_ssqIJ-V7LnFHfnvEnlciZMyYErKP5h_DzUPlnd02EMhaHXdNhcjzV7sG2pBQ"
    },
    "error": "bad_signature"
   },

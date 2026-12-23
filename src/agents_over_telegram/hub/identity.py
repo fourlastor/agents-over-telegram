@@ -137,14 +137,23 @@ class SigningKey:
 
 @dataclass(frozen=True)
 class KnownKey:
-    """A public key that the hub accepts now, and the one agent, service account or session it belongs to."""
+    """A public key, and the one agent, service account or session it belongs to.
+
+    ``belongs_to`` is for a session's key: the ('agent' or 'service', ID) that
+    the session works for. The session can write only in that name.
+    """
 
     public: bytes
     owner_kind: str
     owner: str
+    belongs_to: tuple[str, str] | None = None
 
 
-# Returns None for a key that is unknown, removed or out of date.
+# Returns None for a key that the caller must not accept. That depends on the caller:
+# - The hub, for a request or a new message: any key that is not valid now.
+# - A receiver: any key that was not valid when the hub accepted the message. A
+#   message can wait for days after the key of a cloud session has ended, so the
+#   hub still gives out the public keys of ended sessions.
 FindKey = Callable[[str], 'KnownKey | None']
 
 

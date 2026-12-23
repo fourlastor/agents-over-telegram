@@ -32,11 +32,17 @@ A role is `{"name": "user_coordinator", "project": "prj_…", "user": "usr_…"}
 
 A reader ignores unknown fields in the envelope. It refuses an unknown version, another body type and a list of files that is not empty. It also refuses JSON with a repeated field name.
 
-`message.verify` checks the signature first and then reads the content. It also checks that the key belongs to the sender: the agent for a local session, or the session itself for a cloud session. The key of a service account can never sign a message.
+`message.verify` checks the signature first and then reads the content. It also checks that the key belongs to the sender. A local session signs with its agent's key. A cloud session signs with its own key, and can write only in the name of the service account that it works for. The key of a service account can never sign a message.
+
+**Which keys are valid** depends on who checks:
+
+- The hub accepts a new message only when the key is valid now.
+- A receiver accepts a message when the key was valid at the time that the hub accepted it. A message can wait for days after a cloud session has ended. The hub therefore still gives out the public keys of ended sessions.
 
 **These checks stay with the caller:**
 
-- The session belongs to the agent or service account in `from`.
+- For a message signed with an agent's key: the session in `from` belongs to that agent.
+- The text limit. It is a setting of the hub, so the hub tells its limit to `aot serve`.
 - The receiver, the permissions and the limits.
 - The age, with `message.check_age`: at most 7 days old and at most 5 minutes ahead.
 - Repeated IDs. The same ID with the same `digest` is the same message. The same ID with another digest is an error.
@@ -61,3 +67,4 @@ POST
 - A nonce works once for each key. The hub stores it until the request is too old, also across a restart.
 - Every failure is `sign_in_failed`. The only exception is `clock_wrong`, which includes the hub's time. A request gets it only when its signature is correct.
 - The caller must refuse a request that has one of these headers twice.
+- The caller must allow a service account's key only for starting a session.

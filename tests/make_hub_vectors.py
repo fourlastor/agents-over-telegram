@@ -66,6 +66,13 @@ def messages():
         ('unknown key', signed(content(), 'unknown'), 'bad_signature'),
         ('service account key signs a message',
          signed(content(**{'from': {'service': SERVICE, 'session': CLOUD_SESSION}}), 'service'), 'bad_signature'),
+        ('cloud session names an agent',
+         signed(content(**{'from': {'agent': ALICE, 'session': CLOUD_SESSION}}), 'cloud'), 'bad_signature'),
+        ('cloud session names another service account',
+         signed(content(**{'from': {'service': an_id('service', 2), 'session': CLOUD_SESSION}}), 'cloud'),
+         'bad_signature'),
+        ('cloud session names another session',
+         signed(content(**{'from': {'service': SERVICE, 'session': ALICE_SESSION}}), 'cloud'), 'bad_signature'),
         ('signature made for a request', signed(content(), domain=b'aot-hub-request-v1\n'), 'bad_signature'),
         ('no first line in the signature', signed(content(), domain=b''), 'bad_signature'),
         ('message for another hub', signed(content(hub=OTHER_HUB)), 'wrong_hub'),
@@ -144,7 +151,8 @@ def build():
     return {'note': 'Public test keys. Written by tests/make_hub_vectors.py.', 'hub': HUB, 'now': NOW,
             'keys': [{'name': name, 'seed': identity.encode(bytes([number]) * 32), 'public': identity.encode(key.public),
                       'key_id': key.id, 'fingerprint': identity.fingerprint(key.public),
-                      'owner_kind': kind, 'owner': owner}
+                      'owner_kind': kind, 'owner': owner,
+                      'belongs_to': ['service', SERVICE] if kind == 'session' else None}
                      for number, (name, (key, kind, owner)) in enumerate(KEYS.items(), 1)],
             'messages': messages(), 'requests': requests()}
 

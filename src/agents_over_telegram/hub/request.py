@@ -48,6 +48,7 @@ def verify(headers: Mapping[str, str], *, hub: str, method: str, target: str, bo
     ``headers`` has lowercase names. ``target`` is the request target exactly as
     it arrived, with any query. Every failure is ``sign_in_failed``, except for
     a wrong clock, which only a request with a correct signature can learn.
+    The caller must allow a service account's key only for starting a session.
     """
     name, time_ms = headers.get(KEY_HEADER), headers.get(TIME_HEADER)
     nonce = headers.get(NONCE_HEADER)

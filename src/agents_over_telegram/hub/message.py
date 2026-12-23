@@ -138,7 +138,10 @@ def create(key: SigningKey, *, hub: str, sender: dict, to: dict, text: str, crea
              'conversation': conversation or new_id('conversation')}
     if reply_to is not None:
         value['reply_to'] = reply_to
-    value['created'] = datetime.datetime.fromtimestamp(created, datetime.timezone.utc).strftime(_TIME_FORMAT)
+    try:
+        value['created'] = datetime.datetime.fromtimestamp(created, datetime.timezone.utc).strftime(_TIME_FORMAT)
+    except (TypeError, ValueError, OverflowError, OSError):
+        raise HubError('invalid_message') from None
     value['body'] = {'type': 'text', 'text': text}
     value['files'] = []
     try:
@@ -153,7 +156,8 @@ def verify(signed: Any, *, hub: str, find_key: FindKey, max_text: int = MAX_TEXT
     """Check a signed message and read it. The signature is checked before the content is read.
 
     The key must belong to the sender that the message names. The caller still
-    checks the age, the receiver and the permissions.
+    checks the age, the receiver and the permissions. ``max_text`` is the hub's
+    setting: a receiver uses the limit that the hub tells it.
     """
     if not isinstance(signed, dict) or set(signed) != {'envelope', 'key_id', 'signature'}:
         raise HubError('invalid_message')
@@ -173,8 +177,12 @@ def verify(signed: Any, *, hub: str, find_key: FindKey, max_text: int = MAX_TEXT
     if message.hub != hub:
         raise HubError('wrong_hub')
     # A long-lived agent signs with its own key. A cloud session signs with the session's key.
-    named = {'agent': message.sender if message.sender_kind == 'agent' else None, 'session': message.session}
-    if known.owner_kind not in named or named[known.owner_kind] != known.owner:
+    sender = (message.sender_kind, message.sender)
+    if known.owner_kind == 'session':
+        correct = known.owner == message.session and known.belongs_to == sender
+    else:
+        correct = known.owner_kind == 'agent' and ('agent', known.owner) == sender
+    if not correct:
         raise HubError('bad_signature')
     return message
 
