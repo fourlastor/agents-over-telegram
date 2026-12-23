@@ -282,6 +282,7 @@ def test_a_removed_agents_name_and_key_are_never_used_again(hub):
     secret = store.setup_code(hub.anna)
     assert code(enroll, store, SigningKey.create(), 'a3', code=secret) == 'name_taken'
     assert code(enroll, store, hub.a3.key, 'other', code=secret) == 'key_already_used'
+    assert code(enroll, store, hub.a3.key, 'a3', code=secret) == 'key_already_used'
     assert code(enroll_status, store, hub.a3.key) == 'sign_in_failed'
 
 
@@ -592,6 +593,20 @@ def test_the_daily_limit_counts_both_sides_and_pauses_until_an_owner_resumes(hub
     send(store, hub.a1, hub.a2)
 
 
+def test_an_agents_own_sessions_can_be_resumed(hub):
+    limits(hub, pair_day=1)
+    store, other = hub.store, new_id('session')
+    store.start_session(hub.a1.caller, other, 'other')
+    send(store, hub.a1, {'session': other})
+    assert code(send, store, hub.a1, {'session': other}) == 'exchange_paused'
+    assert code(store.resume, hub.a1.id, hub.a1.id, by=hub.bruno) == 'not_allowed'
+    store.resume(hub.a1.id, hub.a1.id, by=hub.anna)
+    send(store, hub.a1, {'session': other})
+    unknown = new_id('agent')
+    assert code(store.resume, unknown, unknown, by=OPERATOR) == 'unknown_agent'
+    assert code(store.resume, hub.a1.id, unknown, by=OPERATOR) == 'unknown_agent'
+
+
 def test_after_a_resume_the_daily_count_starts_again(hub):
     limits(hub, pair_day=2)
     store = hub.store
@@ -745,7 +760,6 @@ def test_a_pause_holds_waiting_messages_back(hub):
 
 def test_only_owners_of_the_two_agents_can_pause(hub):
     assert code(hub.store.pause, hub.a1.id, hub.a2.id, by=hub.bruno) == 'not_allowed'
-    assert code(hub.store.pause, hub.a1.id, hub.a1.id, by=hub.anna) == 'unknown_agent'
     hub.store.pause(hub.a1.id, hub.b1.id, by=hub.bruno)
     hub.store.resume(hub.a1.id, hub.b1.id, by=hub.anna)
 
@@ -828,6 +842,10 @@ def test_when_a_coordinator_is_removed_its_backup_takes_over(coordinators):
     assert receive(hub.store, hub.b2) == ['waiting']
     hub.store.remove_agent(hub.b2.id, by=hub.bruno)
     assert code(send, hub.store, hub.a1, hub.b_role) == 'no_coordinator'
+    rows = [row[0] for row in hub.store._connection.execute('SELECT what FROM audit ORDER BY id')]
+    assert rows[-4:] == ['role_moved', 'agent_removed', 'role_ended', 'agent_removed']
+    notice = hub.store.notices()[-1]
+    assert (notice['kind'], notice['role'], notice['user']) == ('role_ended', hub.b_role, hub.bruno)
 
 
 # Clean-up

@@ -193,16 +193,32 @@ def test_a_body_that_is_too_large_is_refused(web, hub, monkeypatch):
     # The same without a length that says so.
     connection = http.client.HTTPConnection('127.0.0.1', web.port, timeout=20)
     connection.request('POST', '/v1/agents/list', iter([b'x' * 60, b'x' * 60]), encode_chunked=True,
-                       headers={'transfer-encoding': 'chunked'})
+                       headers={'transfer-encoding': 'chunked', request.KEY_HEADER: hub.a1.key.id})
     assert connection.getresponse().status == 413
     connection.close()
 
 
-def test_a_slow_body_does_not_wait_forever(web, monkeypatch):
+def test_a_stranger_is_refused_before_the_body_arrives(web, hub):
+    for path in [*PATHS, '/v1/enroll/status']:
+        for key in (SigningKey.create().id, 'x', None):
+            connection = http.client.HTTPConnection('127.0.0.1', web.port, timeout=5)
+            connection.putrequest('POST', path)
+            connection.putheader('content-length', str(server.MAX_BODY))
+            if key is not None:
+                connection.putheader(request.KEY_HEADER, key)
+            connection.endheaders()
+            assert connection.getresponse().status == 401
+            connection.close()
+    large = b'x' * (server.MAX_JOIN_BODY + 1)
+    assert error(web.raw('/v1/enroll', large)) == (413, 'request_too_large')
+
+
+def test_a_slow_body_does_not_wait_forever(web, hub, monkeypatch):
     monkeypatch.setattr(server, 'BODY_SECONDS', 0.1)
     connection = http.client.HTTPConnection('127.0.0.1', web.port, timeout=20)
     connection.putrequest('POST', '/v1/agents/list')
     connection.putheader('content-length', '10')
+    connection.putheader(request.KEY_HEADER, hub.a1.key.id)
     connection.endheaders(b'x')
     assert connection.getresponse().status == 408
     connection.close()

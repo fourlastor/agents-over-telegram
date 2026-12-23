@@ -20,6 +20,7 @@ The hub must run under an operating system user that no agent can use, or on a s
 
 - Every request is a signed `POST` with a JSON object as its body. An empty body is `{}`.
 - The hub refuses unknown fields, repeated field names, other spellings of a path, and any query.
+- The hub refuses an unknown key before it reads the body. The body of `/v1/enroll` can have at most 16 KiB.
 - Times are whole seconds in UTC.
 - A new attempt needs a new signature. A repeated message must have exactly the same bytes.
 
@@ -121,4 +122,4 @@ These are the defaults. The hub's operator can change them.
 | `max_text` | 32,768 | Bytes of text in one message |
 | `log_days` | 90 | Days that a message stays in the log |
 
-Repeated and refused messages do not count.
+Repeated and refused messages do not count. Two sessions of the same agent also count as an exchange, and it can be paused and resumed like any other.

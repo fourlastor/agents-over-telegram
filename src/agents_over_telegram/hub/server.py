@@ -24,6 +24,8 @@ CLEAN_UP_SECONDS = 300
 BODY_SECONDS = 20
 # The largest message, as message.verify allows it, and some space around it.
 MAX_BODY = (SETTINGS['max_text'][2] * 6 + 4096) * 4 // 3 + 4096
+# A request to join has only a few short fields, and it can come from a stranger.
+MAX_JOIN_BODY = 16 * 1024
 _SIGNED = {name.encode() for name in (KEY_HEADER, TIME_HEADER, NONCE_HEADER, SIGNATURE_HEADER)}
 _STATUS = {
     'sign_in_failed': 401, 'clock_wrong': 401,
@@ -124,18 +126,18 @@ class Hub:
             (b'cache-control', b'no-store'), (b'x-content-type-options', b'nosniff')]})
         await send({'type': 'http.response.body', 'body': body})
 
-    async def _body(self, headers, receive) -> bytes | None:
+    async def _body(self, headers, receive, limit: int) -> bytes | None:
         with contextlib.suppress(ValueError):
-            if int(headers.get('content-length', '0')) > MAX_BODY:
-                raise HubError('request_too_large', details={'limit': MAX_BODY})
+            if int(headers.get('content-length', '0')) > limit:
+                raise HubError('request_too_large', details={'limit': limit})
         parts, size = [], 0
         while True:
             event = await receive()
             if event['type'] == 'http.disconnect':
                 return None
             size += len(event.get('body', b''))
-            if size > MAX_BODY:
-                raise HubError('request_too_large', details={'limit': MAX_BODY})
+            if size > limit:
+                raise HubError('request_too_large', details={'limit': limit})
             parts.append(event.get('body', b''))
             if not event.get('more_body'):
                 return b''.join(parts)
@@ -154,8 +156,14 @@ class Hub:
             raise HubError('unknown_path')
         if scope['method'] != 'POST':
             raise HubError('wrong_method')
+        joining = target in ('/v1/enroll', '/v1/enroll/status')
+        # Before the body, so that a stranger cannot make the hub read a large one.
+        if target != '/v1/enroll' and not await asyncio.to_thread(
+                self.store.knows_key, headers.get(KEY_HEADER, ''), enrolling=joining):
+            raise HubError('sign_in_failed')
         try:
-            body = await asyncio.wait_for(self._body(headers, receive), BODY_SECONDS)
+            body = await asyncio.wait_for(self._body(headers, receive, MAX_JOIN_BODY if joining else MAX_BODY),
+                                          BODY_SECONDS)
         except asyncio.TimeoutError:
             raise HubError('request_too_slow') from None
         if body is None:

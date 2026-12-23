@@ -356,6 +356,8 @@ class Store:
             if open_request is not None and open_request['status'] in ('waiting', 'approved'):
                 if (open_request['name'], self._project_name(db, open_request['project'])) != (name, project_name):
                     raise HubError('key_already_used')
+                if open_request['status'] == 'approved' and self.agent_key(db, key) is None:
+                    raise HubError('key_already_used')
                 return self._request_answer(open_request)
             if db.execute('SELECT 1 FROM keys WHERE id=?', (key,)).fetchone():
                 raise HubError('key_already_used')
@@ -467,6 +469,11 @@ class Store:
                          'WHERE k.id=? AND k.ended IS NULL AND a.removed IS NULL', (name,)).fetchone()
         return KnownKey(row['public'], 'agent', row['agent']) if row else None
 
+    def knows_key(self, name: str, *, enrolling: bool = False) -> bool:
+        """Whether a request could come from this key. The signature is not checked yet."""
+        with self.tx() as db:
+            return (self._latest_request(db, name) if enrolling else self.agent_key(db, name)) is not None
+
     def _use_nonce(self, db, key: str, nonce: str, until_ms: int) -> bool:
         return db.execute('INSERT OR IGNORE INTO nonces(key, nonce, until_ms) VALUES(?, ?, ?)',
                           (key, nonce, until_ms)).rowcount == 1
@@ -570,8 +577,12 @@ class Store:
                 if left is None:
                     db.execute('DELETE FROM roles WHERE project=? AND name=? AND user=?',
                                (role['project'], role['name'], role['user']))
+                    self.audit(db, by, 'role_ended', role=self._role(role))
+                    self.notify(db, 'role_ended', role=self._role(role), user=row['user'])
                 else:
                     self._save_role(db, self._role(role), left, None, left)
+                    if left != role['current']:
+                        self.audit(db, by, 'role_moved', role=self._role(role), current=left)
             db.execute("UPDATE deliveries SET status='withdrawn', changed=? WHERE status='queued' AND (receiver=? OR "
                        "seq IN (SELECT seq FROM messages WHERE sender=?))", (now, agent, agent))
             self.audit(db, by, 'agent_removed', agent=agent, name=row['name'])
@@ -641,11 +652,12 @@ class Store:
     # Paused exchanges
 
     def _exchange(self, db, first: str, second: str, by: str) -> str:
-        owners = {row['user'] for row in db.execute('SELECT user FROM agents WHERE id IN (?, ?)', (first, second))}
-        if first == second or db.execute('SELECT count(*) FROM agents WHERE id IN (?, ?)',
-                                         (first, second)).fetchone()[0] != 2:
+        # The same agent twice is an exchange too: between its own sessions.
+        owners = {row['id']: row['user'] for row in db.execute('SELECT id, user FROM agents WHERE id IN (?, ?)',
+                                                               (first, second))}
+        if set(owners) != {first, second}:
             raise HubError('unknown_agent')
-        if by != OPERATOR and by not in owners:
+        if by != OPERATOR and by not in owners.values():
             raise HubError('not_allowed')
         return pair(first, second)
 
