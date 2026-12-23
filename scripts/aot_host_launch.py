@@ -342,6 +342,8 @@ class _Relay:
         self.lock = threading.Lock()
         self.out_lock = threading.Lock()
         self.child = None
+        # The runtime that _stop waits for. It can still be busy with a call.
+        self.stopping = None
         self.executable = None
         self.pending = set()
         self.signalled = False
@@ -399,7 +401,10 @@ class _Relay:
 
     def _stop(self, terminate=False):
         with self.lock:
-            child, self.child = self.child, None
+            # When the host signals us, also end a runtime that another thread waits for.
+            child, self.child = self.child or (self.stopping if terminate else None), None
+            if child is not None:
+                self.stopping = child
         if child is None:
             return
         try:
@@ -583,7 +588,8 @@ class _Relay:
                         self._stop(terminate=True)
                         os._exit(128 + number)
 
-        threading.Thread(target=wait, daemon=True).start()
+        self.stopper = threading.Thread(target=wait, daemon=True)
+        self.stopper.start()
         signal.set_wakeup_fd(writer, warn_on_full_buffer=False)
         for number in numbers:
             signal.signal(number, lambda _signum, _frame: None)
@@ -593,6 +599,9 @@ class _Relay:
         try:
             return self._serve()
         finally:
+            if self.signalled:
+                # That thread exits with the right status, whatever went wrong here.
+                self.stopper.join()
             self._stop()
 
     def _serve(self):

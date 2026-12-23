@@ -1132,6 +1132,79 @@ def test_relay_stops_the_runtime_when_the_host_stops_it(tmp_path, signum):
     assert not alive(pid)
 
 
+def started_runtime(tmp_path):
+    [pid] = [int(line) for line in (tmp_path / 'pids').read_text(encoding='utf-8').split()]
+    return pid
+
+
+def wait_until_gone(pid):
+    deadline = time.monotonic() + 10
+    while alive(pid) and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return not alive(pid)
+
+
+STOP_SIGNALS = [signal.SIGTERM, getattr(signal, 'SIGHUP', signal.SIGTERM)]
+
+
+@posix_only
+@needs_system_python
+@pytest.mark.parametrize('signum', STOP_SIGNALS)
+def test_relay_stops_a_busy_runtime_when_the_input_closes_before_the_signal(tmp_path, signum):
+    _, session, _ = relay_project(tmp_path)
+    pid = started_runtime(tmp_path)
+    session.send(2, 'hang')
+    session.process.stdin.close()
+    # The main thread now waits up to 5 seconds for the runtime.
+    time.sleep(0.5)
+    assert alive(pid)
+    session.process.send_signal(signum)
+    assert session.process.wait(timeout=10) == 128 + signum
+    assert wait_until_gone(pid)
+
+
+# Holds the main thread in the middle of a request until the signal thread has
+# closed the runtime's input, so its write then fails.
+SLOW_WRITE = '''
+import sys, time
+sys.path.insert(0, {scripts!r})
+import aot_host_launch as launcher
+handle, reap = launcher._Relay._handle, launcher._Relay._reap
+
+def slow_handle(self, line):
+    if b'"late"' not in line:
+        return handle(self, line)
+    child = self.child
+    self._upstream(b'{{"ready": true}}')
+    while not child.stdin.closed:
+        time.sleep(0.01)
+    child.stdin.write(line)
+
+def slow_reap(self, child):
+    time.sleep(1)
+    reap(self, child)
+
+launcher._Relay._handle, launcher._Relay._reap = slow_handle, slow_reap
+sys.exit(launcher._run(["mcp"]))
+'''
+
+
+@posix_only
+@needs_system_python
+@pytest.mark.parametrize('signum', STOP_SIGNALS)
+def test_relay_keeps_the_exit_status_when_a_signal_interrupts_a_request(tmp_path, monkeypatch, signum):
+    script = tmp_path / 'slow_launcher.py'
+    script.write_text(SLOW_WRITE.format(scripts=str(LAUNCHER.parent)), encoding='utf-8')
+    monkeypatch.setattr(sys.modules[__name__], 'LAUNCHER', script)
+    _, session, _ = relay_project(tmp_path)
+    pid = started_runtime(tmp_path)
+    session.send(2, 'late')
+    assert session.receive() == {'ready': True}
+    session.process.send_signal(signum)
+    assert session.process.wait(timeout=10) == 128 + signum
+    assert wait_until_gone(pid)
+
+
 @needs_system_python
 def test_relay_answers_lost_calls_and_restarts_a_stopped_runtime(tmp_path):
     project, session, _ = relay_project(tmp_path)
