@@ -401,6 +401,8 @@ def _add_hub_agent_commands(action):
     join.add_argument("--project", help="The project's name on the hub")
     status = action.add_parser("status", help="Show whether this project's agent uses a hub, and whether it answers")
     leave = action.add_parser("leave", help="Stop using the hub")
+    leave.add_argument("--force", action="store_true",
+                       help="Leave also when the hub does not answer. Use it only for a hub that is gone")
     for command in (join, status, leave):
         command.add_argument("--client-file", type=Path)
 
@@ -415,7 +417,7 @@ def _hub_agent_command(core, args):
             return hub_agent.join(core, client_id, name=args.name, code=args.code, url=args.url, hub=args.hub,
                                   project=args.project)
         if args.action == "leave":
-            return hub_agent.leave(core, client_id)
+            return hub_agent.leave(core, client_id, force=args.force)
         value = hub_agent.status(core, client_id)
         if value is not None and value["status"] == "waiting":
             value = hub_agent.check(core, client_id)
@@ -838,7 +840,7 @@ ERROR_HINTS = {
                           "--url, --hub, --project and --code, as the owner got them from the hub's bot.",
     "hub_already_connected": "This agent already uses a hub. See aot hub status, or run aot hub leave first.",
     "hub_request_open": "Another request of this agent is still open. Repeat it with the same values, wait for the owner, "
-                        "or run aot hub leave first. The name of a request that you leave stays taken until it expires.",
+                        "or withdraw it first with aot hub leave.",
     "hub_files_damaged": "The private hub files of this agent are missing or damaged. Run aot hub leave, then join "
                          "again with a new name.",
     "hub_not_connected": "This agent does not use a hub.",

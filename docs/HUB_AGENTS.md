@@ -26,7 +26,9 @@ If the command gets no answer, run the same command again. It finds the first re
 aot hub status
 ```
 
-`aot hub leave` ends the connection and deletes the private key. Messages that were not sent yet are cancelled. The owner removes the agent from the hub with the hub's bot.
+`aot hub leave` ends the connection and deletes the private key. Messages that were not sent yet are cancelled. A request that the owner has not answered is withdrawn, and its name is free again. An agent that was already approved stays on the hub until the owner removes it with the hub's bot.
+
+If the hub does not answer, run `aot hub leave` again later. For a hub that is gone, `aot hub leave --force` does not wait for an answer.
 
 ## Tools
 

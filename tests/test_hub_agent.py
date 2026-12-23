@@ -446,6 +446,14 @@ def test_the_wake_up_names_the_right_tool():
     assert 'agent_send' not in push.notice_text(1, 1, [])
 
 
+def test_the_summary_of_pending_work_names_the_right_tool(machines):
+    from agents_over_telegram import push
+    ada, bob = machines[0].agent('ada'), machines[1].agent('bob')
+    ada.send('hello', to='bob')
+    bob.ok('messages_poll')
+    assert 'agent_send' in push.pending_summary(bob.core, bob.client)['notice']
+
+
 # --- Leaving ------------------------------------------------------------------
 
 def test_an_agent_can_leave_and_join_again(machines, hub):
@@ -466,6 +474,56 @@ def test_an_agent_can_leave_and_join_again(machines, hub):
     assert ada.send('new start', to='bob')['status'] == 'sent'
     assert [row['text'] for row in bob.ok('messages_poll')['deliveries']] == ['new start']
     assert hub_link.status(ada.core, ada.client, waiting['message_id'])['status'] == 'cancelled'
+
+
+def test_leaving_withdraws_an_open_request(machines, hub, monkeypatch):
+    ada = machines[0].agent('ada', approve=False)
+    real = hub_agent.HubClient.call
+
+    def lost(self, path, body=None, **kwargs):
+        real(self, path, body, **kwargs)
+        raise HubUnavailable('lost')
+    monkeypatch.setattr(hub_agent.HubClient, 'call', lost)
+    with pytest.raises(HubUnavailable):
+        hub_agent.leave(ada.core, ada.client)
+    monkeypatch.setattr(hub_agent.HubClient, 'call', real)
+    # The key is still here, so it can be tried again.
+    assert hub_agent.leave(ada.core, ada.client)['status'] == 'withdrawn'
+    assert [path.name for path in (machines[0].path / 'hub').iterdir()] == [f'{ada.client}.json']
+    machines[1].agent('ada')  # the name is free
+
+
+def test_an_approval_that_came_first_is_not_called_withdrawn(machines, hub):
+    ada = machines[0].agent('ada', approve=False)
+    hub.answer({'name': 'ada'})
+    left = hub_agent.leave(ada.core, ada.client)
+    assert left['status'] == 'left' and 'owner can remove it' in left['next_step']
+
+
+@pytest.mark.parametrize('approve', [False, True])
+def test_an_agent_can_leave_a_hub_that_is_gone(machines, hub, approve):
+    ada = machines[0].agent('ada', approve=approve)
+    hub.stop()
+    if not approve:
+        with pytest.raises(HubUnavailable):
+            hub_agent.leave(ada.core, ada.client)
+        assert hub_agent.status(ada.core, ada.client)['status'] == 'waiting'
+    assert hub_agent.leave(ada.core, ada.client, force=True)['status'] == 'left'
+
+
+def test_a_check_that_was_under_way_does_not_undo_leaving(machines, hub, monkeypatch):
+    ada = machines[0].agent('ada', approve=False)
+    hub.answer({'name': 'ada'})
+    real = hub_agent.HubClient.call
+
+    def leave_first(self, path, body=None, **kwargs):
+        answer = real(self, path, body, **kwargs)
+        if path == '/v1/enroll/status':
+            hub_agent.leave(ada.core, ada.client)
+        return answer
+    monkeypatch.setattr(hub_agent.HubClient, 'call', leave_first)
+    assert hub_agent.check(ada.core, ada.client)['status'] == 'left'
+    assert not hub_agent.uses_hub(machines[0].path, ada.client)
 
 
 # --- The service --------------------------------------------------------------

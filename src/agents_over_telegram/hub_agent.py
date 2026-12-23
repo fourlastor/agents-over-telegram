@@ -24,7 +24,7 @@ TYPE = 'aot-hub-agent-v1'
 TOOL_TIMEOUT = 10
 _CLIENT = re.compile(r'[A-Za-z0-9_-]{1,128}')
 _TEXTS = ('url', 'hub', 'name', 'project', 'status', 'key')
-# asked: the hub has not answered yet. left: this agent stopped using the hub.
+# asked: the hub has not answered yet. withdrawn: the agent left before it was approved. left: it left later.
 OPEN = ('asked', 'waiting')
 
 
@@ -181,7 +181,7 @@ def join(core, client_id, *, name, url=None, hub=None, project=None, code=None) 
 
 def _answered(core, client_id, profile, answer) -> dict:
     status = answer.get('status')
-    if status not in ('waiting', 'approved', 'declined', 'expired'):
+    if status not in ('waiting', 'approved', 'declined', 'expired', 'withdrawn'):
         raise HubUnavailable('invalid_answer')
     changes = {'status': 'waiting' if status == 'approved' else status}
     for name, kind in (('fingerprint', str), ('expires', int)):
@@ -206,6 +206,10 @@ def check(core, client_id) -> dict:
                 raise
             # The hub no longer knows this request.
             answer = {'status': 'expired'}
+        current = read(state, client_id)
+        if current is None or current['status'] != 'waiting' or current['key'] != profile['key']:
+            # Another process left the hub in the meantime.
+            return status(core, client_id)
         profile = _answered(core, client_id, profile, answer)
         if answer['status'] == 'approved':
             if not is_id(answer.get('agent'), 'agent'):
@@ -226,12 +230,16 @@ def _open_session(core, client_id, name) -> None:
                    'WHERE client_id=?', (session, client_id))
 
 
-def leave(core, client_id) -> dict:
-    """Stop using the hub. The owner still removes the agent from the hub with the hub's bot."""
+def leave(core, client_id, *, force=False) -> dict:
+    """Stop using the hub. An open request is withdrawn. The owner still removes an approved agent.
+
+    When the hub does not answer, the key stays, so the same call can be tried
+    again. ``force`` leaves without the answer, for a hub that is gone.
+    """
     state = core.state_dir
     try:
         profile = read(state, client_id)
-        api = connect(state, profile) if profile and profile['status'] == 'approved' else None
+        api = connect(state, profile) if profile and profile['status'] in (*OPEN, 'approved') else None
     except CoreError as error:
         if error.code != 'hub_files_damaged':
             raise
@@ -239,26 +247,41 @@ def leave(core, client_id) -> dict:
         profile, api = None, None
         _path(state, client_id).unlink(missing_ok=True)
     else:
-        if profile is None or profile['status'] == 'left':
+        if profile is None or profile['status'] in ('left', 'withdrawn'):
             raise CoreError('hub_not_connected')
-    if api is not None:
+    withdrawn = False
+    if api is not None and profile['status'] in OPEN:
+        try:
+            # The owner can have answered first. Then the answer is not withdrawn.
+            withdrawn = api.call('/v1/enroll/withdraw', {}).get('status') in ('withdrawn', 'declined', 'expired')
+        except HubUnavailable:
+            if not force:
+                raise
+        except HubRefused as error:
+            # Otherwise the hub does not know this request: it never arrived, or it is long over.
+            if error.code != 'sign_in_failed' and not force:
+                raise
+            withdrawn = error.code == 'sign_in_failed'
+    elif api is not None:
         try:
             # The hub may count a held message as received. It would be lost if it were only forgotten here.
             hub_link.settle(core, client_id, api)
             hub_link.report(core, client_id, api)
             api.call('/v1/sessions/update', {'session': _connection(core, client_id)['session_id'], 'end': True})
         except HubUnavailable:
-            if hub_inbox.held(core, client_id):
+            if hub_inbox.held(core, client_id) and not force:
                 raise
-        except HubRefused:
-            pass  # The hub removed this agent or its session.
+        except HubRefused as error:
+            # Otherwise the hub removed this agent or its session.
+            if error.code == 'clock_wrong' and not force:
+                raise
     with core._tx() as db:
         db.execute("UPDATE hub_outbox SET status='cancelled',updated=? WHERE client_id=? AND status='queued'",
                    (core.clock(), client_id))
     hub_inbox.disconnect(core, client_id)
     if profile is None:
         return {'status': 'left'}
-    _write(state, client_id, {**profile, 'status': 'left'})
+    _write(state, client_id, {**profile, 'status': 'withdrawn' if withdrawn else 'left'})
     _forget_key(state, profile)
     return status(core, client_id)
 
@@ -277,6 +300,7 @@ _NEXT = {
                 'fingerprint, so that they can compare it. AOT notices the approval by itself.'),
     'declined': 'The owner declined this agent. Ask them before you try again.',
     'expired': 'Nobody approved this agent in time. Ask the owner for a new setup code, then run aot hub join again.',
+    'withdrawn': 'This agent has no open request any more, and does not use the hub.',
     'left': 'This agent does not use the hub any more. The owner can remove it with the hub\'s bot.',
 }
 
