@@ -105,6 +105,7 @@ def hook_answer(args, raw: str) -> dict | None:
     if not state.is_dir():
         return None
     payload = _with_listener(payload, profile['client_id'], payload.get('session_id'))
+    payload = _with_host(payload, args.host)
     answer = _relayed_hook(state, Path(profile['client_file']), event, payload)
     if answer is _NO_RELAY:
         # No relay: this hook does the inbox work on its own database handle.
@@ -255,7 +256,7 @@ def _inbox_answer(args, state: Path, profile: dict, event: str, payload: dict):
     return answer
 # The hook input fields hook_response reads; the rest (prompts, tool output)
 # never leaves this process.
-_HOOK_FIELDS = ('tool_name', 'stop_hook_active', 'listener')
+_HOOK_FIELDS = ('tool_name', 'stop_hook_active', 'listener', 'host', 'host_pid')
 
 
 def _with_listener(payload: dict, client_id: str, session) -> dict:
@@ -268,6 +269,22 @@ def _with_listener(payload: dict, client_id: str, session) -> dict:
     if session:
         payload['listener'] = wake_key(client_id, session)
     return payload
+
+
+def _with_host(payload: dict, host: str) -> dict:
+    """The hook input plus its host and, from the plugin launcher, the host's process id."""
+    payload = {k: v for k, v in payload.items() if k not in ('host', 'host_pid')}
+    payload['host'] = host
+    pid = launcher_host_pid()
+    if pid:
+        payload['host_pid'] = pid
+    return payload
+
+
+def launcher_host_pid() -> int | None:
+    """The host's process id, as the plugin launcher found it."""
+    pid = os.environ.get('AOT_HOST_PID', '')
+    return int(pid) if pid.isascii() and pid.isdigit() and 0 < int(pid) < 2 ** 32 else None
 
 
 def _relayed_hook(state: Path, client_file: Path, event: str, payload: dict):
@@ -460,6 +477,24 @@ def wake_key(client_id: str, session: str | None) -> str:
     return hashlib.sha256(f'{client_id}\0{session or ""}'.encode()).hexdigest()[:24]
 
 
+def choose_main_session(core, client_id: str, session: str | None) -> dict:
+    """Show the connection's main Claude Code session, after making ``session`` it unless that is None."""
+    from . import sessions
+    from .push import ensure_tables
+    if session is not None and _session_id(session) is None:
+        raise CredentialError('invalid_session_id')
+    ensure_tables(core)
+    with core._tx() as db:
+        core._client(db, client_id)
+        if session is not None:
+            sessions.choose(db, client_id, wake_key(client_id, session), session)
+        shown = sessions.describe(db, client_id, core.clock())
+    if session is not None and session not in shown['open_sessions']:
+        shown['warning'] = ('This session is not listening in this project now. Check the id. Until it listens, '
+                            'the open session that has listened longest is told about messages.')
+    return shown
+
+
 def _wake(args, log=None) -> int:
     from .cli import LazyTransport, _client, _mode
     from .core import Core
@@ -559,6 +594,10 @@ def _wake(args, log=None) -> int:
         except OSError:
             time.sleep(0.2)
     notices = []
+    # Only Claude Code: one session per folder is told about messages (sessions.py).
+    name = _session_id(args.session)
+    session = ({'id': name, 'host_pid': host, 'duration': duration}
+               if name and host and duration and not antigravity else None)
 
     def emit(event):
         if event.get('type') == 'telegram_messages':
@@ -567,7 +606,7 @@ def _wake(args, log=None) -> int:
 
     try:
         result = watch(core, client_id, emit, collect=True, duration=duration, keep_running=keep_running,
-                       remote=remote, listener=key)
+                       remote=remote, listener=key, session=session)
     except _Woken:
         if antigravity:
             # Antigravity wakes the agent when this background command ends

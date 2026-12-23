@@ -71,6 +71,10 @@ DRAIN_SECONDS = 3.0
 SOCKET_RECORD = 'relay-socket.json'
 
 
+def _pid(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value < 2 ** 32 else None
+
+
 class Unavailable(Exception):
     """No relay took the request; the caller may run it locally."""
 
@@ -282,10 +286,11 @@ class Relay:
                 result = push.hook_response(self.core, client_id, event, payload)
             elif op == 'claim':
                 result = push.claim_new(self.core, client_id, request.get('surface'),
-                                        listener=request.get('listener'))
+                                        listener=request.get('listener'), host_pid=_pid(request.get('host_pid')),
+                                        explain=request.get('explain') is True)
             else:  # watch_prepare
                 push.prepare_watch(self.core, client_id, request.get('announce_backlog') is not False,
-                                   request.get('listener'))
+                                   request.get('listener'), request.get('session'))
                 result = None
         except CoreError as error:
             return {'protocol': PROTOCOL, 'ok': True, 'error_code': error.code}
@@ -556,11 +561,11 @@ class Node:
     def hook(self, event, payload):
         return self._op('hook', event=event, payload=payload)
 
-    def claim(self, surface, listener=None):
-        return self._op('claim', surface=surface, listener=listener)
+    def claim(self, surface, listener=None, **fields):
+        return self._op('claim', surface=surface, listener=listener, **fields)
 
-    def prepare_watch(self, announce_backlog, listener=None):
-        self._op('watch_prepare', announce_backlog=announce_backlog, listener=listener)
+    def prepare_watch(self, announce_backlog, listener=None, session=None):
+        self._op('watch_prepare', announce_backlog=announce_backlog, listener=listener, session=session)
 
     def wait(self, timeout):
         return self.waiter(timeout)

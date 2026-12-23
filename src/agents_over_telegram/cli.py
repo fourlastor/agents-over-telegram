@@ -362,6 +362,12 @@ def parser():
     desktop.add_argument("--codex-home", type=Path, help="Existing Codex home used by the running desktop")
     desktop.add_argument("--duration", type=float, default=55, help="Listening seconds; 0 continues until explicitly stopped")
     desktop.add_argument("--collect", action="store_true", help="Also collect Telegram updates; never flush or acknowledge work")
+    main_session = sub.add_parser("main-session", help="Claude Code: show or choose the session in this project folder "
+                                                       "that is told about new messages")
+    main_session.add_argument("--client-file", type=Path)
+    which = main_session.add_mutually_exclusive_group()
+    which.add_argument("--take", action="store_true", help="Make the Claude Code session that runs this command the main one")
+    which.add_argument("--session", help="Make the session with this Claude Code session id the main one")
     hook = sub.add_parser("hook", help="Answer one Claude Code or Codex hook event from stdin; never sends or acknowledges")
     hook.add_argument("--host", choices=["claude", "codex", "antigravity"], required=True)
     hook.add_argument("--project-dir", type=Path, help="Exact project directory; defaults to the host's project or cwd")
@@ -497,7 +503,7 @@ def run(args):
             return body
     core = Core(state_dir, LazyTransport(state_dir, args.fake), recover_sends=(not args.command.startswith("relay-")
                 and args.command not in {"history", "status", "account-status", "judge-config", "bot-exchange-policy", "delivery-settings", "watch",
-                                         "conversation-budget", "exchange-limits", "serve"}))
+                                         "conversation-budget", "exchange-limits", "serve", "main-session"}))
     if args.command.startswith("relay-"):
         from .relay import RelayStore
         store = RelayStore(core, project_validator=lambda binding: _relay_project_valid(core, binding, args.fake))
@@ -616,6 +622,10 @@ def run(args):
         return core.connection_begin(client_id)
     if args.command == "status":
         return core.connection_status(client_id)
+    if args.command == "main-session":
+        from .hosts import choose_main_session
+        chosen = os.environ.get("CLAUDE_CODE_SESSION_ID", "") if args.take else args.session
+        return choose_main_session(core, client_id, chosen)
     if args.command == "history":
         return core.history(client_id, limit=args.limit, cursor=args.cursor)
     if args.command == "configure-peer":
@@ -702,7 +712,7 @@ def run(args):
                 print(with_shell_fallback(event["notice"]) if args.host == "claude" else event["notice"], flush=True)
             else:
                 print("[Agents over Telegram] Watching stopped: " + event.get("reason", "unknown") + ".", flush=True)
-        from .hosts import RUNTIME_MOVED_EXIT, runtime_moved
+        from .hosts import RUNTIME_MOVED_EXIT, launcher_host_pid, runtime_moved
         parent = os.getppid()
         project = Path.cwd().resolve()
         moved = []
@@ -733,7 +743,8 @@ def run(args):
         try:
             watch(core, client_id, emit, collect=args.collect, duration=args.duration, interval=args.interval,
                   poll_timeout=args.poll_timeout, announce_backlog=not args.no_backlog,
-                  keep_running=keep_running, remote=remote)
+                  keep_running=keep_running, remote=remote,
+                  host_pid=launcher_host_pid() if args.host == "claude" else None)
         finally:
             if waker is not None:
                 waker.stop(timeout=webhook.TIMEOUT + 1)
@@ -766,6 +777,9 @@ def _hook_invocation(argv):
 # Fixed advice for errors whose fix is not obvious from the code alone. The text
 # never includes values from the request, so it cannot leak paths or secrets.
 ERROR_HINTS = {
+    "invalid_session_id": (
+        "No usable Claude Code session id. Run main-session --take from inside the Claude Code session that should "
+        "be the main one, or pass its id with --session."),
     "destination_already_bound": (
         "Another connection already uses this chat or topic, or this client is already connected. AOT allows one "
         "active connection per chat or topic. Disconnect the old one first (aot disconnect --client-file "

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import sys
 
 WINDOWS = os.name == 'nt'
 
@@ -136,6 +137,54 @@ def pid_alive(pid):
     except OSError:
         return True
     return True
+
+
+_macos_processes = None
+
+
+def process_started(pid):
+    """When this process started, as an opaque string, or None if it cannot be read.
+
+    With the process id it names one process: ids are used again, above all
+    after a restart of the machine. A process that has ended has no start time,
+    also on Windows, which keeps its record while anyone holds a handle to it.
+    """
+    global _macos_processes
+    try:
+        if WINDOWS:
+            if not pid_alive(pid):
+                return None
+            import ctypes
+            from ctypes import wintypes
+            kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.GetProcessTimes.argtypes = (wintypes.HANDLE,) + (ctypes.POINTER(wintypes.FILETIME),) * 4
+            kernel32.GetProcessTimes.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return None
+            try:
+                times = [wintypes.FILETIME() for _ in range(4)]
+                if not kernel32.GetProcessTimes(handle, *(ctypes.byref(value) for value in times)):
+                    return None
+                return f'{times[0].dwHighDateTime}.{times[0].dwLowDateTime}'
+            finally:
+                kernel32.CloseHandle(handle)
+        if sys.platform == 'darwin':
+            if _macos_processes is None:
+                from .macos_process import MacOSProcesses
+                _macos_processes = MacOSProcesses()
+            return '%d.%06d' % _macos_processes._info(int(pid))[2]
+        # Linux counts from boot, so the boot id belongs to the answer. The
+        # command name in parentheses can hold spaces; the fields follow it.
+        stat = Path(f'/proc/{int(pid)}/stat').read_text(encoding='utf-8', errors='replace')
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text(encoding='ascii').strip()
+        return f"{boot}.{stat.rpartition(')')[2].split()[19]}"
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 def refuse_link(path):

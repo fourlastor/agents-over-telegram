@@ -64,11 +64,32 @@ This needs the plugin to be loaded in the session. When the plugin is installed 
 - With [keep-alive](OPERATIONS.md#keep-an-idle-claude-code-session-listening) on, the waiter instead wakes the session once when its 23 hours end. The notice says that there are no new messages and asks the model to end the turn. That turn end starts a new waiter. Only the session's current waiter does this, and only while Claude Code still runs. A waiter that handed over to a newer one, or whose host exited, stays quiet.
 - Each waiter writes one line to `wake.log` in the state directory when it starts and when it exits, with the reason: `woken`, `keep_alive_refresh`, `replaced`, `host_gone`, `parent_changed`, `runtime_moved`, `watch_ended:<reason>`, `error:<type>` or `signal:<name>` (for `SIGTERM`, `SIGHUP` and `SIGINT`). A waiter killed with `SIGKILL` leaves a start line with no exit line. The file is private and holds no message text. Past 256 KB it moves to `wake.log.1`. Read it when a session stopped waking up.
 - Only the session working in the project folder (or a subfolder) is that project's agent. Claude Code gives a worktree session, or any session it starts in another folder, the parent project's `CLAUDE_PROJECT_DIR`. The launcher compares that with the `cwd` in the hook input and stays silent when the session works outside the project, or in a separate git checkout inside it, such as a Claude Code CLI worktree in `<project>/.claude/worktrees/`. Before 0.11.4 such a session ran its own waiter for the parent's client and could take the parent's wake. `AOT_PROJECT_DIR` set explicitly still wins.
-- Two sessions in the same project folder, such as a forked side session, share the project's connection. Each of them is told about each new delivery once, so a session that leaves a message unread does not keep the other one from waking. The first session to poll the message handles it. Before 0.11.8 only one of them was told, and a side session that left the message unread could delay it until the next prompt in the main session.
+- Sessions in the same project folder, such as a scheduled task or a forked side session, share the project's connection. Only one of them, the main session, is told about new messages. See [The main session](#the-main-session).
 - Do not start `aot watch` with the agent's Monitor tool as an extra waker. Those commands run inside the Claude Code sandbox, which cannot write the AOT state folder, so `aot watch` fails with `storage_error`. The `asyncRewake` hook runs outside the sandbox and is the wake path.
 - The launcher passes exit status 2 on only when the runtime printed a real notice. A runtime that predates `aot wake` fails with status 2 and a usage message, and that must not wake the session.
 
 The plugin also declares a monitor that announces new messages. Claude Code starts plugin monitors only in **interactive** terminal sessions. They do not start in `-p` mode, and they did not start in the Claude Code desktop app. The `asyncRewake` hook does run in the desktop app.
+
+#### The main session
+
+When several Claude Code sessions are open in one project folder, only the main session is told about new messages. Without this rule, each session is told to handle every message, and the first one to poll takes it. A side session could then acknowledge messages that the main session never saw. Versions 0.11.8 to 0.11.17 worked that way.
+
+- The first session that listens in a project becomes its main session. It keeps the role while its Claude Code process runs, also when it is busy or idle.
+- When the main session is closed, the open session that has listened longest stands in for it, so messages are still heard. The main session gets the role back when it opens again.
+- A session that went deaf also loses the role until its next turn ends. This happens 23 hours after its last turn when keep-alive is off.
+- If you interrupt a turn that a message notice started, the main session can stay open without listening, because Claude Code then starts no new waiter. Its messages wait in the inbox, and your next prompt in that session mentions them. No other session stands in during that time.
+- After `/clear`, the same Claude Code process has a new session id. It keeps the role.
+- The other sessions get no message notices. When such a session starts, it is told once that another session handles Telegram. All its tools still work: it can send, use `owner_notify`, and read the inbox when the user asks. Replies to what it sends go to the main session.
+
+To see which session is the main one, run this in the project folder:
+
+```sh
+"$AOT_BIN" main-session
+```
+
+`main_session` is the session that has the role. `told_about_messages` is the session that gets the notices now, which is different while another session stands in. To move the role, tell the session that should have it to become the main Telegram session. It runs `main-session --take`. You can also name a session from outside with `main-session --session SESSION_ID`. The change applies within about 10 seconds.
+
+The rule covers Claude Code only. Codex, Pi, Amp and Antigravity sessions in the same folder are told about messages as before.
 
 The plugin needs `python3` 3.8 or newer on `PATH` to run the small launcher. The launcher only reads `.aot-runtime.json` and then starts the prepared runtime, which uses its own Python.
 
