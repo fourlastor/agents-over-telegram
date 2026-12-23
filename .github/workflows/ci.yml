@@ -66,13 +66,23 @@ jobs:
           python=.venv/bin/python; [ -x "$python" ] || python=.venv/Scripts/python.exe
           "$python" scripts/validate_package.py
 
-      - name: Prepare a real runtime with the bootstrap script
-        if: runner.os == 'Windows'
+      - name: Prepare a real runtime with the bootstrap script, break it and repair it
+        if: runner.os != 'Linux'
         run: |
-          python=.venv/Scripts/python.exe
+          python=.venv/bin/python; [ -x "$python" ] || python=.venv/Scripts/python.exe
           out=$("$python" scripts/bootstrap_runtime.py --runtime-root "$RUNNER_TEMP/aot-runtimes")
           echo "$out"
           aot=$(printf '%s' "$out" | "$python" -c "import json, sys; print(json.loads(sys.stdin.read().strip().splitlines()[-1])['executable'])")
+          "$aot" --help > /dev/null
+          # As after an upgrade that removed the Python it was made with.
+          runtime=$(dirname "$(dirname "$(dirname "$aot")")")
+          if [ "$RUNNER_OS" = Windows ]; then
+            sed -i 's/^home = .*/home = C:\\removed/' "$runtime/.venv/pyvenv.cfg"
+          else
+            ln -sf /removed/python3 "$runtime/.venv/bin/python"
+          fi
+          if "$aot" --help > /dev/null 2>&1; then echo "the runtime is not broken"; exit 1; fi
+          "$python" -I "$runtime/scripts/bootstrap_runtime.py" --repair --installer pip
           "$aot" --help > /dev/null
 
       - name: Run the offline demo
