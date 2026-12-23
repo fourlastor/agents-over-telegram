@@ -23,6 +23,7 @@ import plistlib
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -32,6 +33,7 @@ from .credentials import CredentialError, read_private_json, write_private_json
 
 POINTER = 'serve-runtime.json'
 LAUNCHER = 'serve_launch.py'
+LAUNCHER_MEMORY = 'serve-launch.json'  # written by the launcher: failed starts, and who was told
 LOG = 'serve.log'
 # Held for the whole life of one aot serve, so a state directory never has two.
 SERVE_LOCK = 'serve.lock'
@@ -58,50 +60,9 @@ BACKOFF_MAX = 120.0
 WATCHDOG_LIMIT = 300.0
 STUCK_EXIT = 4
 
-# Started by the service manager with the system Python: it only reads the
-# pointer and replaces itself with the recorded AOT executable. Windows has no
-# exec and Task Scheduler does not restart a task that exits, so there the
-# launcher stays and restarts the collector itself, on the runtime the
-# pointer names at that moment, until the service is uninstalled.
-LAUNCHER_SOURCE = '''"""Start AOT's collector on the runtime named in serve-runtime.json (written by aot serve --install)."""
-import json
-import os
-import sys
-
-state = os.path.dirname(os.path.abspath(__file__))
-pointer = os.path.join(state, 'serve-runtime.json')
-
-
-def executable():
-    with open(pointer, encoding='utf-8') as stream:
-        return json.load(stream)['executable']
-
-
-if os.name != 'nt':
-    program = executable()
-    os.execv(program, [program, '--state-dir', state, 'serve'])
-
-# Windows: this launcher supervises the collector. Mark it, so the collector
-# stops once the service is removed even if stopping the task left it running.
-os.environ['AOT_SERVE_SUPERVISED'] = '1'
-
-import subprocess
-import time
-
-log = os.path.join(state, 'serve.log')
-while os.path.exists(pointer):
-    try:
-        if os.path.getsize(log) > 1000000:
-            os.replace(log, log + '.1')
-    except OSError:
-        pass
-    with open(log, 'ab') as output:
-        # CREATE_NO_WINDOW: no console window for the collector.
-        code = subprocess.call([executable(), '--state-dir', state, 'serve'], stdin=subprocess.DEVNULL,
-                               stdout=output, stderr=output, creationflags=0x08000000)
-    # 3: a newer runtime is installed; start it at once. Anything else: wait a little.
-    time.sleep(1 if code == 3 else 5)
-'''
+# The launcher the service manager starts with the system Python: a copy of
+# serve_launcher.py, which explains what it does. Setup keeps the copy current.
+LAUNCHER_SOURCE = Path(__file__).with_name('serve_launcher.py').read_text(encoding='utf-8')
 
 
 def own_executable():
@@ -146,19 +107,44 @@ def follow(state, executable=None):
     Setup calls this, so moving a project to a new runtime also moves the
     collector. Nothing happens when no service is installed, and the service
     never moves to an older release than the one it runs: rerunning setup in
-    a project that is still on an older runtime leaves it alone.
+    a project that is still on an older runtime leaves it alone. The
+    installed launcher is brought up to date by the same rule, also when the
+    pointer already names this runtime.
     """
     from . import __version__
     from .core import _version_key
     current = pointer(state)
     target = Path(executable or own_executable())
-    if current is None or os.path.realpath(current) == os.path.realpath(target):
+    if current is None:
         return False
     recorded, ours = _version_key(pointer_version(state)), _version_key(__version__)
     if recorded is not None and ours is not None and recorded > ours:
         return False
+    if (Path(state) / LAUNCHER).exists():
+        _write_launcher(state)
+    if os.path.realpath(current) == os.path.realpath(target):
+        return False
     write_private_json(Path(state) / POINTER, _pointer_value(target), overwrite=True)
     return True
+
+
+def _write_launcher(state):
+    """Put this release's launcher in place; a running service uses it from its next start."""
+    path = Path(state) / LAUNCHER
+    try:
+        if path.read_text(encoding='utf-8') == LAUNCHER_SOURCE:
+            return
+    except (OSError, UnicodeError):
+        pass
+    # Replaced in one step, so the service manager never starts half a launcher.
+    fd, temp = tempfile.mkstemp(prefix='.aot-', dir=state)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8', newline='\n') as stream:
+            stream.write(LAUNCHER_SOURCE)
+        os.replace(temp, path)
+    except OSError:
+        os.unlink(temp)
+        raise
 
 
 def moved(state):
@@ -546,9 +532,8 @@ def install(state, *, run_command=subprocess.run, python=None):
     if python is None:
         python = _windows_python() if sys.platform == 'win32' else shutil.which('python3') or '/usr/bin/python3'
     write_private_json(state / POINTER, _pointer_value(own_executable()), overwrite=True)
-    launcher = state / LAUNCHER
-    launcher.write_text(LAUNCHER_SOURCE, encoding='utf-8')
-    launcher.chmod(0o600)
+    _write_launcher(state)
+    (state / LAUNCHER_MEMORY).unlink(missing_ok=True)
     unit = _unit_path(state)
     unit.parent.mkdir(parents=True, exist_ok=True)
     unit.write_text(_unit(state, python), encoding=_unit_encoding())
@@ -594,7 +579,7 @@ def uninstall(state, *, run_command=subprocess.run):
     else:
         attempt(['systemctl', '--user', 'disable', '--now', f'{name(state)}.service'])
     removed = unit.exists()
-    for path in (unit, state / LAUNCHER, state / POINTER):
+    for path in (unit, state / LAUNCHER, state / POINTER, state / LAUNCHER_MEMORY):
         try:
             if path.exists() or path.is_symlink():
                 path.unlink()
