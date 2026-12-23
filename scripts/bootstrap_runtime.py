@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -41,11 +42,25 @@ INSTALL_TIMEOUT = 300
 VALIDATE_TIMEOUT = 20
 LOCK_TIMEOUT = 30
 PACKAGE = "agents_over_telegram"
+# Where a runtime folder keeps this script, so the service's launcher can
+# rebuild the folder with exactly the release that made it.
+OWN_COPY = "scripts/bootstrap_runtime.py"
+# A repair moves the broken environment here, and puts it back when it fails.
+OLD_VENV = ".venv.old"
+# Present while a repair runs. One left behind means it was stopped halfway,
+# so .venv cannot be trusted even when it looks complete.
+REPAIRING = ".repairing"
+# The exit status for a repair that may work later without anybody's help.
+TRY_LATER = 75
 MAX_SOURCE_BYTES = 20 * 1024 * 1024
 
 
 class BootstrapError(ValueError):
     """An actionable diagnostic containing no subprocess output or credentials."""
+
+
+class TemporaryError(BootstrapError):
+    """Nothing is wrong with the runtime's files: the same command may work later."""
 
 
 def isolated_environment(environ: Mapping[str, str]) -> dict[str, str]:
@@ -103,6 +118,7 @@ def snapshot_source(plugin_root: Path) -> tuple[dict[str, bytes], str]:
     if (plugin_root / "requirements").is_symlink():
         raise BootstrapError("The packaged requirements directory is unsafe; reinstall the plugin.")
     files = {name: regular_bytes(plugin_root / name) for name in ("pyproject.toml", "uv.lock", "LICENSE", "requirements/runtime.txt", "requirements/build.txt")}
+    files[OWN_COPY] = regular_bytes(Path(__file__).resolve())
     package_root = plugin_root / "src" / PACKAGE
     if (plugin_root / "src").is_symlink() or package_root.is_symlink() or not package_root.is_dir():
         raise BootstrapError("The packaged source directory is missing or unsafe; reinstall the plugin.")
@@ -202,7 +218,7 @@ def install_lock(root: Path, address: str):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    raise BootstrapError("Another runtime install is still running; wait for it to finish and rerun.") from None
+                    raise TemporaryError("Another runtime install is still running; wait for it to finish and rerun.") from None
                 time.sleep(0.1)
         yield
     finally:
@@ -324,6 +340,145 @@ def install_with_pip(runtime: Path, env: dict[str, str], *, offline: bool, wheel
                 error="The installed runtime dependency check failed; verify the packaged locks or choose a new --runtime-root.")
 
 
+def read_receipt(runtime: Path, expected: dict[str, object]) -> str | None:
+    """The installer that finished this runtime, or None when none did."""
+    receipt = runtime / ".ready.json"
+    if not receipt.exists() and not receipt.is_symlink():
+        return None
+    receipt_bytes = checked_private_file(receipt)
+    try:
+        saved = json.loads(receipt_bytes)
+        selected = saved["installer"]
+        if selected not in {"uv", "pip"} or saved != dict(expected, installer=selected):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, UnicodeError):
+        raise BootstrapError("The saved runtime receipt is invalid; choose a new --runtime-root. Existing runtimes were preserved.") from None
+    return selected
+
+
+def install(runtime: Path, env: dict[str, str], cache: Path, *, offline: bool, installer: str, wheelhouse: Path | None) -> str:
+    """Create .venv in the runtime folder; returns the installer it used."""
+    wheelhouse = validate_wheelhouse(wheelhouse)
+    uv = shutil.which("uv", path=env.get("PATH", os.defpath)) if installer != "pip" else None
+    selected = ("pip" if wheelhouse is not None else "uv" if uv is not None else "pip") if installer == "auto" else installer
+    if selected == "uv" and uv is None:
+        raise BootstrapError("The requested uv installer is unavailable. Rerun with --installer auto or pip, or install optional uv.")
+    venv = runtime / ".venv"
+    if venv.exists() or venv.is_symlink():
+        private_directory(venv)
+    previous_umask = os.umask(0o077)
+    try:
+        if selected == "uv":
+            install_with_uv(runtime, uv, cache, env, offline=offline)
+        else:
+            install_with_pip(runtime, env, offline=offline, wheelhouse=wheelhouse)
+    finally:
+        os.umask(previous_umask)
+    return selected
+
+
+def online() -> bool:
+    """Whether the package index can be reached at all; TLS and its certificates are not checked."""
+    try:
+        socket.create_connection(("pypi.org", 443), timeout=10).close()
+        return True
+    except OSError:
+        return False
+
+
+def remove_tree(path: Path) -> None:
+    if path.is_symlink():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+
+
+def rebuild(runtime: Path, version: str, expected: dict[str, object], env: dict[str, str], cache: Path, **options) -> tuple[Path, str]:
+    """Replace .venv with a new one at the same path. The caller holds the install lock.
+
+    The new environment must be built in its final place, because its scripts
+    contain that path. So the old one is moved aside, and returns if the build
+    fails: it works again as soon as its Python is back.
+    """
+    venv, old, marker = runtime / ".venv", runtime / OLD_VENV, runtime / REPAIRING
+    try:
+        interrupted = marker.exists()
+        if not interrupted:
+            # Left by a repair that worked but could not delete it.
+            remove_tree(old)
+            write_snapshot(runtime, {REPAIRING: b""})
+        if old.exists():
+            remove_tree(venv)  # half built by the repair that was stopped
+        elif venv.exists() or venv.is_symlink():
+            os.replace(venv, old)
+    except OSError:
+        if not old.exists():
+            marker.unlink(missing_ok=True)
+        raise TemporaryError("The runtime's old files are in use or cannot be moved. Close the agents that use them, then try again.") from None
+    try:
+        try:
+            selected = install(runtime, env, cache, **options)
+        except BootstrapError:
+            if not options["offline"] and not online():
+                raise TemporaryError("The package index pypi.org cannot be reached. Check the network connection, then try again.") from None
+            raise
+        executable = validate_runtime(runtime, version, env)
+        receipt = runtime / ".ready.json"
+        fresh = receipt.with_name(".ready.json.new")
+        fresh.unlink(missing_ok=True)
+        write_snapshot(runtime, {fresh.name: (json.dumps(dict(expected, installer=selected), sort_keys=True) + "\n").encode()})
+        os.replace(fresh, receipt)
+        marker.unlink()
+    except BaseException as error:
+        try:
+            remove_tree(venv)
+            if old.exists():
+                os.replace(old, venv)
+            marker.unlink(missing_ok=True)
+        except OSError:
+            pass  # the marker stays, so the next repair finishes this
+        if isinstance(error, OSError):
+            raise BootstrapError("Cannot replace the runtime's files; check free space and permissions.") from None
+        raise
+    shutil.rmtree(old, ignore_errors=True)
+    return executable, selected
+
+
+def repair(runtime: Path, *, offline: bool = False, installer: str = "auto", wheelhouse: Path | None = None,
+           environ: Mapping[str, str] | None = None) -> dict[str, object]:
+    """Rebuild an existing runtime folder in place with this Python, from the files it already holds.
+
+    Projects and the service point into the folder, and its name depends on the
+    Python that made it, so a normal run with another Python would make a new
+    folder and leave them all on the broken one.
+    """
+    if sys.version_info < (3, 11):
+        raise BootstrapError("Runtime setup requires Python 3.11 or newer. Rerun this script with a compatible Python interpreter.")
+    environ = os.environ if environ is None else environ
+    address = runtime.name
+    if not re.fullmatch(r"[0-9a-f]{64}", address):
+        raise BootstrapError("--repair works only from the copy of this script inside a prepared runtime folder.")
+    private_directory(runtime)
+    _, version = snapshot_source(runtime)
+    expected = {"format": FORMAT_VERSION, "address": address, "version": version}
+    with install_lock(runtime.parent, address):
+        selected = read_receipt(runtime, expected)
+        if selected is None:
+            raise BootstrapError("This runtime was never finished; run the plugin's bootstrap_runtime.py instead.")
+        env, cache = installation_environment(runtime, environ)
+        executable = None
+        if (runtime / ".venv").is_dir() and not (runtime / REPAIRING).exists():
+            try:
+                executable = validate_runtime(runtime, version, env)
+            except BootstrapError:
+                pass
+        reused = executable is not None
+        if executable is None:
+            executable, selected = rebuild(runtime, version, expected, env, cache, offline=offline, installer=installer, wheelhouse=wheelhouse)
+        return {"status": "ready", "version": version, "executable": str(executable),
+                "runtime_dir": str(runtime), "reused": reused, "installer": selected}
+
+
 def bootstrap(plugin_root: Path, runtime_root: Path, *, offline: bool = False, installer: str = "auto",
               wheelhouse: Path | None = None, environ: Mapping[str, str] | None = None) -> dict[str, object]:
     if sys.version_info < (3, 11):
@@ -343,39 +498,19 @@ def bootstrap(plugin_root: Path, runtime_root: Path, *, offline: bool = False, i
         private_directory(runtime)
         write_snapshot(runtime, files)
         env, cache = installation_environment(runtime, environ)
-        receipt = runtime / ".ready.json"
         expected = {"format": FORMAT_VERSION, "address": address, "version": version}
-        reused = False
-        if receipt.exists() or receipt.is_symlink():
-            receipt_bytes = checked_private_file(receipt)
-            try:
-                saved = json.loads(receipt_bytes)
-                selected = saved["installer"]
-                if selected not in {"uv", "pip"} or saved != dict(expected, installer=selected):
-                    raise ValueError
-            except (ValueError, KeyError, TypeError, UnicodeError):
-                raise BootstrapError("The saved runtime receipt is invalid; choose a new --runtime-root. Existing runtimes were preserved.") from None
-            reused = True
-        if not reused:
-            wheelhouse = validate_wheelhouse(wheelhouse)
-            uv = shutil.which("uv", path=env.get("PATH", os.defpath)) if installer != "pip" else None
-            selected = ("pip" if wheelhouse is not None else "uv" if uv is not None else "pip") if installer == "auto" else installer
-            if selected == "uv" and uv is None:
-                raise BootstrapError("The requested uv installer is unavailable. Rerun with --installer auto or pip, or install optional uv.")
-            venv = runtime / ".venv"
-            if venv.exists() or venv.is_symlink():
-                private_directory(venv)
-            previous_umask = os.umask(0o077)
-            try:
-                if selected == "uv":
-                    install_with_uv(runtime, uv, cache, env, offline=offline)
-                else:
-                    install_with_pip(runtime, env, offline=offline, wheelhouse=wheelhouse)
-            finally:
-                os.umask(previous_umask)
-        executable = validate_runtime(runtime, version, env)
-        if not reused:
-            write_snapshot(runtime, {".ready.json": (json.dumps(dict(expected, installer=selected), sort_keys=True) + "\n").encode()})
+        options = {"offline": offline, "installer": installer, "wheelhouse": wheelhouse}
+        selected = read_receipt(runtime, expected)
+        reused = selected is not None
+        if reused and (runtime / REPAIRING).exists():
+            executable, selected = rebuild(runtime, version, expected, env, cache, **options)
+            reused = False
+        else:
+            if not reused:
+                selected = install(runtime, env, cache, **options)
+            executable = validate_runtime(runtime, version, env)
+            if not reused:
+                write_snapshot(runtime, {".ready.json": (json.dumps(dict(expected, installer=selected), sort_keys=True) + "\n").encode()})
         return {"status": "ready", "version": version, "executable": str(executable),
                 "runtime_dir": str(runtime), "reused": reused, "installer": selected}
 
@@ -386,14 +521,17 @@ def main() -> int:
     parser.add_argument("--offline", action="store_true", help="Use uv cache or an explicit pip --wheelhouse without networking")
     parser.add_argument("--installer", choices=("auto", "uv", "pip"), default="auto", help="Prefer uv when available, otherwise Python venv/pip (default: auto)")
     parser.add_argument("--wheelhouse", type=Path, help="Absolute directory of locked wheels; selects pip in auto mode and is required for offline pip")
+    parser.add_argument("--repair", action="store_true", help="Rebuild the runtime folder that contains this copy of the script, in place")
     args = parser.parse_args()
     try:
         if sys.version_info < (3, 11):
             raise BootstrapError("Runtime setup requires Python 3.11 or newer. Rerun this script with a compatible Python interpreter.")
-        result = bootstrap(Path(__file__).resolve().parents[1], args.runtime_root or default_runtime_root(os.environ), offline=args.offline, installer=args.installer, wheelhouse=args.wheelhouse)
+        root = Path(__file__).resolve().parents[1]
+        options = {"offline": args.offline, "installer": args.installer, "wheelhouse": args.wheelhouse}
+        result = repair(root, **options) if args.repair else bootstrap(root, args.runtime_root or default_runtime_root(os.environ), **options)
     except BootstrapError as exc:
         print(json.dumps({"status": "error", "message": str(exc)}), file=sys.stderr)
-        return 2
+        return TRY_LATER if args.repair and isinstance(exc, TemporaryError) else 2
     print(json.dumps(result, sort_keys=True))
     return 0
 

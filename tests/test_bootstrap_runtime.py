@@ -436,3 +436,122 @@ def test_license_is_snapshotted_and_changes_runtime_address(package):
     (package / "LICENSE").write_text("Updated license fixture\n", encoding='utf-8', newline='\n')
     after, _ = bootstrap.snapshot_source(package)
     assert bootstrap.content_address(before) != bootstrap.content_address(after)
+
+
+@pytest.fixture
+def broken(tmp_path, package, fake_uv):
+    """A finished runtime whose Python is gone; its folder name no longer matches any Python here."""
+    result = bootstrap.bootstrap(package, tmp_path / "runtimes", environ=environment(fake_uv))
+    shutil.rmtree(package)
+    runtime = Path(result["runtime_dir"])
+    python = runtime / ".venv" / "bin" / "python"
+    python.unlink()
+    python.symlink_to(tmp_path / "removed" / "python3.13")
+    (runtime / ".venv" / "original").write_text("", encoding='utf-8')
+    return runtime
+
+
+def leftovers(runtime):
+    return [name for name in (bootstrap.OLD_VENV, bootstrap.REPAIRING, ".ready.json.new") if (runtime / name).exists()]
+
+
+def test_the_runtime_keeps_the_script_that_made_it(broken):
+    assert (broken / bootstrap.OWN_COPY).read_bytes() == (ROOT / "scripts" / "bootstrap_runtime.py").read_bytes()
+
+
+def test_repair_rebuilds_in_the_same_folder(broken, fake_uv):
+    result = bootstrap.repair(broken, environ=environment(fake_uv))
+    assert result["runtime_dir"] == str(broken) and result["reused"] is False
+    assert subprocess.run([result["executable"], "--help"], capture_output=True).returncode == 0
+    assert not (broken / ".venv" / "original").exists() and leftovers(broken) == []
+    # Nothing to do the second time.
+    fake_uv.unlink()
+    assert bootstrap.repair(broken, environ=environment(fake_uv))["reused"] is True
+
+
+def test_repair_without_uv_uses_pip_and_updates_the_receipt(broken, fake_pip, monkeypatch):
+    # The mocked commands also "validate" the broken environment, so take it away.
+    shutil.rmtree(broken / ".venv")
+    result = bootstrap.repair(broken, environ={"PATH": "/absent"})
+    assert result["installer"] == "pip" and leftovers(broken) == []
+    receipt = json.loads((broken / ".ready.json").read_text(encoding='utf-8'))
+    assert receipt["installer"] == "pip" and receipt["address"] == broken.name
+
+
+@pytest.mark.parametrize("reachable, error", [(True, bootstrap.BootstrapError), (False, bootstrap.TemporaryError)])
+def test_a_failed_repair_puts_the_old_environment_back(broken, fake_uv, monkeypatch, reachable, error):
+    fake_uv.write_text(f'''#!{sys.executable}
+import pathlib, sys
+root = pathlib.Path(sys.argv[sys.argv.index("--project") + 1])
+(root / ".venv").mkdir()
+(root / ".venv" / "half").write_text("")
+raise SystemExit(1)
+''', encoding='utf-8')
+    monkeypatch.setattr(bootstrap, "online", lambda: reachable)
+    receipt = (broken / ".ready.json").read_bytes()
+    with pytest.raises(bootstrap.BootstrapError) as exc:
+        bootstrap.repair(broken, environ=environment(fake_uv))
+    assert exc.type is error
+    assert (broken / ".venv" / "original").exists() and not (broken / ".venv" / "half").exists()
+    assert leftovers(broken) == [] and (broken / ".ready.json").read_bytes() == receipt
+
+
+@pytest.mark.parametrize("moved", [False, True])
+@pytest.mark.parametrize("again", ["repair", "bootstrap"])
+def test_a_repair_stopped_halfway_is_finished_by_the_next_one(tmp_path, broken, fake_uv, moved, again):
+    (broken / bootstrap.REPAIRING).touch(mode=0o600)
+    if moved:
+        (broken / ".venv").rename(broken / bootstrap.OLD_VENV)
+        # Complete at first sight, but nobody checked it.
+        shutil.copytree(broken / bootstrap.OLD_VENV, broken / ".venv", symlinks=True)
+        (broken / ".venv" / "half").write_text("", encoding='utf-8')
+    if again == "repair":
+        result = bootstrap.repair(broken, environ=environment(fake_uv))
+    else:
+        result = bootstrap.bootstrap(plugin_again(broken, tmp_path), broken.parent, environ=environment(fake_uv))
+    assert result["runtime_dir"] == str(broken) and result["reused"] is False
+    assert not (broken / ".venv" / "half").exists() and not (broken / ".venv" / "original").exists()
+    assert leftovers(broken) == []
+
+
+def plugin_again(runtime, tmp_path):
+    """The plugin folder again, as it was when it made this runtime."""
+    copy = tmp_path / "plugin-again"
+    for name in ("src", "requirements"):
+        shutil.copytree(runtime / name, copy / name)
+    for name in ("pyproject.toml", "uv.lock", "LICENSE"):
+        shutil.copy(runtime / name, copy / name)
+    return copy
+
+
+def test_repair_leaves_files_in_use_alone(broken, fake_uv, monkeypatch):
+    # Windows refuses to move a folder with a running program in it.
+    real = os.replace
+
+    def refused(source, target):
+        if Path(source).name == ".venv":
+            raise PermissionError()
+        real(source, target)
+    monkeypatch.setattr(bootstrap.os, "replace", refused)
+    with pytest.raises(bootstrap.TemporaryError, match="in use"):
+        bootstrap.repair(broken, environ=environment(fake_uv))
+    assert (broken / ".venv" / "original").exists() and leftovers(broken) == []
+
+
+def test_repair_refuses_a_folder_it_did_not_make(tmp_path, package, broken, fake_uv):
+    with pytest.raises(bootstrap.BootstrapError, match="prepared runtime folder"):
+        bootstrap.repair(ROOT, environ={})
+    (broken / ".ready.json").unlink()
+    with pytest.raises(bootstrap.BootstrapError, match="never finished"):
+        bootstrap.repair(broken, environ=environment(fake_uv))
+    assert (broken / ".venv" / "original").exists()
+
+
+@pytest.mark.parametrize("error, code", [(bootstrap.TemporaryError, 75), (bootstrap.BootstrapError, 2)])
+def test_repair_tells_the_launcher_whether_to_try_again(monkeypatch, capsys, error, code):
+    def fail(root, **options):
+        raise error("Reason.")
+    monkeypatch.setattr(bootstrap, "repair", fail)
+    monkeypatch.setattr(sys, "argv", ["bootstrap_runtime.py", "--repair"])
+    assert bootstrap.main() == code
+    assert json.loads(capsys.readouterr().err) == {"status": "error", "message": "Reason."}

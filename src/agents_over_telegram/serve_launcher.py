@@ -13,13 +13,15 @@ the collector itself until the service is uninstalled.
 
 A collector that keeps stopping soon after its start is started again after a
 growing pause. When the runtime's Python is gone it cannot start at all: the
-launcher then tells the owner once in their private chat, and waits until the
-runtime works again or setup has named another one.
+launcher then rebuilds the runtime with another Python, and tells the owner once
+in their private chat how that went. If it cannot, it waits until the runtime
+works again or setup has named another one.
 """
 import json
 import os
 import re
 import stat
+import sys
 import tempfile
 import time
 
@@ -27,7 +29,8 @@ STATE = os.path.dirname(os.path.abspath(__file__))
 POINTER = 'serve-runtime.json'
 # What the launcher remembers between starts: the last start, how many quick
 # stops in a row ("failures"), how many checks in a row found a runtime that
-# cannot start ("blocked"), and which owners were told. Never the bot token.
+# cannot start ("blocked"), how many rebuilds were started ("rebuilds"), why the
+# last one failed ("reason"), and which owners were told. Never the bot token.
 MEMORY = 'serve-launch.json'
 LOG = 'serve.log'
 API = 'https://api.telegram.org'
@@ -38,8 +41,20 @@ PAUSE_MAX = 600
 # A pause ends early when the runtime changed; this is how often it looks.
 LOOK = 5
 # An upgrade can remove a Python moments before it installs the next one, so
-# the owner is told only when it is still gone at this check, about 35s in.
+# the launcher acts only when it is still gone at this check, about 35s in.
 NOTICE_AT = 4
+# A rebuild that only has to wait (no network yet) delays the notice until this
+# check, about 10 minutes in; the launcher keeps trying after it.
+WAIT_AT = 8
+# A rebuild that fails is not tried again. One that was stopped halfway (the
+# computer was switched off) is, but not forever.
+REBUILDS = 3
+# In the runtime folder: the script that made it, its receipt, and the mark of
+# an unfinished rebuild. bootstrap_runtime.py explains them.
+SCRIPT = os.path.join('scripts', 'bootstrap_runtime.py')
+RECEIPT = '.ready.json'
+REPAIRING = '.repairing'
+TRY_LATER = 75
 # What could not be saved (a full or read-only disk), so pauses still grow
 # while this process runs.
 unsaved = None
@@ -68,11 +83,18 @@ def executable():
     return program if isinstance(program, str) and os.path.isabs(program) else None
 
 
+def home_of(program):
+    """The runtime folder of <folder>/.venv/bin/aot."""
+    return os.path.dirname(os.path.dirname(os.path.dirname(program)))
+
+
 def missing(program):
     """The file whose absence keeps this runtime from starting, or None."""
     if not os.path.exists(program):
         return program
     folder = os.path.dirname(program)
+    if os.path.exists(os.path.join(home_of(program), REPAIRING)):
+        return program  # half built, even if it looks complete
     config = os.path.join(os.path.dirname(folder), 'pyvenv.cfg')
     if os.name == 'nt':
         # python.exe in a Windows venv is a copy that starts the one in "home".
@@ -121,6 +143,7 @@ def recall(program):
     def count(key):
         return value[key] if type(value.get(key)) is int and value[key] > 0 else 0
     return {'executable': program, 'failures': count('failures'), 'blocked': count('blocked'),
+            'rebuilds': count('rebuilds'), 'reason': value['reason'] if isinstance(value.get('reason'), str) else '',
             'started': started if type(started) in (int, float) else None,
             'told': told if isinstance(told, dict) else {}}
 
@@ -234,12 +257,120 @@ def send(token, chat_id, text):
         return 'unknown', 0
 
 
-def notice(program, gone):
+def search_path():
+    """PATH, plus where uv and newer Pythons usually are: a service manager's PATH leaves those folders out."""
+    folders = os.environ.get('PATH', os.defpath).split(os.pathsep)
+    if os.name == 'nt':
+        more = [os.path.join('~', '.local', 'bin')]
+    else:
+        more = ['~/.local/bin', '~/.cargo/bin', '/opt/homebrew/bin', '/usr/local/bin']
+    folders += [os.path.expanduser(folder) for folder in more]
+    return os.pathsep.join(dict.fromkeys(folder for folder in folders if os.path.isabs(folder)))
+
+
+def python(path):
+    """A Python 3.11 or newer to rebuild the runtime with, or None. The one running this is tried first.
+
+    Without uv it also needs ensurepip, which Debian and Ubuntu leave out of
+    the system Python. If none has it, any will do: the script then says which
+    package is missing.
+    """
+    import shutil
+    import subprocess
+    own = sys.executable or ''
+    if os.name == 'nt':
+        # pythonw.exe runs this; its neighbour python.exe has output streams.
+        beside = os.path.join(os.path.dirname(own), 'python.exe')
+        own = beside if os.path.exists(beside) else own
+    candidates = [own]
+    if os.name != 'nt':
+        names = ['python3'] + ['python3.' + str(minor) for minor in range(20, 10, -1)]
+        candidates += [os.path.join(folder, name) for folder in path.split(os.pathsep) for name in names]
+    uv = shutil.which('uv', path=path) is not None
+    check = ('import sys, importlib.util as u; '
+             'sys.exit(1 if sys.version_info < (3, 11) else 0 if u.find_spec("ensurepip") else 3)')
+    flags = {'creationflags': 0x08000000} if os.name == 'nt' else {}
+    fallback = None
+    for candidate in candidates:
+        if not os.path.exists(candidate):
+            continue
+        try:
+            code = subprocess.call([candidate, '-I', '-c', check], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, **flags)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if code == 0 or (code == 3 and uv):
+            return candidate
+        if code == 3:
+            fallback = fallback or candidate
+    return fallback
+
+
+def rebuild(memory, program):
+    """Rebuild the runtime in its folder: done, failed, later (try again), or None when it is not possible here."""
+    import subprocess
+    script = os.path.join(home_of(program), SCRIPT)
+    # The receipt says the script made this folder: never touch a developer's checkout.
+    if not os.path.isfile(script) or not os.path.isfile(os.path.join(home_of(program), RECEIPT)):
+        return None
+    if memory['rebuilds'] >= REBUILDS:
+        return 'failed'
+    path = search_path()
+    interpreter = python(path)
+    if interpreter is None:
+        log('cannot rebuild the runtime: no Python 3.11 or newer found')
+        return None
+    # Counted before it starts, so one that takes the computer down is not repeated forever.
+    memory['rebuilds'] += 1
+    if not remember(memory):
+        memory['rebuilds'] -= 1
+        log('cannot rebuild the runtime yet (the state directory is not writable)')
+        return 'later'
+    log('rebuilding the runtime with ' + interpreter)
+    flags = {'creationflags': 0x08000000} if os.name == 'nt' else {}
+    try:
+        result = subprocess.run([interpreter, '-I', script, '--repair'], stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                env=dict(os.environ, PATH=path), **flags)
+        code, output = result.returncode, result.stderr.decode('utf-8', 'replace')
+    except OSError:
+        code, output = 2, ''
+    if code == 0:
+        log('the runtime is rebuilt')
+        return 'done'
+    if code < 0:
+        log('the rebuild was stopped')
+        return 'later'
+    # The script's own message: fixed text, without the output of what it ran.
+    try:
+        reason = str(json.loads(output.strip().splitlines()[-1])['message'])[:500]
+    except (ValueError, KeyError, TypeError, IndexError):
+        reason = 'The rebuild stopped unexpectedly.'
+    if code == TRY_LATER:
+        memory['rebuilds'] -= 1
+    else:
+        memory['rebuilds'] = REBUILDS
+    memory['reason'] = reason
+    remember(memory)
+    log('the runtime could not be rebuilt' + (' yet: ' if code == TRY_LATER else ': ') + reason)
+    return 'later' if code == TRY_LATER else 'failed'
+
+
+def repaired():
+    return ('[Agents over Telegram]\n'
+            'The always-on collector could not start, because the Python it was installed with was gone or its files '
+            'were damaged. I rebuilt its runtime with another Python on this computer, and it is starting again.\n\n'
+            'You don\'t need to do anything. If an agent\'s Telegram tools stop working, restart that agent.')
+
+
+def notice(program, gone, result=None, reason=''):
     what = ('its files are gone or cannot be run' if gone == program else
             'the Python it was installed with is gone, often because a system upgrade replaced it')
     return ('[Agents over Telegram]\n'
             f'The always-on collector can\'t start: {what}.\n'
             f'File: {gone}\n\n'
+            + {'failed': f'I tried to rebuild it and could not. {reason}'.strip() + '\n\n',
+               'later': f'I could not rebuild it yet, and I keep trying. {reason}'.strip() + '\n\n'}.get(result, '') +
             'Until this is fixed, new messages may not reach your agents, and settings and approvals may not '
             'respond.\n\n'
             'To fix it, ask a coding agent in one of your connected projects: "Rebuild the Agents over Telegram '
@@ -249,8 +380,8 @@ def notice(program, gone):
             'The collector then starts by itself. You get this notice once.')
 
 
-def tell(memory, program, gone):
-    """Tell each owner once; returns how long Telegram asked to wait before a retry.
+def tell(memory, text, kind=''):
+    """Tell each owner once per kind of message; returns how long Telegram asked to wait before a retry.
 
     Logs only outcomes: an exception's text could contain the request's URL,
     and with it the bot token.
@@ -267,7 +398,7 @@ def tell(memory, program, gone):
         return 0
     wait = 0
     for owner in people:
-        key = str(owner)
+        key = kind + str(owner)
         if key in memory['told']:
             continue
         # Saved before sending: a launcher stopped halfway must not send it
@@ -277,7 +408,7 @@ def tell(memory, program, gone):
             del memory['told'][key]
             log('cannot tell the owner yet (the state directory is not writable)')
             return wait
-        outcome, seconds = send(token, owner, notice(program, gone))
+        outcome, seconds = send(token, owner, text)
         if outcome == 'retry':
             del memory['told'][key]
             wait = max(wait, seconds)
@@ -333,7 +464,7 @@ def main():
             if 0 <= time.time() - memory['started'] < HEALTHY:
                 memory['failures'] += 1
             else:
-                memory['failures'], memory['told'] = 0, {}
+                memory['failures'], memory['told'], memory['rebuilds'], memory['reason'] = 0, {}, 0, ''
             # It did start, so whatever blocked it before is over.
             memory['started'], memory['blocked'] = None, 0
             remember(memory)
@@ -364,10 +495,17 @@ def main():
         memory['failures'] = 0
         remember(memory)
         seconds = growing(memory['blocked'])
-        log(f'the collector cannot start: {gone} is missing or cannot be run. Rebuild the runtime and run setup again. '
+        log(f'the collector cannot start: {gone} is missing or cannot be run. '
             f'Next try in {seconds}s, or as soon as that changed')
         if memory['blocked'] >= NOTICE_AT:
-            seconds = max(seconds, tell(memory, program, gone))
+            result = rebuild(memory, program)
+            if result == 'done':
+                tell(memory, repaired(), 'repaired:')
+                memory['blocked'] = 0
+                remember(memory)
+                continue
+            if result != 'later' or memory['blocked'] >= WAIT_AT:
+                seconds = max(seconds, tell(memory, notice(program, gone, result, memory['reason'])))
         pause(seconds)
 
 

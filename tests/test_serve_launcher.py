@@ -476,6 +476,144 @@ def test_the_installed_launcher_reports_and_then_starts_the_repaired_runtime(sta
     assert TOKEN not in text and 'Traceback' not in text
 
 
+def make_rebuildable(root, script, python=None):
+    """A runtime folder with its own install script, replaced by a small one, and the script's receipt."""
+    aot = make_runtime(root, python)
+    (root / 'scripts').mkdir()
+    (root / launcher.SCRIPT).write_text('import json, os, pathlib, sys\n'
+                                        'root = pathlib.Path(__file__).resolve().parents[1]\n'
+                                        'assert sys.argv[1:] == ["--repair"]\n'
+                                        'with open(root / "runs", "a") as stream: stream.write("x")\n'
+                                        'def fail(code, message):\n'
+                                        '    print(json.dumps({"status": "error", "message": message}), file=sys.stderr)\n'
+                                        '    sys.exit(code)\n' + script, encoding='utf-8')
+    (root / launcher.RECEIPT).write_text('{}', encoding='utf-8')
+    return aot
+
+
+FIX = f'python = root / ".venv/bin/python"\npython.unlink()\npython.symlink_to({sys.executable!r})\n'
+
+
+def runs(aot):
+    path = Path(launcher.home_of(str(aot))) / 'runs'
+    return len(path.read_text(encoding='utf-8')) if path.exists() else 0
+
+
+@posix_only
+def test_a_broken_runtime_is_rebuilt_and_started(drive, state, telegram, tmp_path, capfd):
+    aot = make_rebuildable(tmp_path / 'runtime', FIX)
+    point(state, aot)
+    drive.go(turns=9)
+    # Not before the check at 35 seconds, and it starts without another pause.
+    assert drive.pauses == [5, 10, 20] and drive.starts == [str(aot)] and runs(aot) == 1
+    [(_, body)] = telegram.requests
+    assert body['chat_id'] == OWNER and 'I rebuilt its runtime' in body['text']
+    # Gone again after it ran for a while: that is a new break, with its own rebuild and message.
+    drive.now += 3600
+    (aot.parent / 'python').unlink()
+    (aot.parent / 'python').symlink_to(tmp_path / 'gone')
+    drive.go(turns=9)
+    assert runs(aot) == 2 and len(telegram.requests) == 2 and len(drive.starts) == 2
+
+
+@posix_only
+def test_a_failed_rebuild_is_reported_and_not_repeated(drive, state, telegram, tmp_path, capfd):
+    aot = make_rebuildable(tmp_path / 'runtime', 'fail(2, "No free space.")')
+    point(state, aot)
+    drive.go(turns=6)
+    drive.go(turns=3)  # nor by a restarted launcher
+    assert runs(aot) == 1 and drive.starts == []
+    [(_, body)] = telegram.requests
+    assert 'could not. No free space.' in body['text'] and 'scripts/bootstrap_runtime.py' in body['text']
+
+
+@posix_only
+def test_a_failed_rebuild_still_explains_itself_when_the_notice_goes_out_later(drive, state, telegram, tmp_path):
+    aot = make_rebuildable(tmp_path / 'runtime', 'fail(2, "No free space.")')
+    point(state, aot)
+    telegram.answers.append((429, {'ok': False, 'parameters': {'retry_after': 5}}))
+    drive.go(turns=4)
+    drive.go(turns=2)
+    assert len(telegram.requests) == 2 and 'No free space.' in telegram.requests[1][1]['text']
+
+
+@posix_only
+def test_a_rebuild_without_network_is_tried_again(drive, state, telegram, tmp_path):
+    aot = make_rebuildable(tmp_path / 'runtime', 'if not (root / "online").exists(): fail(75, "No network.")\n' + FIX)
+    point(state, aot)
+    drive.go(turns=launcher.WAIT_AT - 1)
+    assert runs(aot) == 4 and telegram.requests == []
+    # After about ten minutes the owner hears about it, once, and it goes on trying.
+    drive.go(turns=3)
+    assert runs(aot) == 7 and len(telegram.requests) == 1
+    assert 'I keep trying. No network.' in telegram.requests[0][1]['text']
+    (tmp_path / 'runtime' / 'online').touch()
+    drive.go()
+    assert drive.starts == [str(aot)] and len(telegram.requests) == 2
+    assert 'I rebuilt its runtime' in telegram.requests[1][1]['text']
+
+
+@posix_only
+def test_a_rebuild_that_is_always_stopped_is_given_up(drive, state, telegram, tmp_path):
+    aot = make_rebuildable(tmp_path / 'runtime', '(root / ".repairing").touch()\nos.kill(os.getpid(), 9)')
+    point(state, aot)
+    drive.go(turns=9)
+    assert runs(aot) == launcher.REBUILDS and len(telegram.requests) == 1
+
+
+@posix_only
+def test_a_half_built_runtime_is_not_started(drive, state, telegram, tmp_path):
+    # The launcher was stopped during a rebuild; the environment looks complete.
+    aot = make_rebuildable(tmp_path / 'runtime', '(root / ".repairing").unlink()', python=sys.executable)
+    (tmp_path / 'runtime' / launcher.REPAIRING).touch()
+    point(state, aot)
+    drive.go(turns=9)
+    assert runs(aot) == 1 and drive.starts == [str(aot)]
+
+
+@posix_only
+def test_nothing_is_rebuilt_without_a_receipt_or_a_new_enough_python(drive, state, telegram, tmp_path, monkeypatch):
+    aot = make_rebuildable(tmp_path / 'runtime', FIX)
+    point(state, aot)
+    monkeypatch.setattr(launcher, 'python', lambda path: None)
+    drive.go(turns=6)
+    assert len(telegram.requests) == 1 and 'rebuild it' not in telegram.requests[0][1]['text']
+    monkeypatch.undo()
+    # A developer's checkout has the script too, but no receipt.
+    (tmp_path / 'runtime' / launcher.RECEIPT).unlink()
+    assert launcher.rebuild({'rebuilds': 0}, str(aot)) is None and runs(aot) == 0
+
+
+@posix_only
+def test_the_python_for_a_rebuild(tmp_path, monkeypatch):
+    def program(name, code):
+        path = tmp_path / name
+        path.write_text(f'#!/bin/sh\nexit {code}\n', encoding='utf-8')
+        path.chmod(0o700)
+        return str(path)
+    # 1: too old. 3: new enough, but it cannot install pip. 0: good.
+    monkeypatch.setattr(launcher.sys, 'executable', program('own', 1))
+    program('python3', 1)
+    assert launcher.python(str(tmp_path)) is None
+    without_pip = program('python3.14', 3)
+    assert launcher.python(str(tmp_path)) == without_pip
+    good = program('python3.13', 0)
+    assert launcher.python(str(tmp_path)) == good
+    program('uv', 0)
+    assert launcher.python(str(tmp_path)) == without_pip
+    # The one that runs the launcher comes first.
+    assert launcher.python(str(tmp_path)) != program('own', 0) == launcher.python(str(tmp_path))
+
+
+@posix_only
+def test_a_rebuild_also_looks_outside_the_service_managers_path(tmp_path, monkeypatch):
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('PATH', '/usr/bin:relative:/bin:/usr/bin')
+    folders = launcher.search_path().split(os.pathsep)
+    assert folders[:3] == ['/usr/bin', '/bin', str(tmp_path / '.local' / 'bin')]
+    assert '/opt/homebrew/bin' in folders and 'relative' not in folders
+
+
 def test_the_launcher_needs_only_the_standard_library():
     tree = ast.parse(serve.LAUNCHER_SOURCE, feature_version=(3, 8))
     names = set()
@@ -487,6 +625,9 @@ def test_the_launcher_needs_only_the_standard_library():
             names.add(node.module.split('.')[0])
     assert names <= sys.stdlib_module_names
     assert (launcher.POINTER, launcher.MEMORY, launcher.LOG) == (serve.POINTER, serve.LAUNCHER_MEMORY, serve.LOG)
+    script = (Path(__file__).parents[1] / 'scripts' / 'bootstrap_runtime.py').read_text(encoding='utf-8')
+    assert f'REPAIRING = "{launcher.REPAIRING}"' in script and f'TRY_LATER = {launcher.TRY_LATER}\n' in script
+    assert f'OWN_COPY = "{Path(launcher.SCRIPT).as_posix()}"' in script and f'"{launcher.RECEIPT}"' in script
 
 
 def test_setup_updates_an_installed_launcher(tmp_path):
