@@ -777,6 +777,18 @@ class Core:
                     lease_token TEXT, lease_until REAL,
                     UNIQUE(client_id,event_key)
                 );
+                CREATE TABLE IF NOT EXISTS hub_connections (
+                    client_id TEXT PRIMARY KEY REFERENCES clients(id),
+                    hub_id TEXT NOT NULL, agent_id TEXT NOT NULL,
+                    connected INTEGER NOT NULL DEFAULT 1, created REAL NOT NULL
+                );
+                -- payload is NULL once the agent can see the message (hub_inbox.py).
+                CREATE TABLE IF NOT EXISTS hub_messages (
+                    client_id TEXT NOT NULL REFERENCES clients(id), hub_id TEXT NOT NULL,
+                    message_id TEXT NOT NULL, digest TEXT NOT NULL, conversation_id TEXT NOT NULL,
+                    payload TEXT, created REAL NOT NULL,
+                    PRIMARY KEY(client_id,hub_id,message_id)
+                );
                 CREATE INDEX IF NOT EXISTS inbox_claim ON inbox(client_id,acknowledged,created);
                 CREATE TABLE IF NOT EXISTS outbox (
                     id TEXT PRIMARY KEY, client_id TEXT NOT NULL REFERENCES clients(id),
@@ -870,6 +882,9 @@ class Core:
                     db.execute(f'ALTER TABLE account ADD COLUMN {column} {kind}')
             if 'event_at' not in {row['name'] for row in db.execute('PRAGMA table_info(inbox)')}:
                 db.execute('ALTER TABLE inbox ADD COLUMN event_at REAL')
+            # 'telegram' (peers on the same bot included) or 'hub'.
+            if 'source' not in {row['name'] for row in db.execute('PRAGMA table_info(inbox)')}:
+                db.execute("ALTER TABLE inbox ADD COLUMN source TEXT NOT NULL DEFAULT 'telegram'")
             binding_columns = {row['name'] for row in db.execute('PRAGMA table_info(bindings)')}
             if 'suspension_seq' not in binding_columns:
                 db.execute('ALTER TABLE bindings ADD COLUMN suspension_seq INTEGER NOT NULL DEFAULT 0')
@@ -1110,6 +1125,19 @@ class Core:
         if usable and row['suspended']:
             raise CoreError('connection_suspended')
         return row
+
+    def _inbox_view(self, db, client_id):
+        """The Telegram binding, or None, and whether only hub messages may be read now.
+
+        A paused or suspended Telegram connection hides Telegram messages only.
+        An agent that uses the hub needs no Telegram connection at all.
+        """
+        self._client(db, client_id)
+        row = db.execute('SELECT * FROM bindings WHERE client_id=? AND connected=1', (client_id,)).fetchone()
+        if row is None and not db.execute('SELECT 1 FROM hub_connections WHERE client_id=? AND connected=1',
+                                          (client_id,)).fetchone():
+            raise CoreError('not_connected')
+        return row, row is None or bool(row['paused'] or row['suspended'])
 
     def register_account(self, bot_id, username):
         if not _integer(bot_id) or bot_id <= 0 or not isinstance(username, str) or not re.fullmatch(r'[A-Za-z0-9_]{3,64}', username):
@@ -1763,14 +1791,14 @@ class Core:
         db.execute('DELETE FROM unmatched WHERE update_id NOT IN (SELECT update_id FROM unmatched ORDER BY update_id DESC LIMIT ?)', (self.UNMATCHED_LIMIT,))
 
     def _enqueue(self, db, client_id, event_key, payload, conversation_id, now, outbox_id=None, event_at=None,
-                 *, overflow='context'):
+                 *, overflow='context', source='telegram'):
         if db.execute('SELECT 1 FROM inbox WHERE client_id=? AND event_key=?', (client_id, event_key)).fetchone():
             return
         count = db.execute('SELECT count(*) FROM inbox WHERE client_id=? AND acknowledged=0', (client_id,)).fetchone()[0]
         # The owner's own answers (a button press, a reply to a notice, an
         # approval outcome) are rare and already confirmed to the owner, so
         # they always reach the agent; the bound is for group traffic.
-        if count >= self.queue_limit and not payload.get('owner_notice'):
+        if count >= self.queue_limit and not payload.get('owner_notice') and overflow != 'always':
             if overflow == 'raise':
                 raise CoreError('queue_full')
             # Telegram intake routes one page for every agent on the bot in one
@@ -1785,7 +1813,7 @@ class Core:
             self._queue_full_notice(db, client_id, count, now)
             return
         keys = _telegram_message_keys(payload) or (None, None)
-        db.execute('INSERT INTO inbox(id,client_id,event_key,payload,created,conversation_id,outbox_id,event_at,tg_chat_id,tg_message_id) VALUES(?,?,?,?,?,?,?,?,?,?)', ('msg_' + secrets.token_hex(12), client_id, event_key, json.dumps(payload, ensure_ascii=False), now, conversation_id, outbox_id, now if event_at is None else event_at, *keys))
+        db.execute('INSERT INTO inbox(id,client_id,event_key,payload,created,conversation_id,outbox_id,event_at,tg_chat_id,tg_message_id,source) VALUES(?,?,?,?,?,?,?,?,?,?,?)', ('msg_' + secrets.token_hex(12), client_id, event_key, json.dumps(payload, ensure_ascii=False), now, conversation_id, outbox_id, now if event_at is None else event_at, *keys, source))
 
     # A new suspension never replaces a reason that needs more owner work.
     # Clearing topic_changed also checks bot membership, and a migration
@@ -2962,10 +2990,8 @@ class Core:
         now = self.clock()
         token = secrets.token_urlsafe(24)
         with self._tx() as db:
-            binding = self._binding(db, client_id)
-            if binding['paused'] or binding['suspended']:
-                return {'deliveries': [], 'lease_token': None, 'paused': bool(binding['paused']), 'suspended': binding['suspended']}
-            rows = db.execute('SELECT * FROM inbox WHERE client_id=? AND acknowledged=0 AND (lease_until IS NULL OR lease_until<=?) ORDER BY created,rowid LIMIT ?', (client_id, now, limit)).fetchall()
+            binding, hub_only = self._inbox_view(db, client_id)
+            rows = db.execute('SELECT * FROM inbox WHERE client_id=? AND acknowledged=0 AND (lease_until IS NULL OR lease_until<=?) ' + ("AND source='hub' " if hub_only else '') + 'ORDER BY created,rowid LIMIT ?', (client_id, now, limit)).fetchall()
             deliveries = []
             for row in rows:
                 db.execute('UPDATE inbox SET lease_token=?,lease_until=? WHERE id=?', (token, now + lease_seconds, row['id']))
@@ -2975,8 +3001,9 @@ class Core:
                     published = db.execute('SELECT status,message_id FROM outbox WHERE id=?', (row['outbox_id'],)).fetchone()
                     delivery['publication'] = {'outbox_id': row['outbox_id'], 'status': published['status'], 'message_id': published['message_id']}
                 deliveries.append(delivery)
-            kept = self._queue_full_kept(db, client_id)
-        result = {'deliveries': deliveries, 'lease_token': token if deliveries else None, 'lease_expires_at': now + lease_seconds if deliveries else None, 'paused': False, 'suspended': None}
+            kept = 0 if hub_only else self._queue_full_kept(db, client_id)
+        result = {'deliveries': deliveries, 'lease_token': token if deliveries else None, 'lease_expires_at': now + lease_seconds if deliveries else None,
+                  'paused': bool(binding and binding['paused']), 'suspended': binding['suspended'] if binding else None}
         if kept:
             # Only when it happened, so a normal poll result stays the same.
             result['queue_full_kept'] = {
@@ -3127,7 +3154,7 @@ class Core:
         ids = list(dict.fromkeys(delivery_ids))
         now = self.clock()
         with self._tx() as db:
-            self._binding(db, client_id)
+            self._inbox_view(db, client_id)
             for delivery_id in ids:
                 row = db.execute('SELECT * FROM inbox WHERE id=? AND client_id=?', (delivery_id, client_id)).fetchone()
                 if row is None or row['lease_token'] != lease_token or (not row['acknowledged'] and row['lease_until'] <= now):
@@ -3359,14 +3386,14 @@ class Core:
         if conversation_id is not None:
             if not isinstance(conversation_id, str) or len(conversation_id) > 200:
                 raise CoreError('invalid_conversation')
-            if not db.execute('SELECT 1 FROM inbox WHERE client_id=? AND conversation_id=? UNION SELECT 1 FROM outbox WHERE client_id=? AND conversation_id=? LIMIT 1', (client_id, conversation_id, client_id, conversation_id)).fetchone():
+            if not db.execute("SELECT 1 FROM inbox WHERE client_id=? AND conversation_id=? AND source='telegram' UNION SELECT 1 FROM outbox WHERE client_id=? AND conversation_id=? LIMIT 1", (client_id, conversation_id, client_id, conversation_id)).fetchone():
                 raise CoreError('unknown_conversation')
             return conversation_id
         # Continue the most recent admitted conversation, including broker work.
         # Explicit conversation IDs always keep their own rolling send budget.
         # Owner notices, button presses and approvals live in the private chat:
-        # a group send must never continue their conversation.
-        row = db.execute("SELECT conversation_id FROM inbox WHERE client_id=? AND context=0 "
+        # a group send must never continue their conversation. Nor one on the hub.
+        row = db.execute("SELECT conversation_id FROM inbox WHERE client_id=? AND context=0 AND source='telegram' "
                          "AND json_extract(payload,'$.owner_notice') IS NULL "
                          # Group deliveries tagged with an owner ID before 0.11.10.
                          "AND conversation_id NOT LIKE 'owner:%' AND conversation_id NOT LIKE 'owner_approval:%' "
