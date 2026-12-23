@@ -378,6 +378,11 @@ class _Relay:
         with self.lock:
             self.child, self.executable = child, executable
             self.started_at = time.monotonic()
+            signalled = self.signalled
+        if signalled:
+            # The host stopped us while this runtime was starting.
+            self._stop(terminate=True)
+            return
         threading.Thread(target=self._read_child, args=(child,), daemon=True).start()
 
     def _failed(self):
@@ -550,19 +555,45 @@ class _Relay:
         executable, _problem = _executable(self.project)
         return executable is not None and executable != current
 
-    def _quit(self, signum, _frame):
-        self.signalled = True
-        raise SystemExit(128 + signum)
+    def _stop_on_signal(self):
+        """Stop the runtime and exit when the host sends SIGTERM or SIGHUP.
+
+        A Python signal handler is not enough. It runs only between two steps
+        of the main thread, so a signal that arrives just before the thread
+        waits for input is not seen until the next input. A handler that raises
+        can also leave a lock taken forever. So the handler does nothing: the
+        interpreter writes the signal number to a pipe at once, and a thread
+        that waits for it stops everything.
+        """
+        import signal
+        import threading
+        if os.name == "nt":
+            # Windows ends a process without a signal.
+            return
+        numbers = {signal.SIGTERM, signal.SIGHUP}
+        reader, writer = os.pipe()
+        os.set_blocking(writer, False)
+
+        def wait():
+            while True:
+                for number in os.read(reader, 64):
+                    if number in numbers:
+                        with self.lock:
+                            self.signalled = True
+                        self._stop(terminate=True)
+                        os._exit(128 + number)
+
+        threading.Thread(target=wait, daemon=True).start()
+        signal.set_wakeup_fd(writer, warn_on_full_buffer=False)
+        for number in numbers:
+            signal.signal(number, lambda _signum, _frame: None)
 
     def run(self):
-        import signal
-        for name in ("SIGTERM", "SIGHUP"):
-            if hasattr(signal, name):
-                signal.signal(getattr(signal, name), self._quit)
+        self._stop_on_signal()
         try:
             return self._serve()
         finally:
-            self._stop(terminate=self.signalled)
+            self._stop()
 
     def _serve(self):
         import threading
