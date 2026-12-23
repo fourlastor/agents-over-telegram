@@ -75,6 +75,16 @@ def _connection(db, client_id):
     return row
 
 
+def contact(core, client_id, error: str | None = None) -> None:
+    """Remember when the hub last answered, or why it did not. connection_status shows it."""
+    now = core.clock()
+    with core._tx() as db:
+        if error is None:
+            db.execute('UPDATE hub_connections SET last_contact=?,last_error=NULL WHERE client_id=?', (now, client_id))
+        else:
+            db.execute('UPDATE hub_connections SET last_error=? WHERE client_id=?', (error[:64], client_id))
+
+
 # --- Receiving ----------------------------------------------------------------
 
 def _read(row, agent_id: str, hub_id: str, max_text: int) -> dict:
@@ -110,7 +120,7 @@ def _confirm(api, ids, state) -> dict[str, str]:
     return results
 
 
-def _settle(core, client_id, api) -> int:
+def settle(core, client_id, api) -> int:
     """Ask the hub about every held message, and show or drop it. Returns how many the agent can now see."""
     shown = 0
     for name, result in _confirm(api, hub_inbox.held(core, client_id), 'received').items():
@@ -129,7 +139,7 @@ def receive(core, client_id: str, api: HubClient) -> dict:
     Those stay on the hub: this machine never says that it received them.
     """
     # A crash or a lost answer can leave messages held. Settle them first, so their places are free.
-    shown = _settle(core, client_id, api)
+    shown = settle(core, client_id, api)
     answer = api.call('/v1/inbox/fetch', {'limit': FETCH})
     with core._tx() as db:
         _keep_limit(db, client_id, answer)
@@ -154,17 +164,29 @@ def receive(core, client_id: str, api: HubClient) -> dict:
             refused.append('invalid_answer')
     # The agent already has these: the hub lost our answer.
     _confirm(api, known, 'received')
-    return {'new': shown + _settle(core, client_id, api), 'fetched': len(rows) if isinstance(rows, list) else 0,
+    return {'new': shown + settle(core, client_id, api), 'fetched': len(rows) if isinstance(rows, list) else 0,
             'full': full, 'refused': refused}
+
+
+_UNREPORTED = '''FROM hub_messages m
+    JOIN inbox i ON i.client_id=m.client_id AND i.event_key='hub:'||m.hub_id||':'||m.message_id
+    WHERE m.client_id=? AND m.hub_id=? AND m.payload IS NULL AND m.reported=0 AND i.acknowledged=1'''
+
+
+def has_work(core, client_id: str) -> bool:
+    """Whether report or flush has something to do. It reads only the local database."""
+    with core._db() as db:
+        hub_id = _connection(db, client_id)['hub_id']
+        return db.execute(f"SELECT EXISTS(SELECT 1 {_UNREPORTED}) OR EXISTS(SELECT 1 FROM hub_outbox WHERE client_id=? "
+                          "AND hub_id=? AND status='queued')", (client_id, hub_id, client_id, hub_id)).fetchone()[0] == 1
 
 
 def report(core, client_id: str, api: HubClient) -> int:
     """Tell the hub which messages the agent has acknowledged. Returns how many."""
     with core._db() as db:
-        ids = [row[0] for row in db.execute('''SELECT m.message_id FROM hub_messages m
-            JOIN inbox i ON i.client_id=m.client_id AND i.event_key='hub:'||m.hub_id||':'||m.message_id
-            WHERE m.client_id=? AND m.hub_id=? AND m.payload IS NULL AND m.reported=0 AND i.acknowledged=1
-            ORDER BY m.created,m.rowid''', (client_id, _connection(db, client_id)['hub_id']))]
+        hub_id = _connection(db, client_id)['hub_id']
+        ids = [row[0] for row in db.execute(f'SELECT m.message_id {_UNREPORTED} ORDER BY m.created,m.rowid',
+                                            (client_id, hub_id))]
     results = _confirm(api, ids, 'handled')
     with core._tx() as db:
         # Every result is the hub's last word: a message that it no longer has needs no report.
@@ -253,17 +275,29 @@ def cancel(core, client_id: str, message_id: str) -> dict:
     return status(core, client_id, message_id)
 
 
-def _finish(core, message_id, state, *, error=None, details=None, attempted=None):
+def _finish(core, message_id, state, *, error=None, details=None, attempted=None, tell=False):
     with core._tx() as db:
         # 'sent' is also true for a message that was cancelled during this very attempt.
         only = '' if state == 'sent' else " AND status='queued'"
-        db.execute(f'UPDATE hub_outbox SET status=?,error=?,details=?,attempted=COALESCE(?,attempted),updated=? '
-                   f'WHERE message_id=?{only}',
-                   (state, error, json.dumps(details) if details else None, attempted, core.clock(), message_id))
+        changed = db.execute('UPDATE hub_outbox SET status=?,error=?,details=?,attempted=COALESCE(?,attempted),updated=? '
+                             f'WHERE message_id=?{only}',
+                             (state, error, json.dumps(details) if details else None, attempted, core.clock(),
+                              message_id)).rowcount
+        if tell and changed:
+            row = db.execute('SELECT * FROM hub_outbox WHERE message_id=?', (message_id,)).fetchone()
+            hub_inbox.notice(core, db, row['client_id'], row['hub_id'], f'refused:{message_id}',
+                             'The hub refused a message that you sent earlier. '
+                             + ('An earlier attempt may have arrived.' if row['attempted'] else 'It was not delivered.'),
+                             hub_message_id=message_id, idempotency_key=row['idempotency_key'],
+                             error=error, details=details or None)
 
 
-def flush(core, client_id: str, api: HubClient, limit: int = 20) -> dict:
+def flush(core, client_id: str, api: HubClient, limit: int = 20, *, until: str | None = None) -> dict:
     """Send waiting messages, oldest first.
+
+    The agent is told when the hub refuses a message. ``until`` is a message
+    whose result the caller reports itself: it is the last one that is sent,
+    so it never overtakes an older one.
 
     Raises HubUnavailable, or HubRefused when the hub does not accept this
     machine. The messages then stay in the queue.
@@ -274,6 +308,8 @@ def flush(core, client_id: str, api: HubClient, limit: int = 20) -> dict:
         waiting = [row[0] for row in db.execute("SELECT message_id FROM hub_outbox WHERE client_id=? AND hub_id=? "
                                                 "AND status='queued' ORDER BY created,rowid LIMIT ?",
                                                 (client_id, hub_id, limit))]
+    if until in waiting:
+        waiting = waiting[:waiting.index(until) + 1]
     for name in waiting:
         try:
             _start_session(core, client_id, api, _session_of(core, name))
@@ -288,7 +324,8 @@ def flush(core, client_id: str, api: HubClient, limit: int = 20) -> dict:
             # because the hub answers a repeated message with its first result.
             # A message that is too old is different: the hub may have forgotten it.
             unsure = None if error.code == 'message_expired' else 0
-            _finish(core, name, 'refused', error=error.code, details=error.details, attempted=unsure)
+            _finish(core, name, 'refused', error=error.code, details=error.details, attempted=unsure,
+                    tell=name != until)
     return {'sent': sent, 'refused': refused}
 
 

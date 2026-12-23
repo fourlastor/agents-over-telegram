@@ -382,9 +382,46 @@ def parser():
     wake.add_argument("--duration", type=float, default=None,
                       help="Seconds to wait before exiting quietly (Claude Code: 82800; Antigravity: 0, no limit)")
     from .hub import command as hub_command
-    hub_command.add_parser(sub)
+    _add_hub_agent_commands(hub_command.add_parser(sub))
     sub.add_parser("demo", help="Run a standalone temporary two-agent offline demonstration")
     return p
+
+
+HUB_AGENT_ACTIONS = ("join", "status", "leave")
+
+
+def _add_hub_agent_commands(action):
+    """The part of ``aot hub`` for an agent. ``init`` and ``serve`` run a hub, and are for its operator."""
+    join = action.add_parser("join", help="Ask a hub to add this project's agent. The owner approves it in Telegram")
+    join.add_argument("--name", required=True, help="The agent's name on the hub: lowercase letters, digits and hyphens")
+    join.add_argument("--code", help="The setup code from the owner. Not needed when another agent on this computer "
+                                     "already uses the hub")
+    join.add_argument("--url", help="The hub's address, for example https://hub.example.com")
+    join.add_argument("--hub", help="The hub's ID, hub_...")
+    join.add_argument("--project", help="The project's name on the hub")
+    status = action.add_parser("status", help="Show whether this project's agent uses a hub, and whether it answers")
+    leave = action.add_parser("leave", help="Stop using the hub")
+    for command in (join, status, leave):
+        command.add_argument("--client-file", type=Path)
+
+
+def _hub_agent_command(core, args):
+    from . import hub_agent
+    from .core import CoreError
+    from .hub_client import HubUnavailable
+    client_id = _client(core, args.client_file, args.expected_client_id)
+    try:
+        if args.action == "join":
+            return hub_agent.join(core, client_id, name=args.name, code=args.code, url=args.url, hub=args.hub,
+                                  project=args.project)
+        if args.action == "leave":
+            return hub_agent.leave(core, client_id)
+        value = hub_agent.status(core, client_id)
+        if value is not None and value["status"] == "waiting":
+            value = hub_agent.check(core, client_id)
+        return value or {"status": "not_joined"}
+    except HubUnavailable:
+        raise CoreError("hub_unavailable") from None
 
 
 def _piped_token():
@@ -476,7 +513,7 @@ def run(args):
     if args.command == "demo":
         from .demo import run_demo
         return run_demo()
-    if args.command == "hub":
+    if args.command == "hub" and args.action not in HUB_AGENT_ACTIONS:
         from .hub import command as hub_command
         return hub_command.run(args)
     if args.command == "setup":
@@ -508,7 +545,7 @@ def run(args):
             return body
     core = Core(state_dir, LazyTransport(state_dir, args.fake), recover_sends=(not args.command.startswith("relay-")
                 and args.command not in {"history", "status", "account-status", "judge-config", "bot-exchange-policy", "delivery-settings", "watch",
-                                         "conversation-budget", "exchange-limits", "serve", "main-session"}))
+                                         "conversation-budget", "exchange-limits", "serve", "main-session", "hub"}))
     if args.command.startswith("relay-"):
         from .relay import RelayStore
         store = RelayStore(core, project_validator=lambda binding: _relay_project_valid(core, binding, args.fake))
@@ -571,6 +608,8 @@ def run(args):
         return core.collect()
     if args.command == "unassigned":
         return core.unassigned()
+    if args.command == "hub":
+        return _hub_agent_command(core, args)
     if args.command == "serve":
         from . import serve
         if args.install:
@@ -587,9 +626,10 @@ def run(args):
             for line in serve.activity_lines(core.activity()):
                 print(line)
             return None
+        from .hub_service import HubService
         from .relay_api import Relay
         raise SystemExit(serve.run(core, state_dir, watchdog=serve.Watchdog(), relay=Relay(core, state_dir),
-                                   on_demand=args.on_demand))
+                                   on_demand=args.on_demand, hub=HubService(core)))
     if args.command == "flush":
         return core.flush(client_id=_client(core, args.client_file, args.expected_client_id) if args.client_file else None)
     if args.command == "account-status":
@@ -793,6 +833,15 @@ ERROR_HINTS = {
         "The folder for the webhook file already exists, and other users can read it or it is not yours. Run "
         "chmod 700 on a folder you own, or name a file in a folder that does not exist yet; webhook-save then "
         "creates it as private."),
+    "hub_unavailable": "The hub did not answer. Nothing is lost: run the same command again.",
+    "hub_details_needed": "Without --code, another agent on this computer must already use the hub. Otherwise give "
+                          "--url, --hub, --project and --code, as the owner got them from the hub's bot.",
+    "hub_already_connected": "This agent already uses a hub. See aot hub status, or run aot hub leave first.",
+    "hub_not_connected": "This agent does not use a hub.",
+    "invalid_code": "The setup code is wrong, was used, or is older than 10 minutes. Ask the owner for a new one.",
+    "name_taken": "Another agent on the hub has or had this name. Choose another one.",
+    "unknown_project": "The hub has no such project for this owner.",
+    "clock_wrong": "The clock of this computer is wrong by more than 5 minutes.",
     "no_home_folder": "The home folder of this user is not known. Name the private folder of the hub with --directory.",
 }
 

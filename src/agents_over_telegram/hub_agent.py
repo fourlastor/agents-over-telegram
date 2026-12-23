@@ -1,0 +1,477 @@
+"""This machine's side of an agent on the hub: joining, its tools and its status (issue #184).
+
+``hub/<client_id>.json`` in the state directory says which hub an agent uses,
+and names the file with its private key. An agent without that file does not
+use a hub, and nothing here runs for it.
+"""
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from . import hub_inbox, hub_link
+from .core import CoreError
+from .credentials import CredentialError, read_private_json, write_private_json
+from .hub import HubError
+from .hub.identity import SigningKey, encode, is_id, is_name, parse_address
+from .hub_client import HubClient, HubRefused, HubUnavailable, check_url
+
+DIRECTORY = 'hub'
+TYPE = 'aot-hub-agent-v1'
+# An agent waits for the answer to its tool call.
+TOOL_TIMEOUT = 10
+_CLIENT = re.compile(r'[A-Za-z0-9_-]{1,128}')
+_TEXTS = ('url', 'hub', 'name', 'project', 'status', 'key')
+# asked: the hub has not answered yet. left: this agent stopped using the hub.
+OPEN = ('asked', 'waiting')
+
+
+# --- The profile --------------------------------------------------------------
+
+def _path(state, client_id) -> Path:
+    if not isinstance(client_id, str) or not _CLIENT.fullmatch(client_id):
+        raise CoreError('invalid_client')
+    return Path(state) / DIRECTORY / f'{client_id}.json'
+
+
+def read(state, client_id) -> dict | None:
+    """The agent's profile, or None when it does not use a hub."""
+    path = _path(state, client_id)
+    if not path.exists() and not path.is_symlink():
+        return None
+    value = read_private_json(path)
+    if value.get('type') != TYPE or not all(isinstance(value.get(name), str) for name in _TEXTS):
+        raise CredentialError('invalid_hub_profile')
+    if not is_id(value['key'], 'key'):
+        raise CredentialError('invalid_hub_profile')
+    return value
+
+
+def _write(state, client_id, profile) -> dict:
+    path = _path(state, client_id)
+    write_private_json(path, profile, overwrite=path.exists())
+    return profile
+
+
+def has_profile(state, client_id) -> bool:
+    try:
+        return _path(state, client_id).exists()
+    except CoreError:
+        return False
+
+
+def uses_hub(state, client_id) -> bool:
+    try:
+        profile = read(state, client_id)
+    except (CredentialError, CoreError, OSError):
+        return False
+    return profile is not None and profile['status'] == 'approved'
+
+
+def clients(state) -> list[str]:
+    """Every agent of this state directory that has a profile."""
+    try:
+        return sorted(path.stem for path in (Path(state) / DIRECTORY).glob('*.json')
+                      if not path.name.startswith('key_') and _CLIENT.fullmatch(path.stem))
+    except OSError:
+        return []
+
+
+def _key_path(state, name) -> Path:
+    return Path(state) / DIRECTORY / f'{name}.json'
+
+
+def load_key(state, profile) -> SigningKey:
+    key = SigningKey.load(_key_path(state, profile['key']))
+    if key.id != profile['key']:
+        raise CredentialError('invalid_hub_profile')
+    return key
+
+
+def connect(state, profile, *, timeout=TOOL_TIMEOUT) -> HubClient:
+    return HubClient(profile['url'], profile['hub'], load_key(state, profile), timeout=timeout)
+
+
+def _forget_key(state, profile) -> None:
+    _key_path(state, profile['key']).unlink(missing_ok=True)
+
+
+# --- Joining and leaving ------------------------------------------------------
+
+def _neighbour(state, client_id, url=None, hub=None) -> dict | None:
+    """Another agent here that is on this hub, or on any hub when none is named. It can introduce a new one."""
+    for other in clients(state):
+        if other == client_id:
+            continue
+        try:
+            profile = read(state, other)
+        except (CredentialError, CoreError):
+            continue
+        if profile and profile['status'] == 'approved' and url in (None, profile['url']) and hub in (None, profile['hub']):
+            return profile
+    return None
+
+
+def join(core, client_id, *, name, url=None, hub=None, project=None, code=None) -> dict:
+    """Ask the hub to add this agent. Its owner then approves it in Telegram.
+
+    The same call again is safe: it uses the same key, so the hub finds the
+    first request. Without a setup code, another agent of the same owner on
+    this machine introduces the new one.
+    """
+    state = core.state_dir
+    with core._db() as db:
+        core._client(db, client_id)
+        if db.execute('SELECT 1 FROM hub_connections WHERE client_id=? AND connected=1', (client_id,)).fetchone():
+            raise CoreError('hub_already_connected')
+    url = check_url(url) if url is not None else None
+    helper = _neighbour(state, client_id, url, hub) if code is None or None in (url, hub, project) else None
+    if helper is None and (code is None or None in (url, hub, project)):
+        raise CoreError('hub_details_needed')
+    url, hub, project = url or helper['url'], hub or helper['hub'], project or helper['project']
+    if not is_id(hub, 'hub'):
+        raise HubError('invalid_hub_id')
+    if not is_name(name) or not is_name(project):
+        raise HubError('invalid_name')
+    wanted = {'type': TYPE, 'url': url, 'hub': hub, 'name': name, 'project': project}
+    old = read(state, client_id)
+    if old and old['status'] in OPEN and all(old[field] == wanted[field] for field in ('hub', 'name', 'project')):
+        key = load_key(state, old)
+    else:
+        key = SigningKey.create()
+        key.save(_key_path(state, key.id))
+    # Stored before the first attempt: after a lost answer, the next attempt must use the same key.
+    profile = _write(state, client_id, {**wanted, 'status': 'asked', 'key': key.id})
+    if old and old['key'] != key.id:
+        _forget_key(state, old)
+    body = {'public_key': encode(key.public), 'name': name, 'project': project}
+    if code is not None:
+        body['code'] = code
+    else:
+        from .hub.store import introduce
+        body['introduction'] = introduce(load_key(state, helper), hub=hub, public_key=key.public, name=name,
+                                         project=project)
+    try:
+        answer = HubClient(url, hub, key, timeout=TOOL_TIMEOUT).call('/v1/enroll', body)
+    except HubRefused as error:
+        if error.final:
+            # The hub has no request with this key, so nothing is waiting for an answer.
+            _path(state, client_id).unlink(missing_ok=True)
+            _forget_key(state, profile)
+        raise
+    _answered(core, client_id, profile, answer)
+    return check(core, client_id)
+
+
+def _answered(core, client_id, profile, answer) -> dict:
+    status = answer.get('status')
+    if status not in ('waiting', 'approved', 'declined', 'expired'):
+        raise HubUnavailable('invalid_answer')
+    changes = {'status': 'waiting' if status == 'approved' else status}
+    for name, kind in (('fingerprint', str), ('expires', int)):
+        if type(answer.get(name)) is kind:
+            changes[name] = answer[name]
+    if any(profile.get(name) != value for name, value in changes.items()):
+        profile = _write(core.state_dir, client_id, {**profile, **changes})
+    return profile
+
+
+def check(core, client_id) -> dict:
+    """Ask whether the owner has answered, and start to use the hub when the answer is yes."""
+    state = core.state_dir
+    profile = read(state, client_id)
+    if profile is None:
+        raise CoreError('hub_not_connected')
+    if profile['status'] == 'waiting':
+        try:
+            answer = connect(state, profile).call('/v1/enroll/status', {})
+        except HubRefused as error:
+            if error.code != 'sign_in_failed' or core.clock() <= profile.get('expires', 0):
+                raise
+            # The hub no longer knows this request.
+            answer = {'status': 'expired'}
+        profile = _answered(core, client_id, profile, answer)
+        if answer['status'] == 'approved':
+            if not is_id(answer.get('agent'), 'agent'):
+                raise HubUnavailable('invalid_answer')
+            hub_inbox.connect(core, client_id, profile['hub'], answer['agent'])
+            _open_session(core, client_id, profile['name'])
+            with core._tx() as db:
+                hub_link._keep_limit(db, client_id, answer)
+            # Last, so a crash before this line only means that the same steps run again.
+            _write(state, client_id, {**profile, 'status': 'approved'})
+    return status(core, client_id)
+
+
+def _open_session(core, client_id, name) -> None:
+    session = hub_link.open_session(core, client_id, name)
+    with core._tx() as db:
+        db.execute('UPDATE hub_connections SET session_id=?,directory=NULL,last_contact=NULL,last_error=NULL '
+                   'WHERE client_id=?', (session, client_id))
+
+
+def leave(core, client_id) -> dict:
+    """Stop using the hub. The owner still removes the agent from the hub with the hub's bot."""
+    state = core.state_dir
+    profile = read(state, client_id)
+    if profile is None or profile['status'] == 'left':
+        raise CoreError('hub_not_connected')
+    if profile['status'] == 'approved':
+        api = connect(state, profile)
+        try:
+            # The hub may count a held message as received. It would be lost if it were only forgotten here.
+            hub_link.settle(core, client_id, api)
+            hub_link.report(core, client_id, api)
+            api.call('/v1/sessions/update', {'session': _connection(core, client_id)['session_id'], 'end': True})
+        except HubUnavailable:
+            if hub_inbox.held(core, client_id):
+                raise
+        except HubRefused:
+            pass  # The hub removed this agent or its session.
+    with core._tx() as db:
+        db.execute("UPDATE hub_outbox SET status='cancelled',updated=? WHERE client_id=? AND status='queued'",
+                   (core.clock(), client_id))
+    hub_inbox.disconnect(core, client_id)
+    _write(state, client_id, {**profile, 'status': 'left'})
+    _forget_key(state, profile)
+    return status(core, client_id)
+
+
+# --- Status -------------------------------------------------------------------
+
+def _connection(core, client_id) -> dict:
+    with core._db() as db:
+        core._client(db, client_id)
+        return dict(hub_link._connection(db, client_id))
+
+
+_NEXT = {
+    'asked': 'The hub has not answered yet. Run the same aot hub join command again.',
+    'waiting': ('The owner must approve this agent in their private chat with the hub\'s bot. Tell them the '
+                'fingerprint, so that they can compare it. AOT notices the approval by itself.'),
+    'declined': 'The owner declined this agent. Ask them before you try again.',
+    'expired': 'Nobody approved this agent in time. Ask the owner for a new setup code, then run aot hub join again.',
+    'left': 'This agent does not use the hub any more. The owner can remove it with the hub\'s bot.',
+}
+
+
+def status(core, client_id) -> dict | None:
+    """What this machine knows about the agent's hub. It does not ask the hub."""
+    profile = read(core.state_dir, client_id)
+    if profile is None:
+        return None
+    value = {name: profile.get(name) for name in ('status', 'url', 'hub', 'name', 'project', 'fingerprint')}
+    if profile['status'] in OPEN:
+        value['expires_at'] = profile.get('expires')
+    if profile['status'] != 'approved':
+        return {**value, 'next_step': _NEXT.get(profile['status'])}
+    with core._db() as db:
+        core._client(db, client_id)
+        row = db.execute('SELECT * FROM hub_connections WHERE client_id=?', (client_id,)).fetchone()
+        waiting = db.execute("SELECT count(*) FROM hub_outbox WHERE client_id=? AND status='queued'",
+                             (client_id,)).fetchone()[0]
+        session = db.execute('SELECT name FROM hub_sessions WHERE session_id=?', (row['session_id'],)).fetchone()
+    return {**value, 'agent': row['agent_id'], 'session': {'session': row['session_id'],
+                                                           'name': session['name'] if session else None},
+            'last_contact_at': row['last_contact'], 'error': row['last_error'], 'messages_waiting_to_be_sent': waiting}
+
+
+# --- Tools --------------------------------------------------------------------
+
+def _on_hub(core, client_id) -> dict:
+    profile = read(core.state_dir, client_id)
+    if profile is None or profile['status'] != 'approved':
+        raise CoreError('hub_not_connected')
+    return profile
+
+
+def _refresh(core, client_id, api) -> dict:
+    """Ask for the list of agents, and keep it: a name can then be used while the hub is down."""
+    answer = api.call('/v1/agents/list', {})
+    try:
+        value = {'host': str(answer['host']), 'project': {name: str(answer['project'][name]) for name in ('id', 'name')},
+                 'agents': [{'agent': row['agent'], 'name': row['name'], 'address': row['address'],
+                             'user': {'id': row['user']['id'], 'name': row['user']['name']},
+                             'online': row['online'] is True,
+                             'sessions': [{'session': item['session'], 'name': item['name'], 'parent': item['parent']}
+                                          for item in row['sessions']]}
+                            for row in answer['agents'] if is_id(row['agent'], 'agent') and is_name(row['name'])],
+                 'roles': [{'role': row['role'], 'agent': row['agent']} for row in answer['roles']
+                           if isinstance(row['role'], dict) and isinstance(row['role'].get('name'), str)]}
+    except (KeyError, TypeError, AttributeError):
+        raise HubUnavailable('invalid_answer') from None
+    with core._tx() as db:
+        db.execute('UPDATE hub_connections SET directory=? WHERE client_id=?',
+                   (json.dumps(value, ensure_ascii=False), client_id))
+    return value
+
+
+def _known(core, client_id) -> dict | None:
+    value = _connection(core, client_id)['directory']
+    return json.loads(value) if value else None
+
+
+def _role_address(role) -> str:
+    """How an agent writes a role in ``to``. A name has no colon, so the two can never be mixed up."""
+    return ':'.join(['role', role['name'], *([role['user']] if role.get('user') else [])])
+
+
+def _find(directory, to) -> dict | None:
+    if directory is None:
+        return None
+    if to.startswith('role:'):
+        return next(({'role': row['role']} for row in directory['roles'] if _role_address(row['role']) == to), None)
+    name = to
+    if '@' in to:
+        address = parse_address(to)
+        if address.host != directory['host']:
+            raise CoreError('other_hub')
+        if address.session:
+            return {'session': address.session}
+        name = address.name
+    return next(({'agent': row['agent']} for row in directory['agents'] if row['name'] == name), None)
+
+
+def _receiver(core, client_id, api, to) -> dict:
+    if is_id(to, 'agent'):
+        return {'agent': to}
+    if not to.startswith('role:') and '@' not in to and not is_name(to):
+        raise CoreError('invalid_hub_receiver')
+    # The hub never gives the name of a removed agent to another one, so an old list cannot name the wrong agent.
+    found = _find(_known(core, client_id), to) or _find(_refresh(core, client_id, api), to)
+    if found is None:
+        raise CoreError('unknown_hub_agent')
+    return found
+
+
+def _hub_error(error) -> str:
+    """The code of a failure that is about the connection and not about one message."""
+    return error.code if isinstance(error, HubRefused) else 'hub_unavailable'
+
+
+def agent_send(core, client_id, *, text, idempotency_key, to=None, reply_to=None) -> dict:
+    """Send now when the hub answers. Otherwise the message waits, and aot serve sends it later."""
+    profile = _on_hub(core, client_id)
+    if to is None and reply_to is None:
+        raise CoreError('hub_receiver_needed')
+    api = connect(core.state_dir, profile)
+    try:
+        receiver = _receiver(core, client_id, api, to) if to is not None else None
+    except (HubUnavailable, HubRefused) as error:
+        raise CoreError(_public(_hub_error(error))) from None
+    sent = hub_link.send(core, client_id, api.key, session=_connection(core, client_id)['session_id'], text=text,
+                         idempotency_key=idempotency_key, to=receiver, reply_to=reply_to)
+    problem = None
+    if sent['status'] == 'queued':
+        try:
+            hub_link.flush(core, client_id, api, until=sent['message_id'])
+        except (HubUnavailable, HubRefused) as error:
+            problem = _hub_error(error)
+        sent = hub_link.status(core, client_id, sent['message_id'])
+    return _explain(sent, problem)
+
+
+def _public(code) -> str:
+    return code if code in ('clock_wrong', 'sign_in_failed') else 'hub_unavailable'
+
+
+_REFUSED = {
+    'not_allowed': 'This agent may not write to that one. If details name a coordinator, ask that agent instead.',
+    'limit_reached': 'A limit of the hub is reached. Wait until retry_at. Do not use another agent or conversation '
+                     'to avoid it.',
+    'exchange_paused': 'This exchange is paused. Only an owner can resume it, with the hub\'s bot.',
+    'message_too_large': 'The text is too long for this hub.',
+    'own_address': 'This is your own address.',
+    'agent_removed': 'That agent was removed from the hub.',
+    'no_coordinator': 'Nobody has this role now.',
+}
+
+
+def _explain(sent, problem=None) -> dict:
+    if sent['status'] == 'queued':
+        reason = f' ({_public(problem)})' if problem else ''
+        note = (f'The hub did not accept the message yet{reason}. AOT tries again by itself, so do not send it again. '
+                'agent_cancel stops that. For something urgent, use a shared Telegram group if there is one.')
+    elif sent['status'] == 'refused':
+        note = (_REFUSED.get(sent['error'], 'The hub refused this message.')
+                + (' An earlier attempt may have arrived.' if sent['may_have_arrived'] else ' It was not delivered.')
+                + ' A later attempt needs a new idempotency_key.')
+    elif sent['status'] == 'cancelled':
+        note = ('An attempt may have arrived before it was cancelled.' if sent['may_have_arrived']
+                else 'It was cancelled before it was sent.')
+    else:
+        note = None
+    return {**sent, 'note': note} if note else sent
+
+
+def agent_cancel(core, client_id, message_id) -> dict:
+    return _explain(hub_link.cancel(core, client_id, message_id))
+
+
+def message_status(core, client_id, message_id) -> dict:
+    """The local status, and what the receiver has done when the hub answers."""
+    sent = _explain(hub_link.status(core, client_id, message_id))
+    if sent['status'] != 'sent':
+        return sent
+    try:
+        answer = connect(core.state_dir, _on_hub(core, client_id)).call('/v1/messages/status', {'ids': [message_id]})
+        row = answer['messages'][0]
+        return {**sent, 'delivery': row['status'], 'delivery_changed_at': row['changed']}
+    except (HubUnavailable, HubRefused, CoreError, KeyError, IndexError, TypeError):
+        return {**sent, 'delivery': None, 'note': 'The hub did not answer, so it is not known whether it was read.'}
+
+
+def agent_list(core, client_id) -> dict:
+    api = connect(core.state_dir, _on_hub(core, client_id))
+    fresh = True
+    try:
+        directory = _refresh(core, client_id, api)
+    except (HubUnavailable, HubRefused) as error:
+        directory, fresh = _known(core, client_id), False
+        if directory is None or _public(_hub_error(error)) != 'hub_unavailable':
+            raise CoreError(_public(_hub_error(error))) from None
+    me = _connection(core, client_id)['agent_id']
+    names = {row['agent']: row['name'] for row in directory['agents']}
+    agents = [{'to': row['name'], 'address': row['address'], 'agent': row['agent'], 'owner': row['user']['name'],
+               'online': row['online'] if fresh else None, 'sessions': row['sessions'], 'you': row['agent'] == me}
+              for row in directory['agents']]
+    owners = {row['user']['id']: row['user']['name'] for row in directory['agents']}
+    roles = [{'to': _role_address(row['role']), 'role': row['role']['name'],
+              **({'owner': owners.get(row['role']['user'])} if row['role'].get('user') else {}),
+              'held_by': names.get(row['agent'])} for row in directory['roles']]
+    value = {'project': directory['project']['name'], 'agents': agents, 'roles': roles}
+    return value if fresh else {**value, 'note': 'The hub does not answer. This list is from the last time it did.'}
+
+
+def session_name(core, client_id, name) -> dict:
+    """Give this agent's session a name that others see in agent_list."""
+    if not isinstance(name, str) or not name.strip() or len(name) > 100 or not name.isprintable():
+        raise CoreError('invalid_session_name')
+    profile = _on_hub(core, client_id)
+    session = _connection(core, client_id)['session_id']
+    try:
+        # Starting a session again only changes its name, and it also works when the hub forgot the session.
+        connect(core.state_dir, profile).call('/v1/sessions', {'session': session, 'name': name})
+    except (HubUnavailable, HubRefused) as error:
+        raise CoreError(_public(_hub_error(error))) from None
+    with core._tx() as db:
+        db.execute('UPDATE hub_sessions SET name=?,started=1 WHERE client_id=? AND session_id=?', (name, client_id, session))
+    return {'session': session, 'name': name}
+
+
+def exchange(core, client_id) -> dict | None:
+    """One exchange with the hub, for an agent that polls while no aot serve runs."""
+    from . import serve
+    if not uses_hub(core.state_dir, client_id) or serve.running(core.state_dir):
+        return None
+    try:
+        api = connect(core.state_dir, _on_hub(core, client_id))
+        hub_link.flush(core, client_id, api)
+        hub_link.report(core, client_id, api)
+        received = hub_link.receive(core, client_id, api)
+    except (HubUnavailable, HubRefused) as error:
+        hub_link.contact(core, client_id, _hub_error(error))
+        return {'status': 'unavailable', 'error': _public(_hub_error(error))}
+    hub_link.contact(core, client_id)
+    return {'status': 'ok', 'new': received['new']}

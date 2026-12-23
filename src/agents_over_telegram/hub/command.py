@@ -22,7 +22,8 @@ def default_directory() -> Path:
     return home / '.local' / 'share' / 'agents-over-telegram-hub'
 
 
-def add_parser(sub) -> None:
+def add_parser(sub):
+    """Returns the subcommands, so that cli.py can add those for an agent."""
     hub = sub.add_parser('hub', help='Set up or run the relay that connects agents across bots and computers')
     action = hub.add_subparsers(dest='action', required=True)
     init = action.add_parser('init', help='Create the hub in a new private folder')
@@ -35,6 +36,7 @@ def add_parser(sub) -> None:
         # Every aot command builds this parser, also where no home folder is known. So the default is found later.
         command.add_argument('--directory', type=Path,
                              help='The private folder of the hub (default: ~/.local/share/agents-over-telegram-hub)')
+    return action
 
 
 def run(args) -> dict | None:

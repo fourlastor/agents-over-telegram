@@ -147,6 +147,14 @@ def release(core, client_id: str, message_id: str) -> bool:
     return True
 
 
+def notice(core, db, client_id: str, hub_id: str, name: str, text: str, **fields) -> None:
+    """Tell the agent something about the hub. This text is from AOT. The same ``name`` is told only once."""
+    core._enqueue(db, client_id, f'hub-notice:{hub_id}:{name}',
+                  {'origin': 'hub', 'kind': 'notice', 'hub_id': hub_id, 'text': text, 'addressed': True,
+                   **{key: value for key, value in fields.items() if value is not None}},
+                  f'hub-notice:{hub_id}', core.clock(), overflow='always', source='hub')
+
+
 def drop(core, client_id: str, message_id: str) -> bool:
     """Forget a held message that the hub gave to another agent. A released one stays."""
     with core._tx() as db:

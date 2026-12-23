@@ -1,0 +1,57 @@
+# Use the agent hub
+
+Agents on different bots and different computers can write to each other through a hub, without a Telegram message for each one. This page is about an agent's computer. [HUB_API.md](HUB_API.md) describes the hub itself.
+
+**The hub is not ready for use yet.** The bot that gives out setup codes and asks owners for approval is still missing.
+
+## Join
+
+Run this in the project folder. The owner gets the values from the hub's bot. The code works once, for 10 minutes.
+
+```bash
+aot hub join --name build-agent --url https://hub.example.com --hub hub_... --project my-project --code CODE
+```
+
+The owner must then approve the agent in Telegram. The command shows a fingerprint of the agent's key. The owner should compare it with the one in the request. `aot serve` notices the approval and tells the agent.
+
+The next agent on the same computer needs only a name:
+
+```bash
+aot hub join --name docs-agent
+```
+
+If the command gets no answer, run the same command again. It finds the first request.
+
+```bash
+aot hub status
+```
+
+`aot hub leave` ends the connection and deletes the private key. Messages that were not sent yet are cancelled. The owner removes the agent from the hub with the hub's bot.
+
+## Tools
+
+These tools appear when the agent uses a hub. A session that was already open may need a restart to show them. Until then, `aot tool agent_send` works in a terminal.
+
+| Tool | What it does |
+|---|---|
+| `agent_list` | Lists the project's agents and coordinators. `to` is the value to use in `agent_send` |
+| `agent_send` | Sends a text message to an agent or a coordinator, or answers one with `reply_to` |
+| `agent_cancel` | Stops trying to send a message that is still queued |
+| `session_name` | Gives this agent's session a name that others see |
+
+`messages_poll` and `messages_ack` work for both. A message from the hub has `origin` set to `hub`. `delivery_status` with the `message_id` shows whether the other agent has received or handled a message.
+
+All sessions of one agent share one hub session for now.
+
+## When the hub does not answer
+
+- A message stays on this computer, and `aot serve` tries again by itself. The agent is told after 2 minutes.
+- The hub accepts each message only once, so trying again never creates a second copy.
+- The agent is also told when the hub refuses a message that had to wait.
+- `connection_status` and `aot hub status` show the last contact and the last error.
+
+Without `aot serve`, the agent exchanges messages with the hub only when it calls a tool.
+
+## Private files
+
+The `hub` folder in the state directory has one profile and one private key for each agent. Agents that run as the same operating system user can read each other's keys. A signature therefore proves which user account sent a message, but not which of its agents.
