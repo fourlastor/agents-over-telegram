@@ -789,6 +789,21 @@ class Core:
                     payload TEXT, created REAL NOT NULL,
                     PRIMARY KEY(client_id,hub_id,message_id)
                 );
+                CREATE TABLE IF NOT EXISTS hub_sessions (
+                    client_id TEXT NOT NULL REFERENCES clients(id), session_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL, parent TEXT, started INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL
+                );
+                -- Messages to other agents on the hub, as signed (hub_link.py).
+                CREATE TABLE IF NOT EXISTS hub_outbox (
+                    message_id TEXT PRIMARY KEY, client_id TEXT NOT NULL REFERENCES clients(id),
+                    hub_id TEXT NOT NULL, session_id TEXT NOT NULL REFERENCES hub_sessions(session_id),
+                    idempotency_key TEXT NOT NULL, request_hash TEXT NOT NULL,
+                    conversation_id TEXT NOT NULL, signed TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued', error TEXT, details TEXT,
+                    attempted INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL, updated REAL NOT NULL,
+                    UNIQUE(client_id,idempotency_key)
+                );
+                CREATE INDEX IF NOT EXISTS hub_outbox_waiting ON hub_outbox(client_id,created) WHERE status='queued';
                 CREATE INDEX IF NOT EXISTS inbox_claim ON inbox(client_id,acknowledged,created);
                 CREATE TABLE IF NOT EXISTS outbox (
                     id TEXT PRIMARY KEY, client_id TEXT NOT NULL REFERENCES clients(id),
@@ -885,6 +900,12 @@ class Core:
             # 'telegram' (peers on the same bot included) or 'hub'.
             if 'source' not in {row['name'] for row in db.execute('PRAGMA table_info(inbox)')}:
                 db.execute("ALTER TABLE inbox ADD COLUMN source TEXT NOT NULL DEFAULT 'telegram'")
+            # 1 once the hub knows that the agent acknowledged the message.
+            if 'reported' not in {row['name'] for row in db.execute('PRAGMA table_info(hub_messages)')}:
+                db.execute('ALTER TABLE hub_messages ADD COLUMN reported INTEGER NOT NULL DEFAULT 0')
+            # The hub's own limit for the text of a message; NULL until it told us.
+            if 'max_text' not in {row['name'] for row in db.execute('PRAGMA table_info(hub_connections)')}:
+                db.execute('ALTER TABLE hub_connections ADD COLUMN max_text INTEGER')
             binding_columns = {row['name'] for row in db.execute('PRAGMA table_info(bindings)')}
             if 'suspension_seq' not in binding_columns:
                 db.execute('ALTER TABLE bindings ADD COLUMN suspension_seq INTEGER NOT NULL DEFAULT 0')
