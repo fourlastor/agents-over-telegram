@@ -625,7 +625,7 @@ def run(args):
     if args.command == "main-session":
         from .hosts import choose_main_session
         chosen = os.environ.get("CLAUDE_CODE_SESSION_ID", "") if args.take else args.session
-        return choose_main_session(core, client_id, chosen)
+        return choose_main_session(core, client_id, chosen, own=args.take)
     if args.command == "history":
         return core.history(client_id, limit=args.limit, cursor=args.cursor)
     if args.command == "configure-peer":

@@ -174,6 +174,16 @@ def test_the_owner_moves_the_role(env, host):
         hosts.choose_main_session(core, client, '')
 
 
+def test_taking_the_role_during_a_turn_is_no_warning(env, host):
+    core, _, _, client, _, _ = connected(env, host)
+    shown = hosts.choose_main_session(core, client, 'picked', own=True)
+    assert (shown['main_session'], shown['told_about_messages']) == ('picked', 'session-a')
+    assert 'when its current turn ends' in shown['note'] and 'warning' not in shown
+    listen(core, client, hosts.wake_key(client, 'picked'), host(), 'picked')
+    shown = hosts.choose_main_session(core, client, 'picked', own=True)
+    assert 'note' not in shown and 'warning' not in shown
+
+
 @pytest.mark.parametrize('session', [None, {}, {'id': 'x', 'host_pid': True, 'duration': 5},
                                      {'id': '', 'host_pid': 1, 'duration': 5}, {'id': 'x', 'host_pid': 1, 'duration': 0}])
 def test_a_malformed_session_does_not_register(env, session):

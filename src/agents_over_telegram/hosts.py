@@ -495,8 +495,11 @@ def wake_key(client_id: str, session: str | None) -> str:
     return hashlib.sha256(f'{client_id}\0{session or ""}'.encode()).hexdigest()[:24]
 
 
-def choose_main_session(core, client_id: str, session: str | None) -> dict:
-    """Show the connection's main Claude Code session, after making ``session`` it unless that is None."""
+def choose_main_session(core, client_id: str, session: str | None, *, own: bool = False) -> dict:
+    """Show the connection's main Claude Code session, after making ``session`` it unless that is None.
+
+    ``own``: the session that asks is ``session``, so it is in the middle of a turn.
+    """
     from . import sessions
     from .push import ensure_tables
     if session is not None and _session_id(session) is None:
@@ -508,8 +511,13 @@ def choose_main_session(core, client_id: str, session: str | None) -> dict:
             sessions.choose(db, client_id, wake_key(client_id, session), session)
         shown = sessions.describe(db, client_id, core.clock())
     if session is not None and session not in shown['open_sessions']:
-        shown['warning'] = ('This session is not listening in this project now. Check the id. Until it listens, '
-                            'the open session that has listened longest is told about messages.')
+        standin = 'Until then, the open session that has listened longest is told about messages.'
+        if own:
+            # Its waiter starts when its turn ends, so this is the usual case.
+            shown['note'] = 'This session starts to listen when its current turn ends. This is normal. ' + standin
+        else:
+            shown['warning'] = ('This session is not listening in this project now. Check the id. It gets the role '
+                                'when it listens. ' + standin)
     return shown
 
 
