@@ -89,7 +89,7 @@ ERROR_MESSAGES = {
     "telegram_intake_failed": "Telegram intake is unavailable; queued local messages remain available.",
     "webhook_conflict": "The bot has an active webhook. The owner must resolve intake ownership privately.",
     "invalid_transport_response": "Telegram returned an unsupported response; local work is preserved.",
-    "not_connected": "Connect this local client to a destination first.",
+    "not_connected": "Connect this local client to a Telegram destination or to the agent hub first.",
     "connection_paused": "This connection is paused.",
     "paused": "This connection is paused.",
     "account_missing": "The owner must register the shared bot privately first.",
