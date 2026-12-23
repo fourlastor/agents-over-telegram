@@ -1108,10 +1108,9 @@ def alive(pid):
     except ProcessLookupError:
         return False
     # A zombie still answers kill(0); it is gone once its parent reaped it.
-    try:
-        return Path(f'/proc/{pid}/stat').read_text(encoding='utf-8').split()[2] != 'Z'
-    except OSError:
-        return False
+    # ps and not /proc, which macOS does not have.
+    state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith('Z')
 
 
 @needs_system_python
