@@ -68,18 +68,33 @@ def invite(store: Store, name: str, project: str, *, operator: bool = False, by:
 
 
 def open_invitation(store: Store, code: str, telegram_id: int, account: str) -> dict:
-    """The person opened the link. Returns the invitation, with ``joined`` True when nobody has to confirm it."""
+    """The person opened the link. Returns the invitation, with ``joined`` True when nobody has to confirm it.
+
+    Otherwise a notice for the operators is stored together with it, because the link cannot be opened again.
+    They get a full day to answer.
+    """
     now = store.clock()
     with store.tx() as db:
         row = db.execute('SELECT * FROM invitations WHERE hash=? AND expires>?', (_hash(code), now)).fetchone()
         if row is None or row['status'] != 'open':
             raise HubError('invalid_invitation')
-        db.execute("UPDATE invitations SET status='opened', telegram_id=?, account=? WHERE hash=?",
-                   (telegram_id, account, row['hash']))
+        db.execute("UPDATE invitations SET status='opened', telegram_id=?, account=?, expires=? WHERE hash=?",
+                   (telegram_id, account, now + INVITATION_SECONDS, row['hash']))
+        name = row['name']
         if row['operator']:
-            _link(store, db, row, telegram_id, OPERATOR)
-        return {'invitation': row['hash'], 'name': row['name'], 'project': row['project'],
-                'joined': bool(row['operator'])}
+            name = _link(store, db, row, telegram_id, OPERATOR)
+        else:
+            store.notify(db, 'invitation_opened', invitation=row['hash'])
+        return {'name': name, 'project': row['project'], 'joined': bool(row['operator'])}
+
+
+def opened_invitations(store: Store, invitation: str | None = None) -> list[dict]:
+    """Invitations that wait for an operator. ``linked`` is the name of an account that the hub already knows."""
+    with store.tx() as db:
+        return [dict(row) for row in db.execute(
+            'SELECT i.*, u.name AS linked FROM invitations i LEFT JOIN users u ON u.telegram_id=i.telegram_id '
+            "WHERE i.status='opened' AND i.expires>? AND (? IS NULL OR i.hash=?) ORDER BY i.expires",
+            (store.clock(), invitation, invitation))]
 
 
 def confirm_invitation(store: Store, invitation: str, *, accept: bool, by: str) -> dict:
@@ -89,16 +104,19 @@ def confirm_invitation(store: Store, invitation: str, *, accept: bool, by: str) 
         row = db.execute('SELECT * FROM invitations WHERE hash=? AND expires>?', (invitation, store.clock())).fetchone()
         if row is None or row['status'] != 'opened':
             raise HubError('request_closed')
+        name = row['name']
         if accept:
-            _link(store, db, row, row['telegram_id'], by)
+            name = _link(store, db, row, row['telegram_id'], by)
         else:
             db.execute("UPDATE invitations SET status='refused' WHERE hash=?", (invitation,))
             store.audit(db, by, 'invitation_refused', name=row['name'])
-        return {'telegram_id': row['telegram_id'], 'name': row['name'], 'project': row['project']}
+        store.notify(db, 'invitation_answered', telegram_id=row['telegram_id'], name=name, project=row['project'],
+                     accepted=accept)
+        return {'name': name, 'project': row['project']}
 
 
-def _link(store, db, row, telegram_id, by) -> None:
-    """Add the person and the project if they are new. tx is not reentrant, so this writes the rows itself."""
+def _link(store, db, row, telegram_id, by) -> str:
+    """Add the person and the project if they are new, and return the person's name. tx is not reentrant, so this writes the rows itself."""
     now = store.clock()
     user = by_telegram(db, telegram_id)
     name = user['id'] if user else new_id('user')
@@ -120,6 +138,7 @@ def _link(store, db, row, telegram_id, by) -> None:
     if db.execute('INSERT OR IGNORE INTO members(project, user) VALUES(?, ?)', (project[0], name)).rowcount:
         store.audit(db, by, 'member_added', project=project[0], user=name)
     db.execute("UPDATE invitations SET status='used' WHERE hash=?", (row['hash'],))
+    return user['name'] if user else row['name']
 
 
 # --- Questions ----------------------------------------------------------------

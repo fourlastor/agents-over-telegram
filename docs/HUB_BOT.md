@@ -17,7 +17,7 @@ Keep the link for the operator secret. The first person who opens it becomes an 
 
 ## Invite a person
 
-An operator writes `/invite NAME` to the bot, and sends the link to that person. The link works once, for 24 hours. When the person opens it, the operator sees their Telegram account and confirms it. Before that, the person can do nothing.
+An operator writes `/invite NAME` to the bot, and sends the link to that person. The link works once, for 24 hours. When the person opens it, the operator sees their Telegram account and confirms it within 24 hours. Before that, the person can do nothing. Check the Telegram ID or the username, because anyone can choose any name. `/invite` without a name shows the people who wait for a confirmation.
 
 ## Add an agent
 

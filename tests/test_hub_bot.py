@@ -62,6 +62,11 @@ class Chat:
         self.bot.tell()
         return self.telegram.sent[before:]
 
+    def opened(self, person, name):
+        """The person opens an invitation. Returns what the operators are asked."""
+        self.write(person, '/start ' + people.invite(self.store, name, 'project'))
+        return self.tell()
+
     def user(self, person):
         return people.linked_user(self.store, person)['id']
 
@@ -79,8 +84,9 @@ def new(tmp_path):
 def chat(new):
     """An operator with the project "project", and Kim as a second person."""
     new.write(OPERATOR, '/start ' + people.invite(new.store, 'Olga', 'project', operator=True))
-    [_, asked] = new.write(KIM, '/start ' + people.invite(new.store, 'Kim', 'project'))
+    [asked] = new.opened(KIM, 'Kim')
     new.press(OPERATOR, asked, 'Confirm')
+    new.tell()
     return new
 
 
@@ -90,23 +96,70 @@ def test_the_first_operator_and_an_invited_person(new):
     assert 'You are an operator' in hello['text'] and '/invite' in hello['text']
     [answer] = new.write(OPERATOR, '/invite Kim')
     link = re.search(r'https://t\.me/hub_bot\?start=(\S+)', answer['text']).group(1)
-    [wait, asked] = new.write(KIM, f'/start {link}')
+    [wait] = new.write(KIM, f'/start {link}')
+    [asked] = new.tell()
     assert wait['chat']['id'] == KIM and asked['chat']['id'] == OPERATOR
-    assert 'Invited: Kim' in asked['text'] and f'"P{KIM}", ID {KIM}' in asked['text']
+    assert 'Invited: Kim' in asked['text'] and f'Telegram ID: {KIM}\nUsername: none\nName in Telegram: P{KIM}\n' in asked['text']
     # Nothing works before the confirmation, and the link is used up.
     assert people.linked_user(new.store, KIM) is None and new.write(KIM, '/agent') == []
     [used] = new.write(STRANGER, f'/start {link}')
     assert 'not valid' in used['text']
     assert 'can now use the hub' in new.press(OPERATOR, asked, 'Confirm')['text']
-    [last] = [m for m in new.telegram.sent if 'linked as Kim' in m['text']]
-    assert last['chat']['id'] == KIM and '/invite' not in last['text']
+    [last] = new.tell()
+    assert 'linked as Kim' in last['text'] and last['chat']['id'] == KIM and '/invite' not in last['text']
 
 
 def test_a_refused_person_stays_outside(new):
     new.write(OPERATOR, '/start ' + people.invite(new.store, 'Olga', 'project', operator=True))
-    [_, asked] = new.write(KIM, '/start ' + people.invite(new.store, 'Kim', 'project'))
+    [asked] = new.opened(KIM, 'Kim')
     new.press(OPERATOR, asked, 'Refuse')
-    assert people.linked_user(new.store, KIM) is None and 'did not confirm' in new.telegram.sent[-1]['text']
+    assert people.linked_user(new.store, KIM) is None and 'did not confirm' in new.tell()[0]['text']
+
+
+@pytest.mark.parametrize('outcome', ['reject', 'rate_limit', 'unknown'])
+def test_a_lost_message_does_not_leave_an_invited_person_stuck(chat, outcome):
+    chat.telegram.outcomes = [outcome, outcome]  # for the person, and for the operator
+    chat.opened(STRANGER, 'Eve')
+    chat.restart()
+    chat.clock.now += 31
+    if outcome == 'reject':  # The operator blocked the bot, and finds the question later.
+        [asked, _] = chat.write(OPERATOR, '/invite')
+    else:
+        [asked] = chat.tell()
+    assert 'Invited: Eve' in asked['text']
+    chat.press(OPERATOR, asked, 'Confirm')
+    assert people.linked_user(chat.store, STRANGER)['name'] == 'Eve'
+
+
+def test_the_operator_has_a_day_after_the_link_was_opened(chat):
+    link = people.invite(chat.store, 'Eve', 'project')
+    chat.clock.now += 86000
+    chat.write(STRANGER, f'/start {link}')
+    [asked] = chat.tell()
+    chat.clock.now += 86000
+    assert 'Eve can now' in chat.press(OPERATOR, asked, 'Confirm')['text']
+
+
+def test_an_account_that_is_already_linked_keeps_its_name(chat):
+    [asked] = chat.opened(KIM, 'Somebody')
+    assert 'already linked as Kim' in asked['text']
+    assert 'Kim can now' in chat.press(OPERATOR, asked, 'Confirm')['text']
+
+
+def test_an_owner_with_many_agents_reaches_all_of_them(chat):
+    for number in range(65):
+        join(chat.store, chat.user(KIM), f'agent-{number:02}')
+    [listed] = chat.write(KIM, '/agents')
+    seen, page = labels(listed)[:-1], listed
+    for _ in range(2):
+        page = chat.press(KIM, page, 'More')
+        seen += labels(page)[:-1]
+    assert seen == [f'Remove agent-{number:02}' for number in range(65)]
+    first = chat.press(KIM, page, 'More')
+    assert labels(first) == labels(listed)
+    page = chat.press(KIM, chat.press(KIM, first, 'More'), 'More')
+    sure = chat.press(KIM, page, 'Remove agent-64')
+    assert chat.press(KIM, sure, 'Remove agent-64')['text'] == 'agent-64 was removed.'
 
 
 def test_an_invitation_ends_after_a_day_and_needs_an_operator(new):
@@ -273,8 +326,8 @@ def test_an_update_is_handled_once(chat):
 
 
 def test_an_account_is_described_on_one_line():
-    text = bot_module._account({'id': 5, 'first_name': 'A\nInvited: Kim\u202e', 'username': 'x'})
-    assert text == '"A Invited: Kim", @x, ID 5'
+    text = bot_module._account({'id': 33, 'first_name': 'Kim", @kim,\nTelegram ID: 22 \u202e"', 'username': 'evil'})
+    assert text == 'Telegram ID: 33\nUsername: @evil\nName in Telegram: Kim , @kim, Telegram ID: 22'
 
 
 def test_the_threads_start_and_stop(chat, monkeypatch):
