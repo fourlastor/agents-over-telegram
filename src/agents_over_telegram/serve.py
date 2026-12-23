@@ -186,11 +186,12 @@ class Watchdog:
 
 
 def run(core, state, *, poll_timeout=POLL_TIMEOUT, sleep=time.sleep, keep_running=None, log=None, watchdog=None,
-        relay=None, on_demand=False, clock=time.monotonic):
+        relay=None, on_demand=False, clock=time.monotonic, hub=None):
     """Collect without stopping; return 3 when the runtime moved, 0 when told to stop.
 
     With ``relay`` it also answers agents' tool calls on the state directory's
     socket (relay_api). Agents run calls themselves when it cannot listen.
+    ``hub`` keeps the connections of agents that use the agent hub (hub_service).
     ``on_demand`` is a collector an agent started (start_on_demand): it stops
     when idle, when the service is installed, when the human opts out, or
     when a newer runtime takes over (see _on_demand_done).
@@ -204,7 +205,7 @@ def run(core, state, *, poll_timeout=POLL_TIMEOUT, sleep=time.sleep, keep_runnin
     try:
         done = (lambda: _on_demand_done(state, relay, started, clock)) if on_demand else None
         started = clock()
-        return _serve(core, state, poll_timeout, sleep, keep_running, log, watchdog, relay, done)
+        return _serve(core, state, poll_timeout, sleep, keep_running, log, watchdog, relay, done, hub)
     finally:
         os.close(lock)
 
@@ -344,7 +345,7 @@ def start_on_demand(state, *, executable=None, spawn=subprocess.Popen, now=time.
     return {'started': True, 'pid': process.pid}
 
 
-def _serve(core, state, poll_timeout, sleep, keep_running, log, watchdog, relay, done=None):
+def _serve(core, state, poll_timeout, sleep, keep_running, log, watchdog, relay, done=None, hub=None):
     log(f'aot serve: collecting for {state}' + (' (started on demand)' if done is not None else ''))
     from . import __version__
     core.record_activity('serve', {'event': 'started', 'version': __version__, 'on_demand': done is not None})
@@ -371,9 +372,16 @@ def _serve(core, state, poll_timeout, sleep, keep_running, log, watchdog, relay,
         except Exception as error:
             log(f'aot serve: not answering agents ({type(error).__name__}: {error}); they run their calls themselves')
             relay = None
+    if hub is not None:
+        hub.log = log
+        if relay is not None:
+            hub.notify = relay.notify
+        hub.start()
     try:
         return _loop(core, state, poll_timeout, sleep, keep_running, log, watchdog, relay, done)
     finally:
+        if hub is not None:
+            hub.stop()
         if relay is not None:
             relay.stop()
 

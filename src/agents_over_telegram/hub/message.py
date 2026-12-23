@@ -49,7 +49,8 @@ class Message:
     digest: str
 
 
-def _unique(pairs):
+def unique(pairs):
+    """For json.loads: refuse an object that has the same name twice."""
     value = dict(pairs)
     if len(value) != len(pairs):
         raise ValueError('repeated name')
@@ -85,7 +86,7 @@ def _timestamp(value: Any) -> int:
 
 def _read(data: bytes, max_text: int) -> Message:
     try:
-        value = json.loads(data.decode('utf-8'), object_pairs_hook=_unique, parse_constant=_refuse_constant)
+        value = json.loads(data.decode('utf-8'), object_pairs_hook=unique, parse_constant=_refuse_constant)
     except (ValueError, RecursionError):
         raise HubError('invalid_message') from None
     if not isinstance(value, dict):

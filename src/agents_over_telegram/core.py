@@ -906,6 +906,11 @@ class Core:
             # The hub's own limit for the text of a message; NULL until it told us.
             if 'max_text' not in {row['name'] for row in db.execute('PRAGMA table_info(hub_connections)')}:
                 db.execute('ALTER TABLE hub_connections ADD COLUMN max_text INTEGER')
+            # session_id is the session that writes. directory is the last list of agents, as JSON.
+            for column, kind in (('session_id', 'TEXT'), ('directory', 'TEXT'), ('last_contact', 'REAL'),
+                                 ('last_error', 'TEXT')):
+                if column not in {row['name'] for row in db.execute('PRAGMA table_info(hub_connections)')}:
+                    db.execute(f'ALTER TABLE hub_connections ADD COLUMN {column} {kind}')
             binding_columns = {row['name'] for row in db.execute('PRAGMA table_info(bindings)')}
             if 'suspension_seq' not in binding_columns:
                 db.execute('ALTER TABLE bindings ADD COLUMN suspension_seq INTEGER NOT NULL DEFAULT 0')
