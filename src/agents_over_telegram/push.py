@@ -27,6 +27,7 @@ from .transport import TransportError
 SURFACES = ('watch', 'hook')
 MAX_SENDERS = 5
 _USERNAME = re.compile(r'[A-Za-z0-9_]{1,64}')
+_HUB_NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
 # Errors that mean this client can never be served again by this process.
 # 'not_connected' is not fatal: an agent can pair from inside a running session,
 # and the watcher should start announcing once the pairing is confirmed.
@@ -97,6 +98,9 @@ def _sender(payload: dict) -> str | None:
     """A fixed-format sender label. Free text from Telegram never reaches it."""
     if payload.get('origin') == 'broker':
         return 'a peer agent'
+    if payload.get('origin') == 'hub':
+        name = _mapping(payload.get('sender')).get('name')
+        return f'agent {name} (hub)' if isinstance(name, str) and _HUB_NAME.fullmatch(name) else None
     sender = _mapping(payload.get('sender'))
     username = sender.get('username')
     kind = 'bot' if sender.get('is_bot') is True else 'human'
@@ -108,9 +112,9 @@ def _sender(payload: dict) -> str | None:
     return None
 
 
-def notice_text(new: int, pending: int, senders: list[str]) -> str:
+def notice_text(new: int, pending: int, senders: list[str], kind: str = 'Telegram ') -> str:
     noun = 'message' if new == 1 else 'messages'
-    text = f'[Agents over Telegram] {new} new Telegram {noun} for this agent ({pending} pending in total).'
+    text = f'[Agents over Telegram] {new} new {kind}{noun} for this agent ({pending} pending in total).'
     if senders:
         text += ' From: ' + ', '.join(senders) + '.'
     return text + ' ' + NOTICE_GUIDANCE
@@ -118,7 +122,7 @@ def notice_text(new: int, pending: int, senders: list[str]) -> str:
 
 def _wakes_at_once(payload: dict, binding, exempt: set[str]) -> bool:
     """True for a delivery that wake batching announces without waiting."""
-    if payload.get('origin') == 'broker':
+    if payload.get('origin') in ('broker', 'hub'):
         # A peer agent sends to this agent on purpose.
         return 'addressed' in exempt
     sender = _mapping(payload.get('sender'))
@@ -173,7 +177,8 @@ def held(db, binding, payloads, now, listener: str | None = None) -> bool:
     queued and pollable all the time; only the notice waits. ``binding`` needs
     client_id, owner_id, wake_interval and wake_exempt.
     """
-    interval = binding['wake_interval']
+    # An agent that uses only the hub has no connection to set an interval on.
+    interval = binding['wake_interval'] if binding is not None else 0
     if not interval:
         return False
     last = last_notice(db, binding['client_id'], listener)
@@ -206,7 +211,8 @@ def claim_new(core, client_id: str, surface: str, *, limit: int = 50, listener: 
     ``host_pid`` finds the listener of a monitor, which knows only its host
     process. With ``explain``, a session that is not the one to tell gets
     OTHER_SESSION instead of None.
-    Paused or suspended connections announce nothing; their work stays queued.
+    Paused or suspended connections announce only messages from the hub; their
+    Telegram work stays queued.
     Deliveries already leased by a poll are skipped because a host is handling them.
     """
     if surface not in SURFACES:
@@ -214,59 +220,64 @@ def claim_new(core, client_id: str, surface: str, *, limit: int = 50, listener: 
     listener = _listener(listener)
     now = core.clock()
     with core._tx() as db:
-        binding = core._binding(db, client_id)
-        if binding['paused'] or binding['suspended']:
-            return None
+        binding, hub_only = core._inbox_view(db, client_id)
+        only = "AND i.source='hub' " if hub_only else ''
         if listener is None and host_pid is not None:
             listener = sessions.of_host(db, client_id, host_pid)
         if sessions.silenced(db, client_id, listener, now, host, host_pid):
             return dict(OTHER_SESSION) if explain else None
         if listener is None:
-            rows = db.execute('''SELECT i.id,i.payload FROM inbox i
+            rows = db.execute(f'''SELECT i.id,i.payload FROM inbox i
                 LEFT JOIN push_announcements p ON p.inbox_id=i.id
                 WHERE i.client_id=? AND i.acknowledged=0 AND p.inbox_id IS NULL
-                AND (i.lease_until IS NULL OR i.lease_until<=?)
+                AND (i.lease_until IS NULL OR i.lease_until<=?) {only}
                 ORDER BY i.created,i.rowid LIMIT ?''', (client_id, now, limit)).fetchall()
         else:
-            rows = db.execute('''SELECT i.id,i.payload FROM inbox i
+            rows = db.execute(f'''SELECT i.id,i.payload FROM inbox i
                 LEFT JOIN push_listener_announcements p ON p.inbox_id=i.id AND p.listener=?
                 WHERE i.client_id=? AND i.acknowledged=0 AND p.inbox_id IS NULL
-                AND (i.lease_until IS NULL OR i.lease_until<=?)
+                AND (i.lease_until IS NULL OR i.lease_until<=?) {only}
                 ORDER BY i.created,i.rowid LIMIT ?''', (listener, client_id, now, limit)).fetchall()
         if not rows:
             return None
-        if held(db, binding, [json.loads(row['payload']) for row in rows], now, listener):
+        payloads = [json.loads(row['payload']) for row in rows]
+        if held(db, binding, payloads, now, listener):
             return None
         senders: list[str] = []
-        for row in rows:
+        for row, payload in zip(rows, payloads):
             # The first announcement stays the record of when the client heard of it.
             db.execute('INSERT OR IGNORE INTO push_announcements(inbox_id,client_id,surface,announced) '
                        'VALUES(?,?,?,?)', (row['id'], client_id, surface, now))
             if listener is not None:
                 db.execute('INSERT OR IGNORE INTO push_listener_announcements(inbox_id,listener,client_id,announced) '
                            'VALUES(?,?,?,?)', (row['id'], listener, client_id, now))
-            label = _sender(json.loads(row['payload']))
+            label = _sender(payload)
             if label and label not in senders and len(senders) < MAX_SENDERS:
                 senders.append(label)
-        pending = db.execute('SELECT count(*) FROM inbox WHERE client_id=? AND acknowledged=0',
-                             (client_id,)).fetchone()[0]
+        pending = _pending(db, client_id, hub_only)
     return {'type': 'telegram_messages', 'new': len(rows), 'pending': pending,
             'delivery_ids': [row['id'] for row in rows], 'senders': senders,
-            'notice': notice_text(len(rows), pending, senders)}
+            'notice': notice_text(len(rows), pending, senders,
+                                  '' if any(p.get('origin') == 'hub' for p in payloads) else 'Telegram ')}
+
+
+def _pending(db, client_id: str, hub_only: bool) -> int:
+    """Unacknowledged deliveries this agent can poll now."""
+    return db.execute('SELECT count(*) FROM inbox WHERE client_id=? AND acknowledged=0'
+                      + (" AND source='hub'" if hub_only else ''), (client_id,)).fetchone()[0]
 
 
 def pending_summary(core, client_id: str) -> dict[str, Any] | None:
     """Count unacknowledged work without announcing it. None when nothing waits."""
     with core._db() as db:
-        binding = core._binding(db, client_id)
-        if binding['paused'] or binding['suspended']:
-            return None
-        pending = db.execute('SELECT count(*) FROM inbox WHERE client_id=? AND acknowledged=0',
-                             (client_id,)).fetchone()[0]
+        _, hub_only = core._inbox_view(db, client_id)
+        hub = _pending(db, client_id, True)
+        pending = _pending(db, client_id, hub_only)
     if not pending:
         return None
     noun = 'message is' if pending == 1 else 'messages are'
-    return {'pending': pending, 'notice': f'[Agents over Telegram] {pending} Telegram {noun} still pending '
+    kind = '' if hub else 'Telegram '
+    return {'pending': pending, 'notice': f'[Agents over Telegram] {pending} {kind}{noun} still pending '
             f'for this agent. {NOTICE_GUIDANCE}'}
 
 
