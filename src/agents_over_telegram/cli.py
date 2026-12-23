@@ -381,6 +381,8 @@ def parser():
     wake.add_argument("--host-pid", type=int, help="Host process; the waiter stops when it is gone")
     wake.add_argument("--duration", type=float, default=None,
                       help="Seconds to wait before exiting quietly (Claude Code: 82800; Antigravity: 0, no limit)")
+    from .hub import command as hub_command
+    hub_command.add_parser(sub)
     sub.add_parser("demo", help="Run a standalone temporary two-agent offline demonstration")
     return p
 
@@ -474,6 +476,9 @@ def run(args):
     if args.command == "demo":
         from .demo import run_demo
         return run_demo()
+    if args.command == "hub":
+        from .hub import command as hub_command
+        return hub_command.run(args)
     if args.command == "setup":
         from .onboarding import setup
         return setup(args)
@@ -793,6 +798,7 @@ ERROR_HINTS = {
 
 def main():
     from .core import CoreError
+    from .hub import HubError
     try:
         args = parser().parse_args()
     except SystemExit:
@@ -840,7 +846,7 @@ def main():
             else:
                 _emit(value)
         return 0
-    except (CredentialError, CoreError, TransportError) as error:
+    except (CredentialError, CoreError, TransportError, HubError) as error:
         # Even custom/fake exceptions cannot smuggle URLs or response data out.
         import re
         code = str(error.code)

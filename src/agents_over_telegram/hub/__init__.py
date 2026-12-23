@@ -2,7 +2,7 @@
 
 It is not relay_api.py (the local socket of ``aot serve``) and not relay.py
 (the older Codex relay). The design is in issue 183, the message format in
-docs/HUB_FORMAT.md. Nothing in AOT uses this package yet.
+docs/HUB_FORMAT.md, and the requests in docs/HUB_API.md. No agent uses it yet.
 """
 from __future__ import annotations
 
