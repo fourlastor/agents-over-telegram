@@ -77,6 +77,7 @@ When several Claude Code sessions are open in one project folder, only the main 
 - The first session that listens in a project becomes its main session. It keeps the role while its Claude Code process runs, also when it is busy or idle.
 - When the main session is closed, the open session that has listened longest stands in for it, so messages are still heard. The main session gets the role back when it opens again.
 - A session that went deaf also loses the role until its next turn ends. This happens 23 hours after its last turn when keep-alive is off.
+- If you interrupt a turn that a message notice started, the main session can stay open without listening, because Claude Code then starts no new waiter. Its messages wait in the inbox, and your next prompt in that session mentions them. No other session stands in during that time.
 - After `/clear`, the same Claude Code process has a new session id. It keeps the role.
 - The other sessions get no message notices. When such a session starts, it is told once that another session handles Telegram. All its tools still work: it can send, use `owner_notify`, and read the inbox when the user asks. Replies to what it sends go to the main session.
 

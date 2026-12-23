@@ -62,7 +62,7 @@ def receive(result, text='secret message body', **kwargs):
 
 def clean_env(**extra):
     env = {key: value for key, value in os.environ.items()
-           if key not in {'CLAUDE_PROJECT_DIR', 'AOT_PROJECT_DIR'}}
+           if key not in {'CLAUDE_PROJECT_DIR', 'AOT_PROJECT_DIR', 'CLAUDE_PID'}}
     env.update(extra)
     return env
 

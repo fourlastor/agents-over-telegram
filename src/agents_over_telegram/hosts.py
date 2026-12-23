@@ -488,7 +488,11 @@ def choose_main_session(core, client_id: str, session: str | None) -> dict:
         core._client(db, client_id)
         if session is not None:
             sessions.choose(db, client_id, wake_key(client_id, session), session)
-        return sessions.describe(db, client_id, core.clock())
+        shown = sessions.describe(db, client_id, core.clock())
+    if session is not None and session not in shown['open_sessions']:
+        shown['warning'] = ('This session is not listening in this project now. Check the id. Until it listens, '
+                            'the open session that has listened longest is told about messages.')
+    return shown
 
 
 def _wake(args, log=None) -> int:

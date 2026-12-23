@@ -92,12 +92,27 @@ RUNTIME_MOVED = 3
 MAX_RUNTIME_SWITCHES = 5
 
 
-def _follow_env():
+def _host_pid(args):
+    """The process id of the host session that started this launcher.
+
+    Claude Code runs a hook through a shell. Where sh is dash (Debian, Ubuntu),
+    the shell stays in between, so the parent process is that shell, which ends
+    with the hook. Claude Code names itself in CLAUDE_PID. Another host started
+    from a Claude Code shell can inherit the variable, so only Claude Code's
+    own hooks and monitor use it.
+    """
+    value = os.environ.get("CLAUDE_PID", "")
+    claude = any(pair == ("--host", "claude") for pair in zip(args, args[1:]))
+    if claude and value.isascii() and value.isdigit() and int(value) > 0:
+        return value
+    return str(os.getppid())
+
+
+def _follow_env(args):
     env = dict(os.environ)
     env["AOT_FOLLOW_RUNTIME"] = "1"
-    # Tells the runtime which session a monitor belongs to: it gets no hook
-    # input. A monitor can run under a shell, so the host's own value wins.
-    env["AOT_HOST_PID"] = os.environ.get("CLAUDE_PID") or str(os.getppid())
+    # Tells the runtime which session a monitor belongs to: it gets no hook input.
+    env["AOT_HOST_PID"] = _host_pid(args)
     return env
 
 
@@ -114,7 +129,7 @@ def _follow(args, project):
     import subprocess
     for _ in range(MAX_RUNTIME_SWITCHES + 1):
         try:
-            code = subprocess.call(args, env=_follow_env())
+            code = subprocess.call(args, env=_follow_env(args))
         except OSError:
             sys.stderr.write("The prepared Agents over Telegram runtime could not be started.\n")
             return 2
@@ -135,14 +150,14 @@ def _wake(args, project, hook_input):
     result instead of replacing itself with the runtime.
     """
     import subprocess
-    args = args + ["--project-dir", project, "--host-pid", str(os.getppid())]
+    args = args + ["--project-dir", project, "--host-pid", _host_pid(args)]
     session = _session(hook_input)
     if session:
         args += ["--session", session]
     for _ in range(MAX_RUNTIME_SWITCHES + 1):
         try:
             result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.PIPE, env=_follow_env())
+                                    stderr=subprocess.PIPE, env=_follow_env(args))
         except OSError:
             return 0
         if result.returncode != RUNTIME_MOVED:
@@ -665,7 +680,7 @@ def main(argv):
         import subprocess
         result = subprocess.run(args + ["--project-dir", project], input=hook_input,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                env=dict(os.environ, AOT_HOST_PID=str(os.getppid())),
+                                env=dict(os.environ, AOT_HOST_PID=_host_pid(args)),
                                 # Stay below the shortest host hook timeout (Codex: 20 s).
                                 timeout=18)
         if result.returncode == 0 and result.stdout:

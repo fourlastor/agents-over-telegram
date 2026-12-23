@@ -1,6 +1,7 @@
 """Only a connection's main Claude Code session is told about new messages."""
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -163,6 +164,7 @@ def test_the_owner_moves_the_role(env, host):
     shown = hosts.choose_main_session(core, client, 'picked')
     # It is not open yet, so the longest listening session stands in.
     assert (shown['main_session'], shown['told_about_messages']) == ('picked', 'session-a')
+    assert 'not listening' in shown['warning']
     listen(core, client, listener, host(), 'picked')
     deliver(core, transport)
     assert told(core, client, MAIN) is None and told(core, client, SIDE) is None
@@ -246,13 +248,16 @@ def test_two_real_sessions_through_the_launcher(tmp_path):
     from pathlib import Path
     result = th.connected(tmp_path)
     launcher = Path(__file__).parents[1] / 'scripts' / 'aot_host_launch.py'
-    parent = ('import subprocess, sys; p = subprocess.run([sys.executable, sys.argv[1], "wake", "--host", "claude", '
-              '"--duration", "90"], input=sys.argv[2].encode(), capture_output=True); '
+    # It runs the command through a shell that stays in between, as dash does on Ubuntu.
+    parent = ('import os, subprocess, sys; p = subprocess.run(sys.argv[1], shell=True, input=sys.argv[2].encode(), '
+              'capture_output=True, env={**os.environ, "CLAUDE_PID": str(os.getpid())}); '
               'print(p.returncode, p.stderr.decode().replace("\\n", " "), flush=True); sys.stdin.read()')
+    argv = [sys.executable, str(launcher), 'wake', '--host', 'claude', '--duration', '90']
+    command = subprocess.list2cmdline(argv) if compat.WINDOWS else shlex.join(argv) + '; exit $?'
 
     def start(name):
         payload = json.dumps({'session_id': name, 'cwd': result['project_dir']})
-        return subprocess.Popen([sys.executable, '-c', parent, str(launcher), payload], stdin=subprocess.PIPE,
+        return subprocess.Popen([sys.executable, '-c', parent, command, payload], stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, text=True,
                                 env={**th.clean_env(), 'CLAUDE_PROJECT_DIR': result['project_dir']})
 
@@ -286,3 +291,17 @@ def test_two_real_sessions_through_the_launcher(tmp_path):
             if process is not None and process.poll() is None:
                 process.kill()
                 process.communicate()
+
+
+def test_only_claude_code_is_named_by_claude_pid(monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location('aot_launcher', Path(__file__).parents[1] / 'scripts' / 'aot_host_launch.py')
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    monkeypatch.setenv('CLAUDE_PID', '4242')
+    assert launcher._host_pid(['aot', 'wake', '--host', 'claude']) == '4242'
+    # A Codex started from a Claude Code shell inherits the variable.
+    assert launcher._host_pid(['aot', 'hook', '--host', 'codex']) == str(os.getppid())
+    monkeypatch.setenv('CLAUDE_PID', 'x')
+    assert launcher._host_pid(['aot', 'wake', '--host', 'claude']) == str(os.getppid())
