@@ -1790,11 +1790,17 @@ class Core:
         db.execute('INSERT OR IGNORE INTO unmatched(update_id,chat_id,reason,created) VALUES(?,?,?,?)', (update_id, chat_id, reason, now))
         db.execute('DELETE FROM unmatched WHERE update_id NOT IN (SELECT update_id FROM unmatched ORDER BY update_id DESC LIMIT ?)', (self.UNMATCHED_LIMIT,))
 
+    @staticmethod
+    def _waiting(db, client_id, source='telegram'):
+        """Unread deliveries that count toward the queue limit. Telegram and the hub each have their own."""
+        return db.execute('SELECT count(*) FROM inbox WHERE client_id=? AND acknowledged=0 AND source=?',
+                          (client_id, source)).fetchone()[0]
+
     def _enqueue(self, db, client_id, event_key, payload, conversation_id, now, outbox_id=None, event_at=None,
                  *, overflow='context', source='telegram'):
         if db.execute('SELECT 1 FROM inbox WHERE client_id=? AND event_key=?', (client_id, event_key)).fetchone():
             return
-        count = db.execute('SELECT count(*) FROM inbox WHERE client_id=? AND acknowledged=0', (client_id,)).fetchone()[0]
+        count = self._waiting(db, client_id)
         # The owner's own answers (a button press, a reply to a notice, an
         # approval outcome) are rare and already confirmed to the owner, so
         # they always reach the agent; the bound is for group traffic.
@@ -2653,8 +2659,7 @@ class Core:
         row = db.execute('SELECT payload FROM inbox WHERE id=? AND client_id=? AND context=1', (inbox_id, client_id)).fetchone()
         if row is None:
             return 'skipped', None
-        if db.execute('SELECT count(*) FROM inbox WHERE client_id=? AND acknowledged=0',
-                      (client_id,)).fetchone()[0] >= self.queue_limit:
+        if self._waiting(db, client_id) >= self.queue_limit:
             return 'yes', 'queue_full'
         payload = json.loads(row['payload'])
         payload.pop('context_reason', None)

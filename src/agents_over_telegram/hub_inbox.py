@@ -19,6 +19,10 @@ from .core import CoreError
 _ID = re.compile(r'[a-z]{2,8}_[A-Za-z0-9_-]{1,128}')
 NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
 _DIGEST = re.compile(r'[0-9a-f]{64}')
+_SENDERS = ('agent', 'service')
+_RECEIVERS = ('agent', 'service', 'session', 'role')
+# The hub refuses a message older than 7 days, so an older ID cannot come again.
+KEEP_IDS = 8 * 86400
 
 
 def _check_id(*values) -> None:
@@ -43,7 +47,11 @@ def connect(core, client_id: str, hub_id: str, agent_id: str) -> dict:
 
 
 def disconnect(core, client_id: str) -> dict:
-    """Stop using the hub. Messages the agent already has stay; held ones are the hub's to deliver again."""
+    """Stop using the hub. Messages the agent already has stay; held ones are forgotten.
+
+    The hub delivers a held message again only if it never accepted ``received``.
+    So the caller first asks the hub about every message in ``held``.
+    """
     with core._tx() as db:
         core._client(db, client_id)
         db.execute('UPDATE hub_connections SET connected=0 WHERE client_id=?', (client_id,))
@@ -63,18 +71,30 @@ def hold(core, client_id: str, message: dict) -> str:
 
     Both answers mean that the hub may be told ``received``: a message comes
     again when an earlier answer was lost. ``digest`` is the SHA-256 of the
-    signed bytes; the same ID with other bytes is refused. A full inbox raises
-    queue_full, and the message then waits on the hub.
+    signed bytes; the same ID with other bytes is refused. Too many unread hub
+    messages raise queue_full, and the message then waits on the hub. Telegram
+    messages do not count: they can be hidden, so the agent could not clear them.
+
+    ``sender`` has kind ('agent' or 'service'), id, session and name. ``to`` is
+    the receiver as it was signed, so a coordinator sees that a message came to
+    its role. ``created`` is the signed time, in seconds.
     """
-    sender = message['sender']
-    _check_id(message['id'], message['conversation'], sender['agent_id'])
+    sender, receiver = message['sender'], message['to']
+    if sender['kind'] not in _SENDERS or len(receiver) != 1 or next(iter(receiver)) not in _RECEIVERS:
+        raise CoreError('invalid_hub_message')
+    _check_id(message['id'], message['conversation'], sender['id'], sender['session'])
+    (to_kind, target), = receiver.items()
+    if to_kind != 'role':
+        _check_id(target)
+    elif not isinstance(target, dict):
+        raise CoreError('invalid_hub_message')
     if message.get('reply_to') is not None:
         _check_id(message['reply_to'])
     if not isinstance(sender['name'], str) or not NAME.fullmatch(sender['name']):
         raise CoreError('invalid_hub_name')
     if not isinstance(message['digest'], str) or not _DIGEST.fullmatch(message['digest']):
         raise CoreError('invalid_hub_digest')
-    if not isinstance(message['text'], str):
+    if not isinstance(message['text'], str) or type(message['created']) is not int:
         raise CoreError('invalid_hub_message')
     now = core.clock()
     with core._tx() as db:
@@ -87,15 +107,18 @@ def hold(core, client_id: str, message: dict) -> str:
                 raise CoreError('hub_message_conflict')
             return 'held' if old['payload'] is not None else 'released'
         # Held messages count too, so each one has a place when it is released.
-        waiting = db.execute('SELECT (SELECT count(*) FROM inbox WHERE client_id=? AND acknowledged=0)'
-                             '+(SELECT count(*) FROM hub_messages WHERE client_id=? AND payload IS NOT NULL)',
-                             (client_id, client_id)).fetchone()[0]
-        if waiting >= core.queue_limit:
+        waiting = db.execute('SELECT count(*) FROM hub_messages WHERE client_id=? AND payload IS NOT NULL',
+                             (client_id,)).fetchone()[0]
+        if waiting + core._waiting(db, client_id, 'hub') >= core.queue_limit:
             raise CoreError('queue_full')
         payload = {'origin': 'hub', 'kind': 'message', 'hub_id': hub_id, 'hub_message_id': message['id'],
-                   'sender': {'agent_id': sender['agent_id'], 'name': sender['name']},
+                   'sender': {f"{sender['kind']}_id": sender['id'], 'session_id': sender['session'],
+                              'name': sender['name']},
+                   'to': receiver, 'sent_at': message['created'],
                    'text': message['text'], 'reply_to_hub_message_id': message.get('reply_to'),
                    'addressed': True}
+        db.execute('DELETE FROM hub_messages WHERE client_id=? AND payload IS NULL AND created<?',
+                   (client_id, now - KEEP_IDS))
         db.execute('INSERT INTO hub_messages(client_id,hub_id,message_id,digest,conversation_id,payload,created) '
                    'VALUES(?,?,?,?,?,?,?)',
                    (client_id, hub_id, message['id'], message['digest'], message['conversation'],

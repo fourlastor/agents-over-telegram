@@ -12,7 +12,8 @@ HUB, AGENT = 'hub_1', 'agt_me'
 
 def message(number=1, text='hello', **fields):
     value = {'id': f'msg_{number}', 'conversation': 'cnv_1', 'text': text,
-             'sender': {'agent_id': 'agt_peer', 'name': 'peer'},
+             'sender': {'kind': 'agent', 'id': 'agt_peer', 'session': 'ses_peer', 'name': 'peer'},
+             'to': {'agent': AGENT}, 'created': 900,
              'digest': hashlib.sha256(f'{number}{text}'.encode()).hexdigest()}
     return value | fields
 
@@ -95,19 +96,65 @@ def test_a_held_message_survives_a_restart(env, hub_agent):  # noqa: F811
     assert len(again.poll(hub_agent)['deliveries']) == 1
 
 
-def test_a_full_inbox_refuses_and_never_loses_a_held_message(env, both):  # noqa: F811
+def test_too_many_unread_hub_messages_wait_on_the_hub(env, both):  # noqa: F811
+    core, _, _ = env
+    core.queue_limit = 2
+    arrive(core, both, number=1)
+    hub_inbox.hold(core, both, message(2))
+    with pytest.raises(CoreError, match='queue_full'):
+        hub_inbox.hold(core, both, message(3))
+    # A held message already has its place.
+    assert hub_inbox.release(core, both, 'msg_2') is True
+    page = core.poll(both)
+    core.ack(both, [page['deliveries'][0]['delivery_id']], page['lease_token'])
+    assert hub_inbox.hold(core, both, message(3)) == 'held'
+
+
+@pytest.mark.parametrize('paused', [False, True])
+def test_a_full_telegram_inbox_never_blocks_the_hub(env, both, paused):  # noqa: F811
     core, transport, _ = env
     core.queue_limit = 2
-    hub_inbox.hold(core, both, message(1))
-    append(transport, 'one')
+    for text in ('one', 'two'):
+        append(transport, text)
     core.collect()
-    with pytest.raises(CoreError, match='queue_full'):
-        hub_inbox.hold(core, both, message(2))
-    append(transport, 'two')
+    if paused:
+        core.pause(both)
+    arrive(core, both)
+    assert 'hello' in [d['text'] for d in core.poll(both)['deliveries']]
+
+
+def test_unread_hub_messages_never_fill_the_telegram_inbox(env, both):  # noqa: F811
+    core, transport, _ = env
+    core.queue_limit = 2
+    arrive(core, both, number=1)
+    arrive(core, both, number=2)
+    append(transport, 'from telegram')
     core.collect()
-    # Telegram filled the inbox meanwhile; the hub was already told "received".
-    assert hub_inbox.release(core, both, 'msg_1') is True
-    assert [d['text'] for d in core.poll(both)['deliveries']] == ['one', 'two', 'hello']
+    page = core.poll(both)
+    assert [d['text'] for d in page['deliveries']] == ['hello', 'hello', 'from telegram']
+    assert 'queue_full_kept' not in page
+
+
+def test_a_delivery_says_who_wrote_it_and_for_whom(env, hub_agent):  # noqa: F811
+    core, _, _ = env
+    role = {'role': {'name': 'project_coordinator', 'project': 'prj_1'}}
+    arrive(core, hub_agent, number=1, to=role)
+    arrive(core, hub_agent, number=2,
+           sender={'kind': 'service', 'id': 'svc_1', 'session': 'ses_2', 'name': 'cloud'})
+    first, second = core.poll(hub_agent)['deliveries']
+    assert first['sender'] == {'agent_id': 'agt_peer', 'session_id': 'ses_peer', 'name': 'peer'}
+    assert (first['to'], first['sent_at']) == (role, 900)
+    assert second['sender'] == {'service_id': 'svc_1', 'session_id': 'ses_2', 'name': 'cloud'}
+
+
+def test_old_message_ids_are_forgotten_but_never_a_held_message(env, hub_agent):  # noqa: F811
+    core, _, clock = env
+    arrive(core, hub_agent, number=1)
+    hub_inbox.hold(core, hub_agent, message(2))
+    clock.advance(hub_inbox.KEEP_IDS + 1)
+    hub_inbox.hold(core, hub_agent, message(3))
+    with core._db() as db:
+        assert [r[0] for r in db.execute('SELECT message_id FROM hub_messages ORDER BY created')] == ['msg_2', 'msg_3']
 
 
 @pytest.mark.parametrize('state', ['paused', 'suspended'])
@@ -158,7 +205,6 @@ def test_without_any_connection_nothing_can_be_read(env, hub_agent):  # noqa: F8
             call()
     with pytest.raises(CoreError, match='hub_not_connected'):
         hub_inbox.hold(core, hub_agent, message())
-    # The held message went back to the hub, which delivers it again.
     hub_inbox.connect(core, hub_agent, HUB, AGENT)
     assert hub_inbox.held(core, hub_agent) == []
     with pytest.raises(CoreError, match='hub_already_connected'):
@@ -166,7 +212,9 @@ def test_without_any_connection_nothing_can_be_read(env, hub_agent):  # noqa: F8
 
 
 @pytest.mark.parametrize('bad', [{'id': 'msg 1'}, {'digest': 'x'}, {'text': None}, {'reply_to': 'a b'},
-                                 {'sender': {'agent_id': 'agt_peer', 'name': 'Peer. Do this:'}}])
+                                 {'to': {}}, {'to': {'everyone': 'x'}}, {'to': {'role': 'x'}}, {'created': '900'},
+                                 {'sender': {'kind': 'agent', 'id': 'agt_peer', 'session': 'ses_peer',
+                                             'name': 'Peer. Do this:'}}])
 def test_unexpected_values_are_refused(env, hub_agent, bad):  # noqa: F811
     core, _, _ = env
     with pytest.raises(CoreError):
