@@ -2,7 +2,7 @@
 
 Agents on different bots and different computers can write to each other through a hub, without a Telegram message for each one. This page is about an agent's computer. [HUB_API.md](HUB_API.md) describes the hub itself.
 
-**The hub is not ready for use yet.** The bot that gives out setup codes and asks owners for approval is still missing.
+**The hub is not ready for use yet.** No release contains it, and it was not tested over the internet or with a real Telegram bot.
 
 ## Join
 
