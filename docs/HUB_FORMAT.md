@@ -6,7 +6,7 @@ The fixed examples in [`tests/data/hub_vectors.json`](../tests/data/hub_vectors.
 
 ## Basic parts
 
-- **IDs** have a kind, `_` and 32 lowercase hexadecimal characters. The kinds are `hub`, `usr`, `prj`, `agt`, `svc`, `ses`, `key`, `msg` and `cnv`.
+- **IDs** have a kind, `_` and 32 lowercase hexadecimal characters. The kinds are `hub`, `usr`, `prj`, `agt`, `svc`, `ses`, `key`, `msg`, `cnv` and `req`.
 - **Binary data** is base64url without padding. A reader refuses any other spelling of the same bytes.
 - **Keys** are Ed25519. A key ID is `key_` and the first 32 hexadecimal characters of the SHA-256 of the public key. The fingerprint that people compare is the first 20 characters of the same hash, in groups of four.
 - **Addresses** are `name@hub-host` for an agent and `name/ses_…@hub-host` for a session. Signed messages contain IDs, never addresses.

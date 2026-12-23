@@ -17,6 +17,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "jsonschema" },
     { name = "mcp" },
+    { name = "uvicorn" },
     { name = "websockets" },
 ]
 
@@ -43,6 +44,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = "==8.4.2" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = "==1.4.0" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = "==6.0.3" },
+    { name = "uvicorn", specifier = "==0.54.0" },
     { name = "websockets", specifier = "==15.0.1" },
 ]
 provides-extras = ["dev"]

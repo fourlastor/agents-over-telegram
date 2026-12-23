@@ -1,0 +1,700 @@
+"""The hub's database: people, agents, sessions, joining, coordinators and pauses.
+
+Only the hub's process opens this file. Messages, the access rules and the
+limits are in mail.py. Every function here checks who may do the change, so the
+bot, the dashboard and the command line cannot forget it.
+"""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import os
+import secrets
+import sqlite3
+import stat
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping
+
+from .. import compat
+from ..credentials import private_directory
+from . import HubError, request
+from .identity import (Address, KnownKey, SigningKey, decode, encode, fingerprint, is_host, is_id, is_name, key_id,
+                       new_id, signed_by)
+
+DATABASE = 'hub.sqlite3'
+SCHEMA_VERSION = 1
+OPERATOR = 'operator'
+CODE_SECONDS = 600
+REQUEST_SECONDS = 86400
+MAX_OPEN_REQUESTS = 3
+MAX_SESSIONS = 100
+ONLINE_SECONDS = 120
+INTRODUCTION = 'aot-hub-introduction-v1'
+# name: (default, lowest, highest)
+SETTINGS = {
+    'max_text': (32 * 1024, 1024, 256 * 1024),
+    'conversation_hour': (30, 1, 100_000),
+    'pair_hour': (32, 1, 100_000),
+    'agent_hour': (60, 1, 100_000),
+    'pair_day': (200, 1, 1_000_000),
+    'log_days': (90, 8, 3650),
+}
+
+_SCHEMA = '''
+CREATE TABLE hub (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL, host TEXT NOT NULL);
+CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT NOT NULL, telegram_id INTEGER UNIQUE, created REAL NOT NULL);
+CREATE TABLE projects (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, lead TEXT NOT NULL REFERENCES users(id),
+    created REAL NOT NULL);
+CREATE TABLE members (project TEXT NOT NULL REFERENCES projects(id), user TEXT NOT NULL REFERENCES users(id),
+    PRIMARY KEY(project, user));
+-- A name is never given to a second agent, also not after the first one is removed.
+CREATE TABLE agents (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, user TEXT NOT NULL REFERENCES users(id),
+    project TEXT NOT NULL REFERENCES projects(id), created REAL NOT NULL, removed REAL, seen REAL);
+CREATE TABLE keys (id TEXT PRIMARY KEY, public BLOB NOT NULL, agent TEXT NOT NULL REFERENCES agents(id),
+    created REAL NOT NULL, ended REAL);
+CREATE TABLE sessions (id TEXT PRIMARY KEY, agent TEXT NOT NULL REFERENCES agents(id), name TEXT NOT NULL,
+    parent TEXT REFERENCES sessions(id), created REAL NOT NULL, seen REAL NOT NULL, ended REAL);
+CREATE INDEX sessions_agent ON sessions(agent, ended, seen);
+-- user is '' for the project coordinator. current is the one that holds the role now.
+CREATE TABLE roles (project TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL, user TEXT NOT NULL,
+    holder TEXT NOT NULL REFERENCES agents(id), backup TEXT REFERENCES agents(id),
+    current TEXT NOT NULL REFERENCES agents(id), PRIMARY KEY(project, name, user));
+CREATE TABLE codes (hash TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(id), expires REAL NOT NULL);
+CREATE TABLE requests (id TEXT PRIMARY KEY, key TEXT NOT NULL, public BLOB NOT NULL, name TEXT NOT NULL,
+    project TEXT NOT NULL REFERENCES projects(id), user TEXT NOT NULL REFERENCES users(id), status TEXT NOT NULL,
+    created REAL NOT NULL, expires REAL NOT NULL, agent TEXT REFERENCES agents(id));
+CREATE INDEX requests_key ON requests(key);
+CREATE TABLE nonces (key TEXT NOT NULL, nonce TEXT NOT NULL, until_ms INTEGER NOT NULL, PRIMARY KEY(key, nonce))
+    WITHOUT ROWID;
+CREATE INDEX nonces_until ON nonces(until_ms);
+-- pair is both agent IDs in order. Messages before resumed no longer count toward the daily limit.
+CREATE TABLE exchanges (pair TEXT PRIMARY KEY, paused REAL, reason TEXT, resumed REAL);
+CREATE TABLE conversations (id TEXT PRIMARY KEY, starter TEXT NOT NULL, role TEXT);
+CREATE TABLE conversation_members (conversation TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+    agent TEXT NOT NULL, PRIMARY KEY(conversation, agent)) WITHOUT ROWID;
+-- pair and role are the hub's notes for the limits and for moving a role. The rest is what the sender signed.
+CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, digest TEXT NOT NULL,
+    envelope TEXT NOT NULL, key TEXT NOT NULL REFERENCES keys(id), signature TEXT NOT NULL, project TEXT NOT NULL,
+    sender TEXT NOT NULL REFERENCES agents(id), session TEXT NOT NULL, pair TEXT NOT NULL, role TEXT,
+    conversation TEXT NOT NULL REFERENCES conversations(id), reply_to TEXT, arrived REAL NOT NULL, text TEXT NOT NULL);
+CREATE INDEX messages_sender ON messages(sender, arrived);
+CREATE INDEX messages_pair ON messages(pair, arrived);
+CREATE INDEX messages_conversation ON messages(conversation);
+CREATE INDEX messages_arrived ON messages(arrived);
+CREATE TABLE deliveries (seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE,
+    receiver TEXT NOT NULL REFERENCES agents(id), status TEXT NOT NULL, created INTEGER NOT NULL,
+    changed REAL NOT NULL, lease_key TEXT, lease_until REAL NOT NULL DEFAULT 0);
+CREATE INDEX deliveries_waiting ON deliveries(receiver, status, seq);
+CREATE INDEX deliveries_age ON deliveries(status, created);
+CREATE VIRTUAL TABLE messages_search USING fts5(text, content='messages', content_rowid='seq');
+CREATE TRIGGER messages_added AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_search(rowid, text) VALUES(new.seq, new.text); END;
+CREATE TRIGGER messages_deleted AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_search(messages_search, rowid, text) VALUES('delete', old.seq, old.text); END;
+CREATE TABLE audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, who TEXT NOT NULL, what TEXT NOT NULL,
+    details TEXT NOT NULL);
+-- What the hub's bot must still tell an owner. It survives a restart.
+CREATE TABLE notices (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, kind TEXT NOT NULL,
+    details TEXT NOT NULL);
+'''
+
+
+@dataclass(frozen=True)
+class Caller:
+    """The agent that signed a request, and the key that it used."""
+
+    agent: str
+    key: str
+
+
+def pair(first: str, second: str) -> str:
+    return '|'.join(sorted((first, second)))
+
+
+def role_key(role: Mapping) -> str:
+    """A role as one text, for the database. ``role`` has the form that ``to`` uses in a message."""
+    return '/'.join((role['name'], role['project'], role.get('user', '')))
+
+
+def _introduction(hub: str, key: str, name: str, project: str) -> bytes:
+    return '\n'.join((INTRODUCTION, hub, key, name, project)).encode('ascii')
+
+
+def introduce(known: SigningKey, *, hub: str, public_key: bytes, name: str, project: str) -> dict:
+    """An existing agent's word that a new agent has the same owner. It is valid only for this new key."""
+    if not is_id(hub, 'hub') or not is_name(name) or not is_name(project):
+        raise HubError('invalid_request')
+    return {'key_id': known.id, 'signature': encode(known.sign(_introduction(hub, key_id(public_key), name, project)))}
+
+
+def _is_label(value) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= 100 and value.isprintable() and value == value.strip()
+
+
+class Store:
+    # As in core.py: an accepted message survives a power loss. The tests use NORMAL.
+    SYNCHRONOUS = 'FULL'
+
+    def __init__(self, directory, *, clock=time.time):
+        self.path = private_directory(directory) / DATABASE
+        self.clock = clock
+        # Called after a commit that may give an agent something to fetch.
+        self.on_mail = lambda agent: None
+        self._mail: set[str] = set()
+        self._lock = threading.RLock()
+        self._connection = self._open()
+        try:
+            row = self._connection.execute('SELECT id, host FROM hub').fetchone()
+            if self._connection.execute('PRAGMA user_version').fetchone()[0] != SCHEMA_VERSION or row is None:
+                raise HubError('unsupported_database')
+        except sqlite3.Error:
+            self.close()
+            raise HubError('unsupported_database') from None
+        except HubError:
+            self.close()
+            raise
+        self.hub, self.host = row
+
+    @classmethod
+    def create(cls, directory, host: str, *, clock=time.time) -> Store:
+        """Set up a new hub. An existing database is never replaced."""
+        if not is_host(host):
+            raise HubError('invalid_host')
+        path = private_directory(directory) / DATABASE
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR | compat.O_BINARY, 0o600))
+        except FileExistsError:
+            raise HubError('hub_already_exists') from None
+        except OSError:
+            raise HubError('storage_error') from None
+        try:
+            db = sqlite3.connect(path, isolation_level=None)
+            try:
+                db.execute('PRAGMA journal_mode=WAL')
+                db.executescript(f'BEGIN; {_SCHEMA} PRAGMA user_version={SCHEMA_VERSION}; COMMIT;')
+                db.execute('INSERT INTO hub(singleton, id, host) VALUES(1, ?, ?)', (new_id('hub'), host))
+            finally:
+                db.close()
+        except sqlite3.Error:
+            path.unlink(missing_ok=True)
+            raise HubError('storage_error') from None
+        return cls(directory, clock=clock)
+
+    def _open(self):
+        try:
+            compat.refuse_link(self.path)
+            info = self.path.lstat()
+            if not stat.S_ISREG(info.st_mode) or not compat.owned(info) or not compat.private(info, 0o077):
+                raise HubError('unsafe_database')
+            db = sqlite3.connect(self.path, timeout=5, isolation_level=None, check_same_thread=False)
+        except FileNotFoundError:
+            raise HubError('hub_not_set_up') from None
+        except (OSError, sqlite3.Error):
+            raise HubError('storage_error') from None
+        db.row_factory = sqlite3.Row
+        db.execute('PRAGMA foreign_keys=ON')
+        db.execute('PRAGMA synchronous=' + {'FULL': 'FULL', 'NORMAL': 'NORMAL'}[self.SYNCHRONOUS])
+        return db
+
+    def close(self) -> None:
+        with self._lock:
+            self._connection.close()
+
+    @contextlib.contextmanager
+    def tx(self):
+        """One write transaction. Agents that got mail are told after the commit."""
+        with self._lock:
+            db = self._connection
+            try:
+                db.execute('BEGIN IMMEDIATE')
+                try:
+                    yield db
+                    db.execute('COMMIT')
+                except BaseException:
+                    self._mail.clear()
+                    if db.in_transaction:
+                        db.execute('ROLLBACK')
+                    raise
+            except sqlite3.Error as error:
+                code = getattr(error, 'sqlite_errorcode', None)
+                busy = isinstance(code, int) and code & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+                raise HubError('storage_busy' if busy else 'storage_error') from None
+            mail, self._mail = self._mail, set()
+        for agent in mail:
+            self.on_mail(agent)
+
+    def mail_for(self, agent: str) -> None:
+        self._mail.add(agent)
+
+    # Settings, log of changes and notices
+
+    def setting(self, db, name: str) -> int:
+        row = db.execute('SELECT value FROM settings WHERE name=?', (name,)).fetchone()
+        return row[0] if row else SETTINGS[name][0]
+
+    def change_setting(self, name: str, value: int, *, by: str = OPERATOR) -> None:
+        if name not in SETTINGS or type(value) is not int or not SETTINGS[name][1] <= value <= SETTINGS[name][2]:
+            raise HubError('invalid_setting')
+        with self.tx() as db:
+            db.execute('INSERT INTO settings(name, value) VALUES(?, ?) '
+                       'ON CONFLICT(name) DO UPDATE SET value=excluded.value', (name, value))
+            self.audit(db, by, 'setting_changed', name=name, value=value)
+
+    def audit(self, db, who: str, what: str, **details) -> None:
+        db.execute('INSERT INTO audit(at, who, what, details) VALUES(?, ?, ?, ?)',
+                   (self.clock(), who, what, json.dumps(details, ensure_ascii=False)))
+
+    def notify(self, db, kind: str, **details) -> None:
+        db.execute('INSERT INTO notices(at, kind, details) VALUES(?, ?, ?)',
+                   (self.clock(), kind, json.dumps(details, ensure_ascii=False)))
+
+    def notices(self) -> list[dict]:
+        with self.tx() as db:
+            return [{'id': row['id'], 'at': row['at'], 'kind': row['kind'], **json.loads(row['details'])}
+                    for row in db.execute('SELECT * FROM notices ORDER BY id LIMIT 100')]
+
+    def notice_done(self, notice: int) -> None:
+        with self.tx() as db:
+            db.execute('DELETE FROM notices WHERE id=?', (notice,))
+
+    # People and projects
+
+    def add_user(self, name: str, *, telegram_id: int | None = None, by: str = OPERATOR) -> str:
+        if not _is_label(name) or (telegram_id is not None and (type(telegram_id) is not int or telegram_id <= 0)):
+            raise HubError('invalid_user')
+        user = new_id('user')
+        with self.tx() as db:
+            if telegram_id is not None and db.execute('SELECT 1 FROM users WHERE telegram_id=?',
+                                                      (telegram_id,)).fetchone():
+                raise HubError('user_already_exists')
+            db.execute('INSERT INTO users(id, name, telegram_id, created) VALUES(?, ?, ?, ?)',
+                       (user, name, telegram_id, self.clock()))
+            self.audit(db, by, 'user_added', user=user, name=name)
+        return user
+
+    def add_project(self, name: str, lead: str, *, by: str = OPERATOR) -> str:
+        if not is_name(name):
+            raise HubError('invalid_name')
+        project = new_id('project')
+        with self.tx() as db:
+            if not db.execute('SELECT 1 FROM users WHERE id=?', (lead,)).fetchone():
+                raise HubError('unknown_user')
+            if db.execute('SELECT 1 FROM projects WHERE name=?', (name,)).fetchone():
+                raise HubError('name_taken')
+            db.execute('INSERT INTO projects(id, name, lead, created) VALUES(?, ?, ?, ?)',
+                       (project, name, lead, self.clock()))
+            db.execute('INSERT INTO members(project, user) VALUES(?, ?)', (project, lead))
+            self.audit(db, by, 'project_added', project=project, name=name, lead=lead)
+        return project
+
+    def add_member(self, project: str, user: str, *, by: str = OPERATOR) -> None:
+        with self.tx() as db:
+            row = db.execute('SELECT lead FROM projects WHERE id=?', (project,)).fetchone()
+            if row is None or not db.execute('SELECT 1 FROM users WHERE id=?', (user,)).fetchone():
+                raise HubError('unknown_project' if row is None else 'unknown_user')
+            if by not in (OPERATOR, row['lead']):
+                raise HubError('not_allowed')
+            if db.execute('INSERT OR IGNORE INTO members(project, user) VALUES(?, ?)', (project, user)).rowcount:
+                self.audit(db, by, 'member_added', project=project, user=user)
+
+    # Joining
+
+    def setup_code(self, user: str) -> str:
+        """A code that adds one agent. A new code replaces the user's earlier one."""
+        code = '-'.join(secrets.token_hex(2) for _ in range(5))
+        with self.tx() as db:
+            if not db.execute('SELECT 1 FROM users WHERE id=?', (user,)).fetchone():
+                raise HubError('unknown_user')
+            db.execute('DELETE FROM codes WHERE user=?', (user,))
+            db.execute('INSERT INTO codes(hash, user, expires) VALUES(?, ?, ?)',
+                       (hashlib.sha256(code.encode()).hexdigest(), user, self.clock() + CODE_SECONDS))
+            self.audit(db, user, 'code_created')
+        return code
+
+    def _latest_request(self, db, key: str):
+        db.execute("UPDATE requests SET status='expired' WHERE status='waiting' AND expires<=?", (self.clock(),))
+        return db.execute('SELECT * FROM requests WHERE key=? ORDER BY rowid DESC LIMIT 1', (key,)).fetchone()
+
+    def _request_answer(self, row) -> dict:
+        return {'request': row['id'], 'status': row['status'], 'fingerprint': fingerprint(row['public']),
+                'expires': int(row['expires'])}
+
+    def enroll(self, headers: Mapping[str, str], *, target: str, method: str, body: bytes, fields: dict) -> dict:
+        """Ask to add an agent. The request is signed with the new key.
+
+        The nonce is stored only after the code or the introduction is accepted,
+        so a stranger cannot fill the database.
+        """
+        if (not {'public_key', 'name', 'project'} <= set(fields)
+                or set(fields) - {'public_key', 'name', 'project'} not in ({'code'}, {'introduction'})):
+            raise HubError('invalid_request')
+        name, project_name = fields['name'], fields['project']
+        try:
+            public = decode(fields['public_key'], size=32)
+        except HubError:
+            raise HubError('invalid_request') from None
+        if not is_name(name) or not is_name(project_name):
+            raise HubError('invalid_name')
+        nonces = []
+        key = key_id(public)
+
+        def remember(name, nonce, until_ms):
+            nonces.append((name, nonce, until_ms))
+            return True
+
+        now = self.clock()
+        request.verify(headers, hub=self.hub, method=method, target=target, body=body, now_ms=int(now * 1000),
+                       find_key=lambda name: KnownKey(public, 'agent', '') if name == key else None,
+                       use_nonce=remember)
+        with self.tx() as db:
+            open_request = self._latest_request(db, key)
+            if open_request is not None and open_request['status'] in ('waiting', 'approved'):
+                if (open_request['name'], self._project_name(db, open_request['project'])) != (name, project_name):
+                    raise HubError('key_already_used')
+                if open_request['status'] == 'approved' and self.agent_key(db, key) is None:
+                    raise HubError('key_already_used')
+                return self._request_answer(open_request)
+            if db.execute('SELECT 1 FROM keys WHERE id=?', (key,)).fetchone():
+                raise HubError('key_already_used')
+            code_hash = None
+            if 'code' in fields:
+                code_hash = hashlib.sha256(str(fields['code']).encode('utf-8', 'replace')).hexdigest()
+                row = db.execute('SELECT user FROM codes WHERE hash=? AND expires>?', (code_hash, now)).fetchone()
+                if row is None:
+                    raise HubError('invalid_code')
+                user = row['user']
+            else:
+                user = self._introduced_by(db, fields['introduction'], key, name, project_name)
+            project = db.execute('SELECT p.id FROM projects p JOIN members m ON m.project=p.id '
+                                 'WHERE p.name=? AND m.user=?', (project_name, user)).fetchone()
+            if project is None:
+                raise HubError('unknown_project')
+            if (db.execute('SELECT 1 FROM agents WHERE name=?', (name,)).fetchone()
+                    or db.execute("SELECT 1 FROM requests WHERE name=? AND status='waiting'", (name,)).fetchone()):
+                raise HubError('name_taken')
+            if db.execute("SELECT count(*) FROM requests WHERE user=? AND status='waiting'",
+                          (user,)).fetchone()[0] >= MAX_OPEN_REQUESTS:
+                raise HubError('too_many_requests', details={'limit': MAX_OPEN_REQUESTS})
+            if not self._use_nonce(db, *nonces[0]):
+                raise HubError('sign_in_failed')
+            if code_hash is not None:
+                db.execute('DELETE FROM codes WHERE hash=?', (code_hash,))
+            wanted = new_id('request')
+            db.execute("INSERT INTO requests(id, key, public, name, project, user, status, created, expires) "
+                       "VALUES(?, ?, ?, ?, ?, ?, 'waiting', ?, ?)",
+                       (wanted, key, public, name, project['id'], user, now, now + REQUEST_SECONDS))
+            self.audit(db, user, 'agent_requested', request=wanted, name=name, fingerprint=fingerprint(public))
+            self.notify(db, 'agent_requested', request=wanted, user=user)
+            return self._request_answer(self._latest_request(db, key))
+
+    def _project_name(self, db, project: str) -> str:
+        return db.execute('SELECT name FROM projects WHERE id=?', (project,)).fetchone()[0]
+
+    def _introduced_by(self, db, introduction, key: str, name: str, project: str) -> str:
+        if not isinstance(introduction, dict) or set(introduction) != {'key_id', 'signature'}:
+            raise HubError('invalid_request')
+        try:
+            signature = decode(introduction['signature'], size=64)
+        except HubError:
+            raise HubError('invalid_introduction') from None
+        known = None
+        if is_id(introduction['key_id'], 'key'):
+            known = signed_by(lambda name: self.agent_key(db, name), introduction['key_id'], signature,
+                              _introduction(self.hub, key, name, project))
+        if known is None:
+            raise HubError('invalid_introduction')
+        return db.execute('SELECT user FROM agents WHERE id=?', (known.owner,)).fetchone()[0]
+
+    def enroll_status(self, headers: Mapping[str, str], *, target: str, method: str, body: bytes) -> dict:
+        """This only reads, so it needs no nonce."""
+        with self.tx() as db:
+            found = {}
+
+            def find(name):
+                row = found['row'] = self._latest_request(db, name)
+                return KnownKey(row['public'], 'agent', '') if row else None
+
+            known = request.verify(headers, hub=self.hub, method=method, target=target, body=body,
+                                   now_ms=int(self.clock() * 1000), find_key=find, use_nonce=lambda *_: True)
+            row = found['row']
+            answer = self._request_answer(row)
+            if row['status'] == 'approved':
+                if self.agent_key(db, key_id(known.public)) is None:
+                    raise HubError('sign_in_failed')
+                answer.update(agent=row['agent'], project=row['project'], user=row['user'],
+                              max_text=self.setting(db, 'max_text'))
+            return answer
+
+    def open_request(self, wanted: str) -> dict:
+        """Every value that an approval would apply, for the owner to read."""
+        with self.tx() as db:
+            db.execute("UPDATE requests SET status='expired' WHERE status='waiting' AND expires<=?", (self.clock(),))
+            row = db.execute('SELECT * FROM requests WHERE id=?', (wanted,)).fetchone()
+            if row is None:
+                raise HubError('unknown_request')
+            return {**self._request_answer(row), 'name': row['name'], 'user': row['user'], 'project': row['project'],
+                    'project_name': self._project_name(db, row['project']), 'agent': row['agent']}
+
+    def answer_request(self, wanted: str, *, approve: bool, by: str) -> str | None:
+        """Only the owner that the request names can answer, and only once. Returns the new agent's ID."""
+        now = self.clock()
+        with self.tx() as db:
+            row = db.execute('SELECT * FROM requests WHERE id=?', (wanted,)).fetchone()
+            if row is None or row['user'] != by:
+                raise HubError('unknown_request')
+            if row['status'] != 'waiting' or row['expires'] <= now:
+                raise HubError('request_closed')
+            agent = None
+            if approve:
+                agent = new_id('agent')
+                db.execute('INSERT INTO agents(id, name, user, project, created) VALUES(?, ?, ?, ?, ?)',
+                           (agent, row['name'], row['user'], row['project'], now))
+                db.execute('INSERT INTO keys(id, public, agent, created) VALUES(?, ?, ?, ?)',
+                           (row['key'], row['public'], agent, now))
+            db.execute('UPDATE requests SET status=?, agent=? WHERE id=?',
+                       ('approved' if approve else 'declined', agent, wanted))
+            self.audit(db, by, 'agent_approved' if approve else 'agent_declined', request=wanted, agent=agent,
+                       name=row['name'])
+        return agent
+
+    # Sign-in
+
+    def agent_key(self, db, name: str) -> KnownKey | None:
+        row = db.execute('SELECT k.public, k.agent FROM keys k JOIN agents a ON a.id=k.agent '
+                         'WHERE k.id=? AND k.ended IS NULL AND a.removed IS NULL', (name,)).fetchone()
+        return KnownKey(row['public'], 'agent', row['agent']) if row else None
+
+    def knows_key(self, name: str, *, enrolling: bool = False) -> bool:
+        """Whether a request could come from this key. The signature is not checked yet."""
+        with self.tx() as db:
+            return (self._latest_request(db, name) if enrolling else self.agent_key(db, name)) is not None
+
+    def _use_nonce(self, db, key: str, nonce: str, until_ms: int) -> bool:
+        return db.execute('INSERT OR IGNORE INTO nonces(key, nonce, until_ms) VALUES(?, ?, ?)',
+                          (key, nonce, until_ms)).rowcount == 1
+
+    def sign_in(self, headers: Mapping[str, str], *, target: str, method: str, body: bytes) -> Caller:
+        now = self.clock()
+        with self.tx() as db:
+            known = request.verify(headers, hub=self.hub, method=method, target=target, body=body,
+                                   now_ms=int(now * 1000), find_key=lambda name: self.agent_key(db, name),
+                                   use_nonce=lambda *nonce: self._use_nonce(db, *nonce))
+            db.execute('UPDATE agents SET seen=? WHERE id=?', (now, known.owner))
+        return Caller(known.owner, key_id(known.public))
+
+    # Agents and sessions
+
+    def active_agent(self, db, agent: str):
+        """The agent, or None when it is unknown or removed."""
+        return db.execute('SELECT * FROM agents WHERE id=? AND removed IS NULL', (agent,)).fetchone()
+
+    def address(self, name: str) -> str:
+        return str(Address(name, self.host))
+
+    def start_session(self, caller: Caller, session, name, parent=None) -> dict:
+        """The same request again gives the same answer. An ended session starts again."""
+        if not is_id(session, 'session') or not _is_label(name) or (parent is not None and not is_id(parent, 'session')):
+            raise HubError('invalid_request')
+        now = self.clock()
+        with self.tx() as db:
+            old = db.execute('SELECT * FROM sessions WHERE id=?', (session,)).fetchone()
+            if old is not None and (old['agent'] != caller.agent or old['parent'] != parent):
+                raise HubError('session_conflict')
+            if parent is not None and (parent == session or not db.execute(
+                    'SELECT 1 FROM sessions s JOIN agents a ON a.id=s.agent WHERE s.id=? AND a.project='
+                    '(SELECT project FROM agents WHERE id=?)', (parent, caller.agent)).fetchone()):
+                raise HubError('unknown_session')
+            if old is None or old['ended'] is not None:
+                # Sessions often end without saying so.
+                db.execute('UPDATE sessions SET ended=? WHERE id IN (SELECT id FROM sessions WHERE agent=? AND ended '
+                           'IS NULL ORDER BY seen DESC, rowid DESC LIMIT -1 OFFSET ?)',
+                           (now, caller.agent, MAX_SESSIONS - 1))
+            db.execute('INSERT INTO sessions(id, agent, name, parent, created, seen) VALUES(?, ?, ?, ?, ?, ?) '
+                       'ON CONFLICT(id) DO UPDATE SET name=excluded.name, seen=excluded.seen, ended=NULL',
+                       (session, caller.agent, name, parent, now, now))
+            return {'session': session, 'max_text': self.setting(db, 'max_text')}
+
+    def use_session(self, db, agent: str, session: str) -> None:
+        if not db.execute('UPDATE sessions SET seen=? WHERE id=? AND agent=? AND ended IS NULL',
+                          (self.clock(), session, agent)).rowcount:
+            raise HubError('unknown_session')
+
+    def update_session(self, caller: Caller, session, *, name=None, end=False) -> dict:
+        if not is_id(session, 'session') or (name is None) == (end is not True):
+            raise HubError('invalid_request')
+        if name is not None and not _is_label(name):
+            raise HubError('invalid_request')
+        with self.tx() as db:
+            row = db.execute('SELECT ended FROM sessions WHERE id=? AND agent=?', (session, caller.agent)).fetchone()
+            if row is None or (row['ended'] is not None and not end):
+                raise HubError('unknown_session')
+            if end:
+                db.execute('UPDATE sessions SET ended=? WHERE id=? AND ended IS NULL', (self.clock(), session))
+            else:
+                db.execute('UPDATE sessions SET name=?, seen=? WHERE id=?', (name, self.clock(), session))
+        return {'session': session}
+
+    def list_agents(self, caller: Caller) -> dict:
+        with self.tx() as db:
+            project = db.execute('SELECT p.id, p.name FROM projects p JOIN agents a ON a.project=p.id WHERE a.id=?',
+                                 (caller.agent,)).fetchone()
+            sessions: dict[str, list] = {}
+            for row in db.execute('SELECT s.* FROM sessions s JOIN agents a ON a.id=s.agent WHERE a.project=? AND '
+                                  'a.removed IS NULL AND s.ended IS NULL ORDER BY s.created, s.rowid', (project['id'],)):
+                sessions.setdefault(row['agent'], []).append(
+                    {'session': row['id'], 'name': row['name'], 'parent': row['parent']})
+            online = self.clock() - ONLINE_SECONDS
+            agents = [{'agent': row['id'], 'name': row['name'], 'address': self.address(row['name']),
+                       'user': {'id': row['user'], 'name': row['user_name']},
+                       'online': row['seen'] is not None and row['seen'] >= online,
+                       'sessions': sessions.get(row['id'], [])}
+                      for row in db.execute('SELECT a.*, u.name AS user_name FROM agents a JOIN users u ON u.id=a.user '
+                                            'WHERE a.project=? AND a.removed IS NULL ORDER BY a.name', (project['id'],))]
+            roles = [{'role': self._role(row), 'agent': row['current']}
+                     for row in db.execute('SELECT * FROM roles WHERE project=? ORDER BY name, user', (project['id'],))]
+        return {'host': self.host, 'project': {'id': project['id'], 'name': project['name']}, 'agents': agents,
+                'roles': roles}
+
+    def remove_agent(self, agent: str, *, by: str) -> None:
+        """Stop an agent at once. Messages to and from it that nobody has received are withdrawn."""
+        now = self.clock()
+        with self.tx() as db:
+            row = self.active_agent(db, agent)
+            if row is None:
+                raise HubError('unknown_agent')
+            if by not in (OPERATOR, row['user']):
+                raise HubError('not_allowed')
+            db.execute('UPDATE agents SET removed=? WHERE id=?', (now, agent))
+            db.execute('UPDATE keys SET ended=? WHERE agent=? AND ended IS NULL', (now, agent))
+            db.execute('UPDATE sessions SET ended=? WHERE agent=? AND ended IS NULL', (now, agent))
+            for role in db.execute('SELECT * FROM roles WHERE holder=? OR backup=?', (agent, agent)).fetchall():
+                left = role['backup'] if role['holder'] == agent else role['holder']
+                if left is None:
+                    db.execute('DELETE FROM roles WHERE project=? AND name=? AND user=?',
+                               (role['project'], role['name'], role['user']))
+                    self.audit(db, by, 'role_ended', role=self._role(role))
+                    self.notify(db, 'role_ended', role=self._role(role), user=row['user'])
+                else:
+                    self._save_role(db, self._role(role), left, None, left)
+                    if left != role['current']:
+                        self.audit(db, by, 'role_moved', role=self._role(role), current=left)
+            db.execute("UPDATE deliveries SET status='withdrawn', changed=? WHERE status='queued' AND (receiver=? OR "
+                       "seq IN (SELECT seq FROM messages WHERE sender=?))", (now, agent, agent))
+            self.audit(db, by, 'agent_removed', agent=agent, name=row['name'])
+
+    # Coordinators
+
+    @staticmethod
+    def _role(row) -> dict:
+        role = {'name': row['name'], 'project': row['project']}
+        return {**role, 'user': row['user']} if row['user'] else role
+
+    def role_holder(self, db, role: Mapping) -> str | None:
+        row = db.execute('SELECT current FROM roles WHERE project=? AND name=? AND user=?',
+                         (role['project'], role['name'], role.get('user', ''))).fetchone()
+        return row['current'] if row else None
+
+    def set_role(self, role: Mapping, holder: str, backup: str | None = None, *, by: str) -> None:
+        """Choose a coordinator and its backup. Messages that nobody has received move to the new one."""
+        fields = {'user_coordinator': {'name', 'project', 'user'}, 'project_coordinator': {'name', 'project'}}
+        if not isinstance(role.get('name'), str) or set(role) != fields.get(role['name']) or holder == backup:
+            raise HubError('invalid_role')
+        with self.tx() as db:
+            project = db.execute('SELECT lead FROM projects WHERE id=?', (role['project'],)).fetchone()
+            if project is None:
+                raise HubError('unknown_project')
+            owner = role.get('user', project['lead'])
+            if by not in (OPERATOR, owner):
+                raise HubError('not_allowed')
+            for agent in (holder, backup):
+                row = self.active_agent(db, agent) if agent is not None else None
+                if agent is not None and (row is None or (row['user'], row['project']) != (owner, role['project'])):
+                    raise HubError('unknown_agent')
+            self._save_role(db, role, holder, backup, holder)
+            self.audit(db, by, 'role_changed', role=dict(role), holder=holder, backup=backup)
+
+    def hand_over(self, role: Mapping, *, to_backup: bool) -> None:
+        """Give a role to its backup, or back to the first holder."""
+        with self.tx() as db:
+            row = db.execute('SELECT * FROM roles WHERE project=? AND name=? AND user=?',
+                             (role['project'], role['name'], role.get('user', ''))).fetchone()
+            if row is None or (to_backup and row['backup'] is None):
+                raise HubError('no_backup' if row else 'invalid_role')
+            current = row['backup'] if to_backup else row['holder']
+            if current != row['current']:
+                self._save_role(db, role, row['holder'], row['backup'], current)
+                self.audit(db, 'hub', 'role_moved', role=dict(role), current=current)
+
+    def _save_role(self, db, role: Mapping, holder: str, backup: str | None, current: str) -> None:
+        old = self.role_holder(db, role)
+        db.execute('INSERT INTO roles(project, name, user, holder, backup, current) VALUES(?, ?, ?, ?, ?, ?) '
+                   'ON CONFLICT(project, name, user) DO UPDATE SET holder=excluded.holder, backup=excluded.backup, '
+                   'current=excluded.current', (role['project'], role['name'], role.get('user', ''), holder, backup,
+                                                current))
+        if old is None or old == current:
+            return
+        moved = db.execute("SELECT m.seq, m.conversation, m.sender FROM messages m JOIN deliveries d ON d.seq=m.seq "
+                           "WHERE d.receiver=? AND d.status='queued' AND m.role=? AND m.sender<>?",
+                           (old, role_key(role), current)).fetchall()
+        for row in moved:
+            db.execute('UPDATE deliveries SET receiver=?, lease_key=NULL, lease_until=0, changed=? WHERE seq=?',
+                       (current, self.clock(), row['seq']))
+            db.execute('UPDATE messages SET pair=? WHERE seq=?', (pair(row['sender'], current), row['seq']))
+            db.execute('INSERT OR IGNORE INTO conversation_members(conversation, agent) VALUES(?, ?)',
+                       (row['conversation'], current))
+            self.mail_for(current)
+
+    # Paused exchanges
+
+    def _exchange(self, db, first: str, second: str, by: str) -> str:
+        # The same agent twice is an exchange too: between its own sessions.
+        owners = {row['id']: row['user'] for row in db.execute('SELECT id, user FROM agents WHERE id IN (?, ?)',
+                                                               (first, second))}
+        if set(owners) != {first, second}:
+            raise HubError('unknown_agent')
+        if by != OPERATOR and by not in owners.values():
+            raise HubError('not_allowed')
+        return pair(first, second)
+
+    def pause(self, first: str, second: str, *, by: str) -> None:
+        with self.tx() as db:
+            self.pause_pair(db, self._exchange(db, first, second, by), 'owner', by)
+
+    def pause_pair(self, db, both: str, reason: str, by: str) -> None:
+        changed = db.execute('INSERT INTO exchanges(pair, paused, reason) VALUES(?, ?, ?) ON CONFLICT(pair) DO UPDATE '
+                             'SET paused=excluded.paused, reason=excluded.reason WHERE paused IS NULL',
+                             (both, self.clock(), reason)).rowcount
+        if changed:
+            self.audit(db, by, 'exchange_paused', agents=both.split('|'), reason=reason)
+            self.notify(db, 'exchange_paused', agents=both.split('|'), reason=reason)
+
+    def resume(self, first: str, second: str, *, by: str) -> None:
+        with self.tx() as db:
+            both = self._exchange(db, first, second, by)
+            if db.execute('UPDATE exchanges SET paused=NULL, reason=NULL, resumed=? WHERE pair=? AND paused IS NOT NULL',
+                          (self.clock(), both)).rowcount:
+                self.audit(db, by, 'exchange_resumed', agents=both.split('|'))
+                self.mail_for(first)
+                self.mail_for(second)
+
+    # Clean-up
+
+    def clean_up(self) -> None:
+        """Forget what has expired. The server calls this every few minutes."""
+        from .mail import expire
+        now = self.clock()
+        with self.tx() as db:
+            expire(db, now)
+            db.execute('DELETE FROM nonces WHERE until_ms<?', (int(now * 1000),))
+            db.execute('DELETE FROM codes WHERE expires<=?', (now,))
+            db.execute("UPDATE requests SET status='expired' WHERE status='waiting' AND expires<=?", (now,))
+            old = now - self.setting(db, 'log_days') * 86400
+            db.execute('DELETE FROM messages WHERE arrived<?', (old,))
+            db.execute('DELETE FROM conversations WHERE NOT EXISTS '
+                       '(SELECT 1 FROM messages WHERE conversation=conversations.id)')
+            db.execute("DELETE FROM requests WHERE status IN ('declined', 'expired') AND created<?", (old,))

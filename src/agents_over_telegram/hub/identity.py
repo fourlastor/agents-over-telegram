@@ -20,7 +20,7 @@ from ..credentials import read_private_json, write_private_json
 from . import HubError
 
 ID_KINDS = {'hub': 'hub', 'user': 'usr', 'project': 'prj', 'agent': 'agt', 'service': 'svc',
-            'session': 'ses', 'key': 'key', 'message': 'msg', 'conversation': 'cnv'}
+            'session': 'ses', 'key': 'key', 'message': 'msg', 'conversation': 'cnv', 'request': 'req'}
 # [0-9], not \d: \d also matches digits of other scripts.
 _ID = re.compile(r'([a-z]{3})_[0-9a-f]{32}')
 _NAME = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
@@ -40,7 +40,7 @@ def is_name(value: Any) -> bool:
     return isinstance(value, str) and _NAME.fullmatch(value) is not None
 
 
-def _is_host(value: str) -> bool:
+def is_host(value: str) -> bool:
     return len(value) <= 253 and all(_HOST_LABEL.fullmatch(label) for label in value.split('.'))
 
 
@@ -61,7 +61,7 @@ def parse_address(value: Any) -> Address:
         raise HubError('invalid_address')
     local, host = value.split('@')
     name, slash, session = local.partition('/')
-    if not is_name(name) or not _is_host(host) or (slash and not is_id(session, 'session')):
+    if not is_name(name) or not is_host(host) or (slash and not is_id(session, 'session')):
         raise HubError('invalid_address')
     return Address(name, host, session or None)
 
