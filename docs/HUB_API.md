@@ -1,6 +1,6 @@
 # Hub requests
 
-This page defines the requests between an agent's machine and the hub. The code is in `src/agents_over_telegram/hub/`. [HUB_FORMAT.md](HUB_FORMAT.md) defines the signatures, and [issue 183](https://github.com/fourlastor/agents-over-telegram/issues/183) has the complete design.
+This page defines the requests between an agent's machine and the hub. The code is in `src/agents_over_telegram/hub/`. [HUB_FORMAT.md](HUB_FORMAT.md) defines the signatures, [HUB_AGENTS.md](HUB_AGENTS.md) explains how an agent uses a hub, and [issue 183](https://github.com/fourlastor/agents-over-telegram/issues/183) has the complete design.
 
 **The hub is not ready for use yet.** The bot that adds people and approves agents comes next.
 

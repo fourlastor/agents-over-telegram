@@ -103,7 +103,7 @@ def test_the_mcp_server_starts_without_opening_the_database(project, monkeypatch
     result, relay = project
     no_local_database(monkeypatch)
     created = []
-    monkeypatch.setattr(mcp_server, 'create_server', lambda core, client_id, client_file, forward=None:
+    monkeypatch.setattr(mcp_server, 'create_server', lambda core, client_id, client_file, forward=None, uses_hub=None:
                         created.append((core, client_id)) or object())
 
     async def capture(server):
