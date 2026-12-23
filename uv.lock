@@ -14,6 +14,7 @@ version = "0.11.19"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
+    { name = "cryptography" },
     { name = "jsonschema" },
     { name = "mcp" },
     { name = "websockets" },
@@ -35,6 +36,7 @@ bootstrap-build = [
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = "==4.15.1" },
+    { name = "cryptography", specifier = "==50.0.2" },
     { name = "jsonschema", specifier = "==4.26.0" },
     { name = "jsonschema", marker = "extra == 'dev'", specifier = "==4.26.0" },
     { name = "mcp", specifier = "==1.30.0" },
