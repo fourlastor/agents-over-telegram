@@ -156,7 +156,7 @@ class Hub:
             raise HubError('unknown_path')
         if scope['method'] != 'POST':
             raise HubError('wrong_method')
-        joining = target in ('/v1/enroll', '/v1/enroll/status')
+        joining = target.startswith('/v1/enroll')
         # Before the body, so that a stranger cannot make the hub read a large one.
         if target != '/v1/enroll' and not await asyncio.to_thread(
                 self.store.knows_key, headers.get(KEY_HEADER, ''), enrolling=joining):
@@ -172,10 +172,10 @@ class Hub:
         store = self.store
         if target == '/v1/enroll':
             return await asyncio.to_thread(store.enroll, headers, fields=_fields(body), **signed)
-        if target == '/v1/enroll/status':
-            answer = await asyncio.to_thread(store.enroll_status, headers, **signed)
+        if joining:
             _only(_fields(body), set())
-            return answer
+            answer = store.enroll_status if target == '/v1/enroll/status' else store.withdraw_request
+            return await asyncio.to_thread(answer, headers, **signed)
         caller = await asyncio.to_thread(store.sign_in, headers, **signed)
         fields = _fields(body)
         if target == '/v1/inbox/wait':
@@ -205,7 +205,7 @@ class Hub:
         return {'messages': mail.confirm(self.store, caller, _only(fields, {'messages'})['messages'])}
 
     _PATHS = {
-        '/v1/enroll': None, '/v1/enroll/status': None, '/v1/inbox/wait': None,
+        '/v1/enroll': None, '/v1/enroll/status': None, '/v1/enroll/withdraw': None, '/v1/inbox/wait': None,
         '/v1/sessions': _start_session, '/v1/sessions/update': _update_session, '/v1/agents/list': _list_agents,
         '/v1/messages': _send, '/v1/messages/status': _status, '/v1/inbox/fetch': _fetch,
         '/v1/inbox/confirm': _confirm,

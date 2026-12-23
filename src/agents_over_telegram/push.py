@@ -283,7 +283,7 @@ def pending_summary(core, client_id: str) -> dict[str, Any] | None:
     noun = 'message is' if pending == 1 else 'messages are'
     kind = '' if hub else 'Telegram '
     return {'pending': pending, 'notice': f'[Agents over Telegram] {pending} {kind}{noun} still pending '
-            f'for this agent. {NOTICE_GUIDANCE}'}
+            f'for this agent. {HUB_NOTICE_GUIDANCE if hub else NOTICE_GUIDANCE}'}
 
 
 _NO_RELAY = object()

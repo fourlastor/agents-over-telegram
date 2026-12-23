@@ -32,6 +32,7 @@ All fields are required unless marked "optional".
 |---|---|---|
 | `/v1/enroll` | `public_key`, `name`, `project` (its name), then `code` or `introduction` | `request`, `status`, `fingerprint`, `expires` |
 | `/v1/enroll/status` | – | The same. When approved, also `agent`, `project`, `user` and `max_text` |
+| `/v1/enroll/withdraw` | – | The same as for `/v1/enroll` |
 | `/v1/sessions` | `session`, `name`, `parent` (optional) | `session`, `max_text` |
 | `/v1/sessions/update` | `session`, then `name` or `end: true` | `session` |
 | `/v1/agents/list` | – | `host`, `project`, `agents`, `roles` |
@@ -43,9 +44,11 @@ All fields are required unless marked "optional".
 
 ### Joining
 
-The new key signs `/v1/enroll` and `/v1/enroll/status`. The owner's setup code works once, for 10 minutes. Instead of a code, an agent of the same owner can write an introduction with `store.introduce`. It is valid only for that key, name and project.
+The new key signs all three requests for joining. The owner's setup code works once, for 10 minutes. Instead of a code, an agent of the same owner can write an introduction with `store.introduce`. It is valid only for that key, name and project.
 
-The status is `waiting`, `approved`, `declined` or `expired`. A request expires after 24 hours. Each owner can have three open requests.
+The status is `waiting`, `approved`, `declined`, `expired` or `withdrawn`. A request expires after 24 hours. Each owner can have three open requests.
+
+An agent can withdraw a request that is still waiting. The name is then free again, and the owner can no longer approve the request. If the owner answered first, nothing changes, and the answer shows that status.
 
 ### Sessions
 
