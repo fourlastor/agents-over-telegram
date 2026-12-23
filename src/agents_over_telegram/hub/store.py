@@ -430,6 +430,27 @@ class Store:
                               max_text=self.setting(db, 'max_text'))
             return answer
 
+    def withdraw_request(self, headers: Mapping[str, str], *, target: str, method: str, body: bytes) -> dict:
+        """The agent does not want to join any more. An answer that the owner gave before stays as it is."""
+        with self.tx() as db:
+            found = {}
+
+            def find(name):
+                row = found['row'] = self._latest_request(db, name)
+                return KnownKey(row['public'], 'agent', '') if row else None
+
+            # A nonce, because an old copy of this request must not withdraw a newer request with the same key.
+            request.verify(headers, hub=self.hub, method=method, target=target, body=body,
+                           now_ms=int(self.clock() * 1000), find_key=find,
+                           use_nonce=lambda *nonce: self._use_nonce(db, *nonce))
+            row = found['row']
+            if row['status'] == 'waiting':
+                db.execute("UPDATE requests SET status='withdrawn' WHERE id=?", (row['id'],))
+                self.audit(db, row['user'], 'agent_request_withdrawn', request=row['id'], name=row['name'])
+                self.notify(db, 'agent_request_withdrawn', request=row['id'], user=row['user'])
+                row = self._latest_request(db, row['key'])
+            return self._request_answer(row)
+
     def open_request(self, wanted: str) -> dict:
         """Every value that an approval would apply, for the owner to read."""
         with self.tx() as db:
@@ -697,4 +718,4 @@ class Store:
             db.execute('DELETE FROM messages WHERE arrived<?', (old,))
             db.execute('DELETE FROM conversations WHERE NOT EXISTS '
                        '(SELECT 1 FROM messages WHERE conversation=conversations.id)')
-            db.execute("DELETE FROM requests WHERE status IN ('declined', 'expired') AND created<?", (old,))
+            db.execute("DELETE FROM requests WHERE status IN ('declined', 'expired', 'withdrawn') AND created<?", (old,))

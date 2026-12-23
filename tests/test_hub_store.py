@@ -196,6 +196,51 @@ def test_an_approval_after_the_request_expired_does_nothing(hub):
     assert enroll_status(store, key)['status'] == 'expired'
 
 
+def withdraw(store, key, **kwargs):
+    headers, rest = signed_request(store, key, '/v1/enroll/withdraw', {}, **kwargs)
+    return store.withdraw_request(headers, **rest)
+
+
+def test_an_agent_can_withdraw_its_request(hub):
+    store, key = hub.store, SigningKey.create()
+    wanted = enroll(store, key, 'new', code=store.setup_code(hub.anna))['request']
+    assert withdraw(store, key)['status'] == 'withdrawn' == enroll_status(store, key)['status']
+    assert code(store.answer_request, wanted, approve=True, by=hub.anna) == 'request_closed'
+    notice = store.notices()[-1]
+    assert (notice['kind'], notice['request'], notice['user']) == ('agent_request_withdrawn', wanted, hub.anna)
+    # Again changes nothing. The name is free, for this key and for another one.
+    count = len(store.notices())
+    assert withdraw(store, key)['status'] == 'withdrawn' and len(store.notices()) == count
+    enroll(store, key, 'new', code=store.setup_code(hub.anna))
+    withdraw(store, key)
+    enroll(store, SigningKey.create(), 'new', code=store.setup_code(hub.anna))
+    hub.clock.now += 91 * 86400
+    store.clean_up()
+    assert code(enroll_status, store, key) == 'sign_in_failed'
+
+
+@pytest.mark.parametrize('approve', [True, False])
+def test_the_owners_answer_stays_when_the_agent_withdraws_too_late(hub, approve):
+    store, key = hub.store, SigningKey.create()
+    wanted = enroll(store, key, 'new', code=store.setup_code(hub.anna))['request']
+    store.answer_request(wanted, approve=approve, by=hub.anna)
+    assert withdraw(store, key)['status'] == ('approved' if approve else 'declined')
+    assert ('agent' in enroll_status(store, key)) is approve
+
+
+def test_an_old_withdrawal_cannot_close_a_newer_request(hub):
+    store, key = hub.store, SigningKey.create()
+    enroll(store, key, 'new', code=store.setup_code(hub.anna))
+    headers, rest = signed_request(store, key, '/v1/enroll/withdraw', {})
+    store.withdraw_request(headers, **rest)
+    enroll(store, key, 'new', code=store.setup_code(hub.anna))
+    assert code(store.withdraw_request, headers, **rest) == 'sign_in_failed'
+    assert enroll_status(store, key)['status'] == 'waiting'
+    # Only the key of the request can withdraw it.
+    assert code(withdraw, store, SigningKey.create()) == 'sign_in_failed'
+    assert withdraw(store, hub.a1.key)['status'] == 'approved' and enroll_status(store, key)['status'] == 'waiting'
+
+
 def test_a_code_works_once_for_ten_minutes_and_only_the_newest(hub):
     store = hub.store
     old, new = store.setup_code(hub.anna), store.setup_code(hub.anna)

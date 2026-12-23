@@ -106,6 +106,17 @@ def test_a_complete_exchange(web, hub):
     assert web.call(new, '/v1/sessions/update', {'session': new.session, 'end': True})[0] == 200
 
 
+def test_a_request_is_withdrawn_over_the_web(web, hub):
+    new = type('New', (), {'key': SigningKey.create()})
+    fields = {'public_key': encode(new.key.public), 'name': 'new', 'project': 'project',
+              'code': hub.store.setup_code(hub.anna)}
+    web.call(new, '/v1/enroll', fields)
+    assert error(web.call(new, '/v1/enroll/withdraw', {'more': 1})) == (400, 'invalid_request')
+    assert web.call(new, '/v1/enroll/status', {})[1]['status'] == 'waiting'
+    status, answer = web.call(new, '/v1/enroll/withdraw', {})
+    assert (status, answer['status']) == (200, 'withdrawn')
+
+
 @pytest.mark.parametrize('path', PATHS)
 def test_every_path_needs_a_correct_signature(web, hub, path):
     body = b'{}'
@@ -200,7 +211,7 @@ def test_a_body_that_is_too_large_is_refused(web, hub, monkeypatch):
 
 
 def test_a_stranger_is_refused_before_the_body_arrives(web, hub):
-    for path in [*PATHS, '/v1/enroll/status']:
+    for path in [*PATHS, '/v1/enroll/status', '/v1/enroll/withdraw']:
         for key in (SigningKey.create().id, 'x', None):
             connection = http.client.HTTPConnection('127.0.0.1', web.port, timeout=5)
             connection.putrequest('POST', path)
