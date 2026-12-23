@@ -95,6 +95,9 @@ MAX_RUNTIME_SWITCHES = 5
 def _follow_env():
     env = dict(os.environ)
     env["AOT_FOLLOW_RUNTIME"] = "1"
+    # Tells the runtime which session a monitor belongs to: it gets no hook
+    # input. A monitor can run under a shell, so the host's own value wins.
+    env["AOT_HOST_PID"] = os.environ.get("CLAUDE_PID") or str(os.getppid())
     return env
 
 
@@ -662,6 +665,7 @@ def main(argv):
         import subprocess
         result = subprocess.run(args + ["--project-dir", project], input=hook_input,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                env=dict(os.environ, AOT_HOST_PID=str(os.getppid())),
                                 # Stay below the shortest host hook timeout (Codex: 20 s).
                                 timeout=18)
         if result.returncode == 0 and result.stdout:

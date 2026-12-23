@@ -19,8 +19,8 @@ import time
 from typing import Any, Callable
 
 from .core import CoreError, _mapping
-from .relay_api import Lost, Unavailable
-from . import compat
+from .relay_api import Lost, Unavailable, _pid
+from . import compat, sessions
 from .credentials import CredentialError
 from .transport import TransportError
 
@@ -44,6 +44,14 @@ NOTICE_GUIDANCE = (
 )
 
 
+SIDE_SESSION_NOTICE = (
+    "[Agents over Telegram] Another open session in this project folder is the main Telegram session. It is told "
+    "about new messages and handles them, including replies to anything you send. Do not call messages_poll or "
+    "messages_ack here unless the user asks this session to. Sending and owner_notify work as usual. If the user "
+    "wants this session to handle Telegram instead, see 'main session' in the telegram-coordinate skill."
+)
+
+
 def shell_fallback() -> str:
     """How to reach the same tools from a shell when the host has not loaded them.
 
@@ -59,6 +67,9 @@ def shell_fallback() -> str:
 
 def with_shell_fallback(notice: str) -> str:
     """A Claude Code notice: the plugin's MCP server may not be connected yet."""
+    if notice.startswith(SIDE_SESSION_NOTICE):
+        # Nothing here asks the session to use the tools.
+        return notice
     return notice + ' ' + shell_fallback()
 
 
@@ -79,6 +90,7 @@ def ensure_tables(core) -> None:
             inbox_id TEXT NOT NULL REFERENCES inbox(id),
             listener TEXT NOT NULL, client_id TEXT NOT NULL REFERENCES clients(id),
             announced REAL NOT NULL, PRIMARY KEY(inbox_id, listener))''')
+        sessions.ensure_tables(db)
 
 
 def _sender(payload: dict) -> str | None:
@@ -179,13 +191,21 @@ def _listener(value) -> str | None:
     return value if isinstance(value, str) and _LISTENER.fullmatch(value) else None
 
 
-def claim_new(core, client_id: str, surface: str, *, limit: int = 50, listener: str | None = None
-              ) -> dict[str, Any] | None:
+# The answer to a waiter whose connection has another main session.
+OTHER_SESSION = {'type': 'other_session'}
+
+
+def claim_new(core, client_id: str, surface: str, *, limit: int = 50, listener: str | None = None,
+              host: str | None = None, host_pid: int | None = None, explain: bool = False) -> dict[str, Any] | None:
     """Atomically record and summarize deliveries not yet announced to this client.
 
     With a listener (a session's wake key), "not yet announced" counts for that
-    session only, so every session that shares the connection hears of each
-    delivery once. Without one, a delivery is announced once for the client.
+    session only. A Claude Code session is told nothing while another one is
+    the connection's main session (sessions.py). Without a listener, a delivery
+    is announced once for the client.
+    ``host_pid`` finds the listener of a monitor, which knows only its host
+    process. With ``explain``, a session that is not the one to tell gets
+    OTHER_SESSION instead of None.
     Paused or suspended connections announce nothing; their work stays queued.
     Deliveries already leased by a poll are skipped because a host is handling them.
     """
@@ -197,6 +217,10 @@ def claim_new(core, client_id: str, surface: str, *, limit: int = 50, listener: 
         binding = core._binding(db, client_id)
         if binding['paused'] or binding['suspended']:
             return None
+        if listener is None and host_pid is not None:
+            listener = sessions.of_host(db, client_id, host_pid)
+        if sessions.silenced(db, client_id, listener, now, host, host_pid):
+            return dict(OTHER_SESSION) if explain else None
         if listener is None:
             rows = db.execute('''SELECT i.id,i.payload FROM inbox i
                 LEFT JOIN push_announcements p ON p.inbox_id=i.id
@@ -269,12 +293,20 @@ def _pending_on_relay(remote) -> int | None:
     return pending if isinstance(pending, int) and not isinstance(pending, bool) else None
 
 
-def prepare_watch(core, client_id: str, announce_backlog: bool = True, listener: str | None = None) -> None:
-    """Set a watcher up: the push tables, and without announce_backlog, the waiting work marked as known."""
+def prepare_watch(core, client_id: str, announce_backlog: bool = True, listener: str | None = None,
+                  session: dict | None = None) -> None:
+    """Set a watcher up: the push tables, and without announce_backlog, the waiting work marked as known.
+
+    ``session`` (id, host_pid, duration) registers a Claude Code session as listening.
+    """
     ensure_tables(core)
+    listener = _listener(listener)
+    if listener is not None and sessions.valid(session):
+        with core._tx() as db:
+            core._client(db, client_id)
+            sessions.register(db, client_id, listener, session, core.clock())
     if announce_backlog:
         return
-    listener = _listener(listener)
     with core._tx() as db:
         core._client(db, client_id)
         db.execute('''INSERT OR IGNORE INTO push_announcements(inbox_id,client_id,surface,announced)
@@ -292,7 +324,8 @@ def watch(core, client_id: str, emit: Callable[[dict], None], *, collect: bool =
           announce_backlog: bool = True,
           keep_running: Callable[[], bool] | None = None,
           wait_for_change: Callable[[float], bool] | None = None,
-          remote: Any = None, listener: str | None = None) -> dict[str, Any]:
+          remote: Any = None, listener: str | None = None,
+          session: dict | None = None, host_pid: int | None = None) -> dict[str, Any]:
     """Emit one event per batch of new deliveries until the duration ends.
 
     ``keep_running`` is checked once per cycle; the CLI uses it to stop when the
@@ -313,6 +346,8 @@ def watch(core, client_id: str, emit: Callable[[dict], None], *, collect: bool =
     if not isinstance(poll_timeout, int) or isinstance(poll_timeout, bool) or not 0 <= poll_timeout <= 20:
         raise CoreError('invalid_watch_poll_timeout')
     events = 0
+    # An older relay ignores these fields.
+    claim_as = {**({'explain': True} if session else {}), **({'host_pid': host_pid} if host_pid else {})}
 
     def stopped(code):
         emit({'type': 'watch_stopped', 'reason': code})
@@ -323,7 +358,7 @@ def watch(core, client_id: str, emit: Callable[[dict], None], *, collect: bool =
     relay = remote is not None
     if relay:
         try:
-            remote.prepare_watch(announce_backlog, listener)
+            remote.prepare_watch(announce_backlog, listener, **({'session': session} if session else {}))
         except (Unavailable, Lost):
             # Setting up is idempotent, so a lost answer is safe to redo here.
             relay = False
@@ -339,7 +374,7 @@ def watch(core, client_id: str, emit: Callable[[dict], None], *, collect: bool =
         if not local_ready:
             # Already waiting work stays announced once: a backlog the relay
             # marked is in the same table.
-            prepare_watch(core, client_id, announce_backlog or relay, listener)
+            prepare_watch(core, client_id, announce_backlog or relay, listener, session)
             local_ready = True
 
     if not relay:
@@ -362,8 +397,11 @@ def watch(core, client_id: str, emit: Callable[[dict], None], *, collect: bool =
             relayed = waiter(limit)
         if relayed and remote is not None:
             try:
-                event = remote.claim('watch', listener)
+                event = remote.claim('watch', listener, **claim_as)
                 lost_announced = False
+                if event is not None and event.get('type') == OTHER_SESSION['type']:
+                    # Work may wait, but for another session: never wake this one for it.
+                    event, unsure = None, False
             except Lost:
                 # The relay may have recorded the claim already, so a local claim
                 # would find nothing. Below, the relay is asked whether work waits
@@ -420,7 +458,7 @@ def watch(core, client_id: str, emit: Callable[[dict], None], *, collect: bool =
                     break
                 core.judge()  # a "yes" becomes a delivery, announced right after
             try:
-                event = claim_new(core, client_id, 'watch', listener=listener)
+                event = claim_new(core, client_id, 'watch', listener=listener, host_pid=host_pid)
             except CoreError as error:
                 if error.code in FATAL_CODES:
                     return stopped(error.code)
@@ -471,9 +509,16 @@ def hook_response(core, client_id: str, event: str, payload: dict) -> dict[str, 
     if event == 'Stop' and payload.get('stop_hook_active') is True:
         return None
     # The host process names its session, so each session hears of a delivery once.
-    claimed = claim_new(core, client_id, 'hook', listener=payload.get('listener'))
+    who = {'listener': payload.get('listener'), 'host': payload.get('host'), 'host_pid': _pid(payload.get('host_pid'))}
+    claimed = claim_new(core, client_id, 'hook', **who)
     if claimed is None and event in ('SessionStart', 'UserPromptSubmit'):
-        claimed = pending_summary(core, client_id)
+        with core._db() as db:
+            side = sessions.silenced(db, client_id, _listener(who['listener']), core.clock(),
+                                     who['host'], who['host_pid'])
+        if not side:
+            claimed = pending_summary(core, client_id)
+        elif event == 'SessionStart':
+            claimed = {'notice': SIDE_SESSION_NOTICE}
     if event in ('SessionStart', 'UserPromptSubmit'):
         down = collector_down_notice(core)
         if down:
