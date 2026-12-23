@@ -715,11 +715,11 @@ def wait_for_owner(result, session, process, previous=None, timeout=30):
     not with the process id: on Windows the venv's aot.exe runs Python as a
     child process, so the waiter's own pid differs from the one started here.
     """
-    from agents_over_telegram.hosts import wake_key
+    from agents_over_telegram.hosts import _read_owner, wake_key
     owner = Path(result['state_dir']) / 'wake-locks' / f"{wake_key(result['client_id'], session)}.owner"
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        token = owner.read_text(encoding='utf-8').strip() if owner.exists() else ''
+        token = (_read_owner(owner) or '').strip()
         if token and token != previous:
             return token
         assert process.poll() is None, process.communicate()
@@ -749,6 +749,30 @@ def start_wake(project, session, duration=60):
     return subprocess.Popen([str(RUNTIME), 'wake', '--host', 'claude', '--project-dir', project,
                              '--session', session, '--duration', str(duration)], stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, env=clean_env(), text=True)
+
+
+def test_the_owner_file_survives_being_in_use_for_a_moment(tmp_path, monkeypatch):
+    """Issue 179: on Windows, reading and replacing the file at the same time can fail."""
+    from agents_over_telegram import hosts
+    owner = tmp_path / 'x.owner'
+    replace, read, refusals = os.replace, Path.read_text, []
+
+    def refuse_twice(action):
+        def attempt(*args, **kwargs):
+            if len(refusals) < 2:
+                refusals.append(1)
+                raise PermissionError(13, 'in use')
+            return action(*args, **kwargs)
+        return attempt
+    monkeypatch.setattr(hosts.os, 'replace', refuse_twice(replace))
+    hosts._write_owner(owner, 'token')
+    refusals.clear()
+    monkeypatch.setattr(Path, 'read_text', refuse_twice(read))
+    assert hosts._read_owner(owner) == 'token' and len(refusals) == 2
+    # A missing file is an answer, not a reason to wait.
+    started = time.monotonic()
+    assert hosts._read_owner(tmp_path / 'missing') is None
+    assert time.monotonic() - started < 1
 
 
 def test_newest_waiter_takes_over_its_session(tmp_path):

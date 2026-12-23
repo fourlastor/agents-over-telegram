@@ -355,14 +355,32 @@ def _write_owner(path: Path, token: str) -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | compat.O_CLOEXEC, 0o600)
     with os.fdopen(fd, 'w') as stream:
         stream.write(token)
-    os.replace(tmp, path)
+    _while_in_use(lambda: os.replace(tmp, path))
 
 
 def _read_owner(path: Path) -> str | None:
     try:
-        return path.read_text(encoding='utf-8')[:64]
+        return _while_in_use(lambda: path.read_text(encoding='utf-8'))[:64]
     except OSError:
         return None
+
+
+def _while_in_use(action, timeout: float = 2.0):
+    """Run a file operation again while Windows refuses it because the file is in use.
+
+    One waiter reads the owner file while a newer one replaces it. On Windows
+    either side can then get PermissionError for a moment. Taken as final, the
+    new waiter would stop, or the running one would think it was replaced, and
+    the session could be left without a waiter.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
 
 
 class _Woken(Exception):
