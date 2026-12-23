@@ -146,11 +146,14 @@ def process_started(pid):
     """When this process started, as an opaque string, or None if it cannot be read.
 
     With the process id it names one process: ids are used again, above all
-    after a restart of the machine.
+    after a restart of the machine. A process that has ended has no start time,
+    also on Windows, which keeps its record while anyone holds a handle to it.
     """
     global _macos_processes
     try:
         if WINDOWS:
+            if not pid_alive(pid):
+                return None
             import ctypes
             from ctypes import wintypes
             kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)

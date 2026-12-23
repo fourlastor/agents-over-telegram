@@ -2,6 +2,7 @@
 import json
 import os
 import shlex
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -191,6 +192,7 @@ def test_process_started_names_one_process(host):
     assert compat.process_started(gone.pid) is None
 
 
+@pytest.mark.skipif(not hasattr(socket, 'AF_UNIX'), reason='needs Unix sockets')
 def test_the_rule_holds_over_the_relay(project, host):  # noqa: F811
     result, _ = project
     client, state = result['client_id'], result['state_dir']
