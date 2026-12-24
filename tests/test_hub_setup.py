@@ -119,12 +119,11 @@ def test_the_account_warnings(tmp_path, monkeypatch):
     assert 'sudo' not in ' '.join(command.account_warnings(tmp_path, run=none))
 
 
+@posix
 def test_the_service_file_quotes_paths(tmp_path):
     text = command.unit(Path('/home/a b/current/aot'), Path('/srv/100%/$x"'), port=8790, user='aot-hub', pi=Path('/home/a b/.pi'))
-    assert 'User=aot-hub\n' in text
-    if os.name != 'nt':  # Windows has other paths, and no systemd.
-        assert '"/home/a b/current/aot" hub serve --port 8790' in text and 'ReadWritePaths="/srv/100%%/$x\\"" "-/home/a b/.pi"\n' in text
-        assert '--directory "/srv/100%%/$$x\\""' in text and 'ReadWritePaths="/srv/100%%/$x\\""' in text
+    assert 'User=aot-hub\n' in text and '"/home/a b/current/aot" hub serve --port 8790' in text
+    assert '--directory "/srv/100%%/$$x\\""' in text and 'ReadWritePaths="/srv/100%%/$x\\"" "-/home/a b/.pi"\n' in text
     with pytest.raises(HubError):
         command.unit(Path('/a'), Path('/b\nExecStart=/bad'), port=1, user='x', pi=Path('/p'))
 
