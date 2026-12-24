@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from ..credentials import CredentialError, read_private_json, validate_token, write_private_json
 from ..transport import TransportError, UnknownSend
-from . import HubError, people
+from . import HubError, dashboard, people
 from .store import SETTINGS, Store
 
 LOG = logging.getLogger(__name__)
@@ -29,6 +29,7 @@ COMMANDS = {
     'agents': 'Your agents, and requests that wait for you',
     'exchanges': 'Pause or resume an exchange between agents',
     'coordinators': 'Choose coordinators and their backups',
+    'dashboard': 'Open the dashboard in a browser',
     'invite': 'Invite a person (operators only)',
     'help': 'What this bot can do',
 }
@@ -455,6 +456,12 @@ class Bot:
         self.store.set_role(details['role'], details['holder']['id'], backup['id'] if backup else None, by=user['id'])
         return (f"{details['title']} in {details['project']}: {details['holder']['name']}, backup: "
                 f"{backup['name'] if backup else 'none'}.")
+
+    # --- Dashboard ---
+
+    def _do_dashboard(self, user, _rest):
+        return [f'Open this link in your browser. It works once, for {dashboard.LINK_SECONDS // 60} minutes. '
+                f'Do not share it.\n\n{dashboard.create_link(self.store, user["id"])}']
 
     # --- Help ---
 
