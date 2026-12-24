@@ -208,7 +208,7 @@ Seven line colours. The number of the project, modulo 7, chooses the class `line
 
 ### Named Rules
 
-**The Yellow Rule.** A yellow panel and the yellow number show only problems that this person can solve. Problems that other people can solve are in a card-coloured panel with grey marks. The pause sign on a line is yellow for every paused exchange, also when another person must resume it.
+**The Yellow Rule.** A yellow panel and the yellow number show only problems that this person can solve. Problems that other people can solve, and messages that expired, are in card-coloured panels with grey marks. The pause sign on a line is yellow for every paused exchange, also when another person must resume it.
 
 **The Two Colours Rule.** Each line has two CSS variables. Use `--band` behind white text: it stays the same in dark. Use `--track` for lines, rings and arrows on a panel: it is brighter in dark.
 

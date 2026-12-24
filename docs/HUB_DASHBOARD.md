@@ -18,7 +18,7 @@ Do not share the link. The first person who presses **Sign in** gets your view o
 | Sessions | The running sessions. A session that another one started is below it |
 | Messages | The message log of a project. You can search for words, and show one agent or one conversation |
 | Summaries | The [summaries](HUB_BOT.md#summaries) of a project, also those that failed |
-| Problems | Agents that wait for your approval, paused exchanges, coordinators that are offline, summaries that do not work, and messages that nobody received. First those that you can solve, then those that other people can solve |
+| Problems | Agents that wait for your approval, paused exchanges, coordinators that are offline, summaries that do not work, and messages that nobody received. First those that you can solve, then those that other people can solve. Expired messages are listed for 7 days, but they do not count as something that needs you |
 | Storage and limits | The size of each project's log, and the hub's limits. Operators also see the free space on the disk |
 
 On the first page, each project is a line with its own colour, and its agents are the stations:

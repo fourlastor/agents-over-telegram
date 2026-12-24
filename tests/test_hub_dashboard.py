@@ -319,7 +319,28 @@ def test_problems_are_listed(web, coordinators):
     hub.clock.now += 7 * 86400
     hub.store.clean_up()
     browser = Browser(web, hub.anna)
-    assert 'It expired in the last 7 days.' in browser.get('/dashboard/problems')
+    answer = re.sub('<[^>]*>', '', browser.get('/dashboard/problems'))
+    assert 'Messages that expireda2 did not get 1 messageIt expired in the last 7 days. If this is still important, ask the sender' in answer
+    assert 'a2 did not get' not in browser.get('/dashboard')
+
+
+def test_an_expired_message_does_not_need_anybody(web, hub):
+    send(hub.store, hub.a1, hub.a2)
+    hub.clock.now += 7 * 86400 + 1
+    hub.store.clean_up()
+    browser = Browser(web, hub.anna)
+    assert 'Nothing needs you' in browser.get('/dashboard') and 'class="badge' not in browser.get('/dashboard')
+    assert 'Nothing needs you.' in browser.get('/dashboard/problems') and 'Messages that expired' in browser.get('/dashboard/problems')
+
+
+def test_waiting_messages_of_a_paused_exchange_are_not_a_second_problem(web, hub):
+    send(hub.store, hub.a1, hub.a2)
+    hub.store.pause(hub.a1.id, hub.a2.id, by=hub.anna)
+    hub.clock.now += 3601
+    answer = Browser(web, hub.anna).get('/dashboard')
+    assert '1 thing needs you' in answer and 'a1 and a2 are paused' in answer and 'did not get' not in answer
+    hub.store.resume(hub.a1.id, hub.a2.id, by=hub.anna)
+    assert 'a2 did not get 1 message' in Browser(web, hub.anna).get('/dashboard')
 
 
 def test_the_line_of_a_project(web, coordinators):

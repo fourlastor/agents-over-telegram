@@ -21,7 +21,7 @@ from urllib.parse import parse_qsl, urlencode
 
 from . import HubError, updates
 from .identity import is_id
-from .mail import DAY, HOUR
+from .mail import DAY, HOUR, NOT_PAUSED
 from .pages import (FONT, FONT_PATH, POLICY, Markup, ago, bullet, count, form, hidden, icon, join, line, link, mark, moment,
                     page, size, table, tag)
 from .store import ONLINE_SECONDS, SETTINGS, Store
@@ -148,10 +148,13 @@ def agents(db, user: str, now: float, project: str | None = None) -> dict[str, d
                 'ORDER BY a.name', {'user': user, 'project': project})}
 
 
-def exchanges(db, known: dict, now: float) -> list[dict]:
-    """Paused exchanges first, then those of the last 24 hours. ``known`` are the agents that the owner may see."""
+def exchanges(db, known: dict, now: float, *, only_paused: bool = False) -> list[dict]:
+    """Paused exchanges first, then those of the last 24 hours. ``known`` are the agents that the owner may see.
+
+    To count the messages of a day is slow, so a page that needs only the paused exchanges must say so.
+    """
     paused = {found['pair']: found for found in db.execute('SELECT * FROM exchanges WHERE paused IS NOT NULL')}
-    recent = {found['pair']: found['n'] for found in db.execute(
+    recent = {} if only_paused else {found['pair']: found['n'] for found in db.execute(
         'SELECT pair, count(*) AS n FROM messages WHERE arrived>? GROUP BY pair ORDER BY n DESC', (now - DAY,))}
     answer = []
     for both in [*paused, *(both for both in recent if both not in paused)]:
@@ -223,23 +226,25 @@ def one_message(db, user: str, message: str) -> dict:
 
 
 def problems(db, user: dict, known: dict, now: float) -> list[dict]:
-    """What is wrong, first what this owner can solve (``mine``). ``target`` is the place in the project that shows more."""
+    """What is wrong, first what this owner can solve (``mine``). ``target`` is the place in the project that shows more.
+
+    ``past`` is what nobody can solve any more, so it does not count as something that needs a person.
+    """
     answer = []
 
-    def add(icon: str, project: str, title: str, text: str, target: str | None = '', *, mine: bool = True):
-        answer.append({'icon': icon, 'project': project, 'title': title, 'text': text, 'target': target, 'mine': mine})
+    def add(icon: str, project: str, title: str, text: str, target: str | None = '', *, mine: bool = True, past: bool = False):
+        answer.append({'icon': icon, 'project': project, 'title': title, 'text': text, 'target': target, 'mine': mine, 'past': past})
 
     for found in db.execute("SELECT name, project FROM requests WHERE user=? AND status='waiting' AND expires>? ORDER BY created",
                             (user['id'], now)):
         add('alert', found['project'], f"{found['name']} waits for your approval", 'Write /agents to the hub bot in Telegram.', None)
-    for exchange in exchanges(db, known, now):
-        if exchange['paused']:
-            first, second = (known[agent] for agent in exchange['agents'])
-            mine = user['id'] in (first['user'], second['user'])
-            why = 'They reached the daily limit.' if exchange['reason'] == 'daily_limit' else 'An owner paused this exchange.'
-            add('pause', first['project'], f"{first['name']} and {second['name']} are paused" if first['id'] != second['id'] else
-                f"The sessions of {first['name']} are paused", f'{why} ' + (_RESUME if mine else ' or '.join(
-                    sorted({first['owner'], second['owner']})) + ' can resume it.'), '#exchanges', mine=mine)
+    for exchange in exchanges(db, known, now, only_paused=True):
+        first, second = (known[agent] for agent in exchange['agents'])
+        mine = user['id'] in (first['user'], second['user'])
+        why = 'They reached the daily limit.' if exchange['reason'] == 'daily_limit' else 'An owner paused this exchange.'
+        add('pause', first['project'], f"{first['name']} and {second['name']} are paused" if first['id'] != second['id'] else
+            f"The sessions of {first['name']} are paused", f'{why} ' + (_RESUME if mine else ' or '.join(
+                sorted({first['owner'], second['owner']})) + ' can resume it.'), '#exchanges', mine=mine)
     for found in db.execute(f'SELECT r.current, r.user, r.project, p.lead FROM roles r JOIN projects p ON p.id=r.project WHERE '
                             f'{_MINE.format("r.project")} ORDER BY p.name, r.name', {'user': user['id']}):
         current = known.get(found['current'])
@@ -265,14 +270,14 @@ def problems(db, user: dict, known: dict, now: float) -> list[dict]:
         for found in db.execute(
                 'SELECT d.receiver, count(*) AS n FROM deliveries d JOIN messages m ON m.seq=d.seq WHERE d.status=:status '
                 f'AND {_MINE.format("m.project")} AND (:since IS NULL OR d.changed>:since) AND (:since IS NOT NULL OR '
-                'm.arrived<:late) GROUP BY d.receiver ORDER BY n DESC',
+                f'm.arrived<:late AND {NOT_PAUSED}) GROUP BY d.receiver ORDER BY n DESC',
                 {'user': user['id'], 'status': status, 'since': since, 'late': now - LATE_SECONDS}):
             receiver = known.get(found['receiver'])
             if receiver:
-                mine = receiver['user'] == user['id']
+                mine, past = receiver['user'] == user['id'], status == 'expired'
                 add('clock', receiver['project'], f"{receiver['name']} did not get {count(found['n'], 'message')}",
-                    f"{one if found['n'] == 1 else many} {step if mine else receiver['owner'] + ' can check the agent.'}",
-                    '/messages?' + urlencode({'agent': receiver['id']}), mine=mine)
+                    f"{one if found['n'] == 1 else many} {step if mine or past else receiver['owner'] + ' can check the agent.'}",
+                    '/messages?' + urlencode({'agent': receiver['id']}), mine=mine and not past, past=past)
     return sorted(answer, key=lambda problem: not problem['mine'])
 
 
@@ -308,7 +313,7 @@ class _Visit:
         self.problems = problems(db, user, self.known, self.now)
         if user['operator'] and shutil.disk_usage(store.path.parent).free < LOW_SPACE:
             self.problems.insert(0, {'icon': 'alert', 'project': None, 'title': 'The disk of the hub is almost full', 'target': None,
-                                     'text': f'Less than {size(LOW_SPACE)} is left. Make some space on its computer.', 'mine': True})
+                                     'text': f'Less than {size(LOW_SPACE)} is left. Make some space on its computer.', 'mine': True, 'past': False})
         self.mine = [problem for problem in self.problems if problem['mine']]
 
     def page(self, title: str, *content, here: str = '', project: dict | None = None, tab: str = '') -> bytes:
@@ -364,8 +369,9 @@ class _Visit:
             if unseen else None, class_='track')
 
     def home(self) -> bytes:
-        number, others, most = len(self.mine), len(self.problems) - len(self.mine), 4
-        paused = {frozenset(exchange['agents']) for exchange in exchanges(self.db, self.known, self.now) if exchange['paused']}
+        number, most = len(self.mine), 4
+        others = sum(not problem['mine'] and not problem['past'] for problem in self.problems)
+        paused = {frozenset(exchange['agents']) for exchange in exchanges(self.db, self.known, self.now, only_paused=True)}
         first = {role['current']: 'coordinator' if role['user'] else 'project coordinator'
                  for role in self.db.execute('SELECT current, user FROM roles ORDER BY user DESC')}
         rows = [tag('li', tag('div', bullet(project['name']), tag(
@@ -384,10 +390,12 @@ class _Visit:
             here='Projects')
 
     def all_problems(self) -> bytes:
-        others = [problem for problem in self.problems if not problem['mine']]
+        others = [problem for problem in self.problems if not problem['mine'] and not problem['past']]
+        past = [problem for problem in self.problems if problem['past']]
         return self.page('Problems', self._signs(self.mine) if self.mine else
-                         tag('p', 'Nothing needs you.' if others else 'There are no problems.', class_='lead'),
+                         tag('p', 'Nothing needs you.' if self.problems else 'There are no problems.', class_='lead'),
                          [tag('h2', 'Other people can solve these'), self._signs(others, class_='signs others')] if others else None,
+                         [tag('h2', 'Messages that expired'), self._signs(past, class_='signs others')] if past else None,
                          here='Problems')
 
     def project(self, project: str) -> bytes:
