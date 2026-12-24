@@ -145,17 +145,18 @@ def _entry(state, client, fake):
     return {'command': str(compat.own_aot()), 'args': args}
 
 
-# The tools that handle pushed Telegram work: read the inbox, reply in the bound
-# topic, and acknowledge. Codex's automatic approval reviewer rejects these calls
+# The tools that handle pushed work: read the inbox, reply in the bound topic or
+# through the agent hub, and acknowledge. Codex's automatic approval reviewer rejects these calls
 # when a hook notice (not the user's typed prompt) asks for them, so setup
-# approves exactly these four for this project's scoped server. Pause,
+# approves exactly these for this project's scoped server. Pause,
 # disconnect and connection changes still follow the normal approval policy.
-CODEX_APPROVED_TOOLS = ('messages_poll', 'message_send', 'message_react', 'messages_ack')
+_BEFORE_THE_HUB = ('messages_poll', 'message_send', 'message_react', 'messages_ack')
+CODEX_APPROVED_TOOLS = (*_BEFORE_THE_HUB, 'agent_send')
 
 
-def _approvals_toml():
+def _approvals_toml(names=CODEX_APPROVED_TOOLS):
     return ''.join(f'\n[mcp_servers.telegram.tools.{name}]\napproval_mode = "approve"\n'
-                   for name in CODEX_APPROVED_TOOLS)
+                   for name in names)
 
 
 def _moved_runtime(selected, expected):
@@ -182,8 +183,9 @@ def _config_plan(project, expected, approvals=True):
     """Plan the project's Codex config.
 
     With ``approvals``, a new or older ``telegram`` entry without a ``tools``
-    table also gets the push-handling tool approvals. An existing ``tools``
-    table is the user's choice and stays unchanged.
+    table also gets the push-handling tool approvals. A ``tools`` table that
+    is exactly what an older setup wrote gets the new ones. Any other table
+    is the user's choice and stays unchanged.
     """
     _check_directory(project)
     folder = project / '.codex'
@@ -212,9 +214,11 @@ def _config_plan(project, expected, approvals=True):
             tools = selected.get('tools')
             if tools is not None and (not isinstance(tools, dict) or not all(isinstance(value, dict) for value in tools.values())):
                 raise CredentialError('project_mcp_config_conflict')
-            if tools is not None or not approvals:
+            older = tools == {name: {'approval_mode': 'approve'} for name in _BEFORE_THE_HUB}
+            if (tools is not None and not older) or not approvals:
                 return path, (_read_local(path) if path.exists() or path.is_symlink() else None), raw
-            proposed = raw + _approvals_toml()
+            missing = [name for name in CODEX_APPROVED_TOOLS if name not in (tools or {})]
+            proposed = raw + ('' if raw.endswith('\n') else '\n') + _approvals_toml(missing)
         else:
             suffix = '\n[mcp_servers.telegram]\ncommand = ' + json.dumps(expected['command']) + '\nargs = ' + json.dumps(expected['args']) + '\n'
             proposed = (raw or '') + suffix + (_approvals_toml() if approvals else '')
