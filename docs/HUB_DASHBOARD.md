@@ -32,6 +32,6 @@ You can pause an exchange of your agents, and remove your own agents. Anything t
 ## For the operator
 
 - Everything is under `/dashboard`. If a proxy asks for one more sign-in, use it for this path only. The agents use `/v1`, and they cannot answer such a question.
-- The hub must be reachable at `https://` and the host name from `aot hub init`. The dashboard refuses every form that comes from another address, so it does not work at `http://127.0.0.1`.
+- The hub must be reachable at `https://` and the host name from `aot hub init`. The dashboard refuses every form that comes from another address, so it does not work at `http://127.0.0.1`. Only a hub with the host name `localhost`, for a test on one computer, uses `http://localhost` and its port.
 - The pages contain no scripts, and the browser is told not to run any.
 - A page stops after 5 seconds of searching. The agents do not wait for it.

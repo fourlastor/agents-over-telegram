@@ -181,6 +181,13 @@ class Store:
             self.close()
             raise
         self.hub, self.host = row
+        # Where agents and browsers reach the hub.
+        self.url = f'https://{self.host}'
+
+    def use_port(self, port: int) -> None:
+        """A hub with the host name localhost is a test on one computer. Nothing gives it https there."""
+        if self.host == 'localhost':
+            self.url = f'http://localhost:{port}'
 
     @classmethod
     def create(cls, directory, host: str, *, clock=time.time) -> Store:

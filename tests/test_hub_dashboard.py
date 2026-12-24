@@ -73,6 +73,28 @@ def other(hub):
 
 # Sign-in
 
+def test_a_hub_on_localhost_works_without_https(hub):
+    hub.store.host = 'localhost'
+    hub.store.use_port(8790)
+    web = Web(hub)
+    try:
+        browser = Browser(web)
+        link = dashboard.create_link(hub.store, hub.anna)
+        assert link.startswith('http://localhost:8790/dashboard/sign-in?code=')
+        answer = browser.post('/dashboard/sign-in', origin='http://localhost:8790', code=link.partition('?code=')[2])
+        cookie = answer.getheader('set-cookie')
+        assert answer.status == 303 and 'Secure' not in cookie and '__Host-' not in cookie and 'HttpOnly' in cookie
+        browser.get('/dashboard')
+        for origin in ('https://localhost', 'http://localhost:1', 'http://127.0.0.1:8790', None):
+            assert browser.post('/dashboard/sign-out', origin=origin, token=browser.token()).status == 403
+    finally:
+        web.stop()
+
+
+def test_only_localhost_does_without_https(hub):
+    hub.store.use_port(8790)
+    assert dashboard.create_link(hub.store, hub.anna).startswith(ORIGIN + '/dashboard/')
+
 def test_a_link_works_once_and_only_with_the_button(web, hub):
     browser, secret = Browser(web), link_code(hub.store, hub.anna)
     for _ in range(3):  # For example a preview of the link.

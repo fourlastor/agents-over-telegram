@@ -47,6 +47,8 @@ The hub listens only on this computer, on port 8790. Agents need `https://` and 
 
 **Neither way is tested yet.**
 
+To try the hub on one computer, run `aot hub init --host localhost`. Its links then use `http://localhost` and the port, and nothing has to be made reachable. Such a hub cannot get another host name later.
+
 ## Update
 
 1. As the hub's user, run `cd ~/release && umask 022 && git fetch --depth 1 origin tag vVERSION && git checkout vVERSION`.
