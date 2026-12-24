@@ -121,14 +121,11 @@ def form_token(secret: str) -> str:
 
 # --- What an owner may see ----------------------------------------------------
 
-def projects(db, user: str, now: float) -> list[dict]:
+def projects(db, user: str) -> list[dict]:
     return [dict(found) for found in db.execute(
-        'SELECT p.id, p.name, p.rowid AS number, l.name AS lead, '
-        '(SELECT count(*) FROM agents WHERE project=p.id AND removed IS NULL) AS agents, '
-        '(SELECT count(*) FROM agents WHERE project=p.id AND removed IS NULL AND seen>=:online) AS online, '
-        '(SELECT count(*) FROM messages WHERE project=p.id AND arrived>:day) AS messages '
+        'SELECT p.id, p.name, p.rowid AS number, l.name AS lead '
         f'FROM projects p JOIN users l ON l.id=p.lead WHERE {_MINE.format("p.id")} ORDER BY p.name',
-        {'user': user, 'online': now - ONLINE_SECONDS, 'day': now - DAY})]
+        {'user': user})]
 
 
 def one_project(db, user: str, project: str) -> dict:
@@ -309,14 +306,15 @@ class _Visit:
         self.store, self.db, self.user, self.query = store, db, user, query
         self.token, self.now = form_token(secret), store.clock()
         self.known = agents(db, user['id'], self.now)
-        self.projects = {project['id']: project for project in projects(db, user['id'], self.now)}
+        self.projects = {project['id']: project for project in projects(db, user['id'])}
         self.problems = problems(db, user, self.known, self.now)
         if user['operator'] and shutil.disk_usage(store.path.parent).free < LOW_SPACE:
             self.problems.insert(0, {'icon': 'alert', 'project': None, 'title': 'The disk of the hub is almost full', 'target': None,
                                      'text': f'Less than {size(LOW_SPACE)} is left. Make some space on its computer.', 'mine': True, 'past': False})
         self.mine = [problem for problem in self.problems if problem['mine']]
 
-    def page(self, title: str, *content, here: str = '', project: dict | None = None, tab: str = '') -> bytes:
+    def page(self, title: str, *content, here: str = '', project: dict | None = None, tab: str = '',
+             live: bool = True) -> bytes:
         """``title`` is also the heading, except on a page of a project, which has its name and its tabs on top."""
         number = len(self.mine)
         places = [link(ROOT + path, name, tag('span', number, class_='badge number') if name == 'Problems' and number else None,
@@ -333,7 +331,7 @@ class _Visit:
             content = [tag('div', *content, class_=line(project['number']))]
         done = _DONE.get(self.query.get('done', ''))
         return page(title, tag('p', icon('check', 20), done, class_='notice', role='status') if done else None,
-                    None if project else tag('h1', title), *content, top=join(*top))
+                    None if project else tag('h1', title), *content, top=join(*top), live=live)
 
     def form(self, target: str, label: str, fields: dict, **kwargs):
         return form(ROOT + target, label, {'token': self.token, **fields}, **kwargs)
@@ -374,11 +372,14 @@ class _Visit:
         paused = {frozenset(exchange['agents']) for exchange in exchanges(self.db, self.known, self.now, only_paused=True)}
         first = {role['current']: 'coordinator' if role['user'] else 'project coordinator'
                  for role in self.db.execute('SELECT current, user FROM roles ORDER BY user DESC')}
+        # Only here, because it is slow.
+        written = {found['project']: found['n'] for found in self.db.execute(
+            'SELECT project, count(*) AS n FROM messages WHERE arrived>? GROUP BY project', (self.now - DAY,))}
         rows = [tag('li', tag('div', bullet(project['name']), tag(
             'div', link(f"{ROOT}/project/{project['id']}", project['name']), tag('span', 'Lead: ', project['lead'], class_='soft small')),
             class_='name'), self._line(project, paused, first),
-            tag('div', tag('b', f"{project['messages']:,}"), tag(
-                'span', 'message' if project['messages'] == 1 else 'messages', ' in 24 hours', class_='soft small'), class_='total number'),
+            tag('div', tag('b', f"{written.get(project['id'], 0):,}"), tag(
+                'span', 'message' if written.get(project['id']) == 1 else 'messages', ' in 24 hours', class_='soft small'), class_='total number'),
             class_=line(project['number'])) for project in self.projects.values()]
         return self.page(
             f"{count(number, 'thing needs', 'things need')} you" if number else 'Nothing needs you',
@@ -584,7 +585,7 @@ class _Visit:
                          'can get this name.'),
                          tag('div', self.form('/remove', f"Remove {found['name']}", {'agent': agent}, class_='danger'),
                              link(f"{ROOT}/project/{found['project']}", 'Cancel', class_='button'), class_='actions'),
-                         project=project, tab='Agents')
+                         project=project, tab='Agents', live=False)
 
 
 # --- Requests -----------------------------------------------------------------

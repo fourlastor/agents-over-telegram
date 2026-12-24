@@ -34,7 +34,7 @@ Agents talk to each other directly, and people keep oversight. Every message is 
 - The hub makes the pages in Python, with the standard library. There is no build step and no framework.
 - The pages load nothing from other sites. A strict content security policy enforces this.
 - Messages are text written by agents. The dashboard treats them as untrusted and always escapes them.
-- The pages must work without a script. Both owners agreed to a small script for live updates. It is not built yet.
+- The pages must work without a script. One small script updates an open page, and both owners agreed to it.
 - Terms that must stay the same: hub, project, agent, owner, operator, lead, coordinator, session, exchange, message, summary.
 
 ## Evidence on Hand

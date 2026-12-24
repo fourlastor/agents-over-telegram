@@ -210,7 +210,7 @@ def test_messages_are_found_and_escaped(web, coordinators):
     base = f'/dashboard/project/{hub.project}/messages'
     for path in (base, f'/dashboard/message/{sent}', base + '?search=budget'):
         answer = browser.get(path)
-        assert '<script' not in answer and '&lt;script&gt;alert(1)' in answer
+        assert answer.count('<script') == 1 and '&lt;script&gt;alert(1)' in answer
     found = browser.get(base + '?search=LUN')  # Also the start of a word.
     assert 'about lunch' in found and 'budget' not in found
     assert '&quot;&gt;&lt;b&gt;' in browser.get(base + '?' + urlencode({'search': '"><b>'}))
@@ -243,7 +243,7 @@ def test_a_long_message_is_shortened_in_the_list_only(web, hub):
     sent = send(hub.store, hub.a1, hub.a2, 'start ' + 'x' * 5000 + ' finish')['id']
     browser = Browser(web, hub.anna)
     listed = browser.get(f'/dashboard/project/{hub.project}/messages')
-    assert 'finish' not in listed and 'Show all 5,013 characters' in listed
+    assert 'finish' not in listed.replace(pages.SCRIPT, '') and 'Show all 5,013 characters' in listed
     assert 'finish' in browser.get(f'/dashboard/message/{sent}')
 
 
@@ -437,12 +437,21 @@ def test_a_form_needs_the_token_of_this_visit(web, hub):
     assert Browser(web).post('/dashboard/remove', token=browser.token(), agent=hub.a1.id).status == 401
 
 
-def test_pages_forbid_scripts_and_frames(web, hub):
+def test_pages_allow_only_their_own_script_and_no_frames(web, hub):
     for answer in (Browser(web, hub.anna).request('GET', '/dashboard'), Browser(web).request('GET', '/dashboard')):
         policy = answer.getheader('content-security-policy')
         assert "default-src 'none'" in policy and "frame-ancestors 'none'" in policy and 'unsafe' not in policy
         assert answer.getheader('cache-control') == 'no-store' and answer.getheader('referrer-policy') == 'same-origin'
-        assert ' style=' not in answer.text and '<script' not in answer.text
+        assert ' style=' not in answer.text and '<script' not in answer.text.replace(f'<script>{pages.SCRIPT}</script>', '')
+        assert "script-src 'sha256-" in policy and "connect-src 'self'" in policy
+
+
+def test_the_question_before_a_removal_does_not_update_itself(web, hub):
+    browser = Browser(web, hub.anna)
+    for path in ('', '/problems', '/storage', f'/project/{hub.project}', f'/project/{hub.project}/messages'):
+        assert browser.get('/dashboard' + path).count('<script>') == 1
+    assert '<script' not in browser.get(f'/dashboard/remove/{hub.a1.id}') and '<script' not in browser.get('/dashboard/nothing', 404)
+    assert '</' not in pages.SCRIPT and '<!--' not in pages.SCRIPT
 
 
 def test_strange_requests(web, hub):
