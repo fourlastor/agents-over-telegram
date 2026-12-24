@@ -9,6 +9,7 @@ This page is for the person who runs a hub. [HUB_BOT.md](HUB_BOT.md) explains ho
 The running hub copies its database once a day to the folder `backups`, inside the hub's own folder. It keeps the copies for 7 days. A message that the hub deleted can therefore stay in a backup for up to 7 more days. If a backup fails, the hub's bot tells the operators.
 
 - `aot hub backup` makes a copy now, also while the hub runs.
+- Seven copies need up to seven times the space of the database. A database of 1 GB needs about 7 GB for its backups.
 - The copies are on the same disk as the hub. Copy them to another place too, and protect them: they contain every message.
 - The token of the hub's bot is not in a backup. On a new computer, run `aot hub bot` again.
 

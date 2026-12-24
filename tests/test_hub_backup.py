@@ -188,6 +188,39 @@ def test_a_wrong_file_changes_nothing(hub, tmp_path):
     assert sorted(os.listdir(hub.directory))[0] != DATABASE + '.new' and DATABASE + '.new' not in os.listdir(hub.directory)
 
 
+@pytest.mark.parametrize('work_file', [DATABASE + '.new', DATABASE + '.new.part'])
+def test_a_journal_from_a_power_loss_does_not_damage_a_restore(hub, work_file):
+    for number in range(30):
+        send(hub.store, hub.a1, hub.a2, str(number) * 3000)
+        hub.clock.now += 3600
+    first = run(hub, 'backup')['backup']
+    hub.store.close()
+    # A process that ended in the middle of a transaction, after SQLite had written a part of it.
+    work = hub.directory / work_file
+    work.write_bytes(open(first, 'rb').read())
+    subprocess.run([sys.executable, '-c', '''
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+db.execute('PRAGMA cache_size=1')
+db.execute('BEGIN')
+db.execute("UPDATE messages SET envelope=upper(envelope) || 'x'")
+db.execute('DELETE FROM audit')
+os._exit(0)
+''', str(work)], check=True)
+    journal = work.with_name(work.name + '-journal')
+    assert journal.stat().st_size > 0
+    store = reopen(hub)
+    with store.tx() as db:
+        db.execute('DELETE FROM messages WHERE seq>5')
+    second = backup.make(hub.directory, time.time() + 60)
+    store.close()
+    run(hub, 'restore', file=second)
+    with reopen(hub).tx() as db:
+        assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
+        assert db.execute('SELECT count(*) FROM messages').fetchone()[0] == 5
+    assert not journal.exists() and not work.exists()
+
+
 @pytest.mark.skipif(os.name == 'nt', reason='needs SIGTERM')
 def test_a_restore_needs_a_stopped_hub(tmp_path):
     """With the real command."""

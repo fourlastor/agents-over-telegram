@@ -63,10 +63,17 @@ def due(directory, now: float) -> bool:
     return not copies or not 0 <= now - _made(copies[-1]) < DAY
 
 
+def _clear(path: Path) -> None:
+    """Delete a work file and what SQLite left next to it. An old journal would be applied to a new file."""
+    # The journal goes first: when this stops halfway, no journal is left without its own file.
+    for name in (*_SIDE_FILES, ''):
+        path.with_name(path.name + name).unlink(missing_ok=True)
+
+
 def _copy(source: Path, target: Path) -> None:
     """A complete copy at one moment, also while the hub writes. The file appears only when it is complete."""
     part = target.with_name(target.name + '.part')
-    part.unlink(missing_ok=True)
+    _clear(part)
     os.close(os.open(part, os.O_CREAT | os.O_EXCL | os.O_RDWR | compat.O_BINARY, 0o600))
     try:
         with contextlib.closing(sqlite3.connect(f'{source.absolute().as_uri()}?mode=ro', uri=True, timeout=30)) as old, \
@@ -78,9 +85,8 @@ def _copy(source: Path, target: Path) -> None:
             os.fsync(stream.fileno())
         os.replace(part, target)
     finally:
-        for name in ('', *_SIDE_FILES):
-            with contextlib.suppress(OSError):
-                part.with_name(part.name + name).unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            _clear(part)
 
 
 def _check(db) -> None:
@@ -137,6 +143,7 @@ def restore(directory, source, now: float) -> dict:
     if not source.is_file():
         raise HubError('backup_not_found')
     try:
+        _clear(new)
         _copy(source, new)
         with contextlib.closing(sqlite3.connect(new, isolation_level=None)) as db:
             db.row_factory = sqlite3.Row
@@ -150,6 +157,9 @@ def restore(directory, source, now: float) -> dict:
                        (now, OPERATOR, 'restored', json.dumps({'from': source.name})))
             db.execute('COMMIT')
             db.execute('PRAGMA journal_mode=WAL')
+        # The finished file, before it replaces anything.
+        with contextlib.closing(sqlite3.connect(new, isolation_level=None)) as db:
+            _check(db)
         for name in _SIDE_FILES:
             new.with_name(new.name + name).unlink(missing_ok=True)
         kept = _set_aside(directory, current, now)
@@ -160,7 +170,7 @@ def restore(directory, source, now: float) -> dict:
         raise HubError('storage_error') from None
     finally:
         with contextlib.suppress(OSError):
-            new.unlink(missing_ok=True)
+            _clear(new)
     return {'restored': source.name, 'replaced_database': str(kept) if kept else None, 'changes_after_the_backup': changes}
 
 
