@@ -2,7 +2,7 @@
 
 Everything is under /dashboard, so that a proxy can ask for one more sign-in
 there without stopping the agents. Every query names the owner, and finds only
-the projects that this owner is a member of. The pages have no scripts.
+the projects that this owner is a member of. Every page works without its script.
 
 It can only show things and take access away. Anything that gives access needs
 a button in Telegram.
@@ -23,9 +23,9 @@ from urllib.parse import parse_qsl, urlencode
 from . import HubError, updates
 from .identity import is_id
 from .mail import DAY, HOUR, NOT_PAUSED
-from .pages import (FONT, FONT_PATH, POLICY, Markup, ago, bullet, count, form, hidden, icon, join, line, link, mark, moment,
+from .pages import (FONT, FONT_PATH, POLICY, Markup, ago, bullet, count, form, hidden, icon, join, left, line, link, mark, moment,
                     page, size, table, tag)
-from .store import ONLINE_SECONDS, SETTINGS, Store
+from .store import ONLINE_SECONDS, SETTINGS, Store, pair
 
 LOG = logging.getLogger(__name__)
 ROOT = '/dashboard'
@@ -44,9 +44,6 @@ STATIONS = 6
 _MINE = '{} IN (SELECT project FROM members WHERE user=:user)'
 _STATUS = {'queued': ('waiting', 'soft'), 'received': ('received', ''), 'handled': ('handled', 'good'),
            'expired': ('expired', 'bad'), 'withdrawn': ('withdrawn', 'soft')}
-_RESUME = 'To resume it, write /exchanges to the hub bot in Telegram.'
-_DONE = {'paused': f'The exchange is paused. {_RESUME}',
-         'removed': 'The agent was removed.'}
 _PROBLEMS = {
     'not_found': (404, 'Not found', 'This page does not exist, or you cannot see it.'),
     'wrong_method': (405, 'Not possible', 'This address does not work this way.'),
@@ -160,7 +157,8 @@ def exchanges(db, known: dict, now: float, *, only_paused: bool = False) -> list
         # Nobody can resume an exchange with a removed agent, so it is not a problem to solve.
         if all(agent in known for agent in members) and (both not in paused or not any(known[agent]['removed'] for agent in members)):
             answer.append({'agents': sorted(members, key=lambda agent: known[agent]['name']), 'messages': recent.get(both, 0), 'paused': both in paused,
-                           'reason': paused[both]['reason'] if both in paused else None})
+                           'reason': paused[both]['reason'] if both in paused else None,
+                           'since': paused[both]['paused'] if both in paused else None})
     return answer
 
 
@@ -186,9 +184,9 @@ def _words(search: str) -> str:
     return ' '.join('"' + word.replace('"', '""') + '"*' for word in search.replace('\0', ' ').split() if any(c.isalnum() for c in word))
 
 
-def messages(db, user: str, project: str, *, search: str = '', agent: str = '', conversation: str = '',
+def messages(db, user: str, project: str, *, search: str = '', agent: str = '', conversation: str = '', both: str = '',
              before: int | None = None, limit: int = PAGE) -> list[dict]:
-    """Newest first."""
+    """Newest first. ``both`` are the two agents of one exchange, as the store writes them."""
     words = _words(search)
     if search.strip() and not words:
         return []
@@ -201,12 +199,14 @@ def messages(db, user: str, project: str, *, search: str = '', agent: str = '', 
         where.append('(m.sender=:agent OR d.receiver=:agent)')
     if conversation:
         where.append('m.conversation=:conversation')
+    if both:
+        where.append('m.pair=:both')
     if before is not None:
         where.append(f'{order}<:before')
     return [dict(found) for found in db.execute(
         f'{_MESSAGE} FROM {source} {_MESSAGE_JOINS} WHERE {" AND ".join(where)} ORDER BY {order} DESC LIMIT :limit',
         {'project': project, 'user': user, 'words': words, 'agent': agent, 'conversation': conversation,
-         'before': before, 'limit': limit})]
+         'both': both, 'before': before, 'limit': limit})]
 
 
 _MESSAGE = ('SELECT m.seq, m.id, m.project, m.sender, m.conversation, m.reply_to, m.role, m.arrived, m.key, m.text, '
@@ -223,26 +223,36 @@ def one_message(db, user: str, message: str) -> dict:
     return dict(found)
 
 
-def problems(db, user: dict, known: dict, now: float) -> list[dict]:
+def are_paused(first: dict, second: dict) -> str:
+    return f"{first['name']} and {second['name']} are paused" if first['id'] != second['id'] else f"The sessions of {first['name']} are paused"
+
+
+def row_of(agents) -> str:
+    """The id of the row of an exchange, so that a link can go to it."""
+    return 'exchange-' + '-'.join(sorted(agents))
+
+
+def problems(db, user: dict, known: dict, now: float, bot: str = 'the hub bot') -> list[dict]:
     """What is wrong, first what this owner can solve (``mine``). ``target`` is the place in the project that shows more.
 
     ``past`` is what nobody can solve any more, so it does not count as something that needs a person.
     """
     answer = []
 
-    def add(icon: str, project: str, title: str, text: str, target: str | None = '', *, mine: bool = True, past: bool = False):
+    def add(icon: str, project: str, title: str, text, target: str | None = '', *, mine: bool = True, past: bool = False):
         answer.append({'icon': icon, 'project': project, 'title': title, 'text': text, 'target': target, 'mine': mine, 'past': past})
 
-    for found in db.execute("SELECT name, project FROM requests WHERE user=? AND status='waiting' AND expires>? ORDER BY created",
+    for found in db.execute("SELECT name, project, created, expires FROM requests WHERE user=? AND status='waiting' AND expires>? ORDER BY created",
                             (user['id'], now)):
-        add('alert', found['project'], f"{found['name']} waits for your approval", 'Write /agents to the hub bot in Telegram.', None)
+        add('alert', found['project'], f"{found['name']} waits for your approval", [
+            f"It asked {ago(found['created'], now)}, and the request ends in {left(found['expires'], now)}. Write /agents to ", bot, ' in Telegram.'], None)
     for exchange in exchanges(db, known, now, only_paused=True):
         first, second = (known[agent] for agent in exchange['agents'])
         mine = user['id'] in (first['user'], second['user'])
-        why = 'They reached the daily limit.' if exchange['reason'] == 'daily_limit' else 'An owner paused this exchange.'
-        add('pause', first['project'], f"{first['name']} and {second['name']} are paused" if first['id'] != second['id'] else
-            f"The sessions of {first['name']} are paused", f'{why} ' + (_RESUME if mine else ' or '.join(
-                sorted({first['owner'], second['owner']})) + ' can resume it.'), '#exchanges', mine=mine)
+        why = 'They reached the daily limit' if exchange['reason'] == 'daily_limit' else 'An owner paused this exchange'
+        add('pause', first['project'], are_paused(first, second), [f"{why} {ago(exchange['since'], now)}. ", [
+            'To resume it, write /exchanges to ', bot, ' in Telegram.'] if mine else ' or '.join(
+                sorted({first['owner'], second['owner']})) + ' can resume it.'], '#' + row_of(exchange['agents']), mine=mine)
     for found in db.execute(f'SELECT r.current, r.user, r.project, p.lead FROM roles r JOIN projects p ON p.id=r.project WHERE '
                             f'{_MINE.format("r.project")} ORDER BY p.name, r.name', {'user': user['id']}):
         current = known.get(found['current'])
@@ -303,12 +313,13 @@ def stations(members: list[dict], first: set, paused: set) -> tuple[list[tuple[d
 class _Visit:
     """One request of an owner who is signed in."""
 
-    def __init__(self, store: Store, db, user: dict, secret: str, query: dict):
+    def __init__(self, store: Store, db, user: dict, secret: str, query: dict, bot: str | None = None):
         self.store, self.db, self.user, self.query = store, db, user, query
         self.token, self.now = form_token(secret), store.clock()
         self.known = agents(db, user['id'], self.now)
         self.projects = {project['id']: project for project in projects(db, user['id'])}
-        self.problems = problems(db, user, self.known, self.now)
+        self.bot = link(f'https://t.me/{bot}', 'the hub bot', rel='noreferrer') if bot else 'the hub bot'
+        self.problems = problems(db, user, self.known, self.now, self.bot)
         if user['operator'] and shutil.disk_usage(store.path.parent).free < LOW_SPACE:
             self.problems.insert(0, {'icon': 'alert', 'project': None, 'title': 'The disk of the hub is almost full', 'target': None,
                                      'text': f'Less than {size(LOW_SPACE)} is left. Make some space on its computer.', 'mine': True, 'past': False})
@@ -330,9 +341,21 @@ class _Visit:
             top.append(tag('div', tag('div', bullet(project['name']), tag('h1', project['name'])),
                            tag('nav', tabs, class_='tabs', aria_label='Project'), class_=f"band {line(project['number'])}"))
             content = [tag('div', *content, class_=line(project['number']))]
-        done = _DONE.get(self.query.get('done', ''))
-        return page(title, tag('p', icon('check', 20), done, class_='notice', role='status') if done else None,
+        return page(title, self._notice('The agent was removed.') if self.query.get('done') == 'removed' else None,
                     None if project else tag('h1', title), *content, top=join(*top), live=live)
+
+    @staticmethod
+    def _notice(*text) -> Markup:
+        return tag('p', icon('check', 20), tag('span', *text), class_='notice', role='status')
+
+    def _both(self, known: dict) -> str:
+        """The exchange that the address names. Its agents must be in ``known``."""
+        members = self.query.get('pair', '').split('|')
+        if members == ['']:
+            return ''
+        if len(members) != 2 or any(agent not in known for agent in members):
+            raise HubError('not_found')
+        return pair(*members)
 
     def form(self, target: str, label: str, fields: dict, **kwargs):
         return form(ROOT + target, label, {'token': self.token, **fields}, **kwargs)
@@ -388,10 +411,16 @@ class _Visit:
         return self.page(
             f"{count(number, 'thing needs', 'things need')} you" if number else 'Nothing needs you',
             self._signs(self.mine[:most]) if number else
-            None if others else tag('p', 'No problems in your projects.', class_='lead'),
-            tag('p', link(ROOT + '/problems', f'Show all {len(self.problems)} problems' if number > most else
-                          f"{count(others, 'problem')} that other people can solve"), class_='note') if number > most or others else None,
-            tag('h2', 'Projects'), tag('ul', rows, class_='projects') if rows else tag('p', 'You are not in a project yet.', class_='panel empty'),
+            None,
+            tag('p', link(ROOT + '/problems', ' and '.join(words for words in (
+                f'Show all {number} things that need you' if number > most else None,
+                f"{count(others, 'problem')} that other people can solve" if others else None) if words)), class_='note')
+            if number > most or others else None,
+            tag('h2', 'Projects'), tag('ul', rows, class_='projects') if rows else
+            tag('div', tag('p', tag('b', 'You are not in a project yet.')), tag('p', [
+                'To make one, run this on the computer of the hub: aot hub invite --operator --name YOUR-NAME --project PROJECT']
+                if self.user['operator'] else ['Ask the operator of the hub to invite you. The operator writes /invite to ', self.bot,
+                                               ' in Telegram, and sends you the link.']), class_='panel empty'),
             here='Projects')
 
     def all_problems(self) -> bytes:
@@ -431,24 +460,36 @@ class _Visit:
             class_='stop' + ('' if agent['online'] else ' off'), data_key=agent['id'])
             for agent in sorted(self.known.values(), key=lambda agent: agent['id'] not in roles)
             if agent['project'] == project and agent['removed'] is None]
-        pairs = []
-        for exchange in exchanges(self.db, {name: agent for name, agent in self.known.items() if agent['project'] == project}, self.now):
+        pairs, paused, can_pause = [], set(), False
+        here = {name: agent for name, agent in self.known.items() if agent['project'] == project}
+        both = self._both(here)
+        for exchange in exchanges(self.db, here, self.now):
             first, second = (self.known[agent] for agent in exchange['agents'])
             mine = self.user['id'] in (first['user'], second['user'])
+            can_pause = can_pause or mine
+            if exchange['paused']:
+                paused.add(pair(*exchange['agents']))
+            names = f"{first['name']} and {second['name']}"
             pairs.append(tag(
                 'li', tag('div', tag('b', first['name']), hidden(' and '), tag(
                     'span', mark('pause') if exchange['paused'] else None, class_='link cut' if exchange['paused'] else 'link'),
                     tag('b', second['name'])),
-                tag('span', count(exchange['messages'], 'message'), ', ',
-                    tag('span', 'paused', class_='warn') if exchange['paused'] else 'open', class_='soft number'),
-                tag('div', self.form('/pause', 'Pause', {'first': first['id'], 'second': second['id']})
-                    if mine and not exchange['paused'] else None, class_='end'),
-                tag('p', _RESUME, class_='soft small') if mine and exchange['paused'] else None, class_='pair',
+                tag('span', link(f"{ROOT}/project/{project}/messages?{urlencode({'pair': pair(first['id'], second['id'])})}",
+                                 count(exchange['messages'], 'message') if exchange['messages'] else 'Older messages',
+                                 hidden(f' between {names}')), ', ',
+                    tag('span', f"paused {ago(exchange['since'], self.now)}", class_='warn') if exchange['paused'] else 'open',
+                    class_='soft number'),
+                tag('div', self.form('/pause', 'Pause', {'first': first['id'], 'second': second['id']}, name=f'Pause {names}')
+                    if mine and not exchange['paused'] else None, class_='end'), class_='pair', id=row_of(exchange['agents']),
                 data_key='|'.join(sorted(exchange['agents']))))
         return self.page(
             found['name'], tag('h2', 'Agents'),
             tag('ul', stops, class_='panel') if stops else tag('p', 'No agents yet.', class_='panel empty'),
-            tag('h2', 'Exchanges in the last 24 hours', id='exchanges'),
+            tag('h2', 'Exchanges in the last 24 hours'),
+            tag('p', 'Pause stops an exchange at once. To resume it, write /exchanges to ', self.bot, ' in Telegram.',
+                class_='soft before') if can_pause else None,
+            self._notice(are_paused(*sorted((here[agent] for agent in both.split('|')), key=lambda agent: agent['name'])), '.')
+            if both in paused and self.query.get('done') == 'paused' else None,
             tag('ul', pairs, class_='panel') if pairs else tag('p', 'None.', class_='panel empty soft'),
             tag('p', f'The hub pauses an exchange after {count(limit, "message")} in 24 hours.', class_='note'), project=found, tab='Agents')
 
@@ -480,7 +521,9 @@ class _Visit:
             style = 'warn'
         text = message['text'] if whole else message['text'][:PREVIEW]
         target = f"{ROOT}/message/{message['id']}"
-        return tag('article', tag('div', moment(message['arrived']) if whole else link(target, moment(message['arrived'])), class_='time number'),
+        return tag('article', tag('div', moment(message['arrived']) if whole else link(
+            target, moment(message['arrived']), aria_label=f"{moment(message['arrived'])}, from {message['sender_name']} to {message['receiver_name']}"),
+                                  class_='time number'),
                    tag('div', tag('header', tag('b', message['sender_name'], icon('to'), hidden(' to '), message['receiver_name']),
                                   tag('span', message['session_name'], class_='soft') if message['session_name'] else None,
                                   tag('span', name, class_=style or None)),
@@ -495,14 +538,15 @@ class _Visit:
         agent = self.query.get('agent', '') if self.query.get('agent', '') in known else ''
         conversation = self.query.get('conversation', '')
         conversation = conversation if is_id(conversation, 'conversation') else ''
+        both = self._both(known)
         before = self.query.get('before', '')
         before = int(before) if before.isascii() and before.isdigit() and len(before) < 16 else None
         shown = messages(self.db, self.user['id'], project, search=search, agent=agent, conversation=conversation,
-                         before=before, limit=PAGE + 1)
+                         both=both, before=before, limit=PAGE + 1)
         base = f'{ROOT}/project/{project}/messages'
         older = None
         if len(shown) > PAGE:
-            kept = {'search': search, 'agent': agent, 'conversation': conversation, 'before': shown[PAGE - 1]['seq']}
+            kept = {'search': search, 'agent': agent, 'conversation': conversation, 'pair': both, 'before': shown[PAGE - 1]['seq']}
             older = tag('p', link(f'{base}?{urlencode({name: value for name, value in kept.items() if value})}', 'Older messages',
                                   class_='button'), class_='actions')
         days = self.store.setting(self.db, 'log_days')
@@ -513,8 +557,11 @@ class _Visit:
                     tag('option', one['name'] + (' (removed)' if one['removed'] else ''), value=one['id'],
                         selected=one['id'] == agent) for one in known.values()], name='agent')),
                 tag('input', type='hidden', name='conversation', value=conversation) if conversation else None,
+                tag('input', type='hidden', name='pair', value=both) if both else None,
                 tag('button', 'Search', class_='main'), action=base, class_='search', role='search'),
             tag('p', 'Only one conversation. ', link(base, 'Show all messages'), class_='notice') if conversation else None,
+            tag('p', 'Only between ', ' and '.join(sorted(known[one]['name'] for one in both.split('|'))), '. ',
+                link(base, 'Show all messages'), class_='notice') if both else None,
             tag('div', [self._message(message) for message in shown[:PAGE]], class_='panel log') if shown else
             tag('p', 'No messages found.' if search or agent or before else 'No messages yet.', class_='panel empty'), older,
             tag('p', f'The hub keeps messages for {count(days, "day")}.', class_='note'), project=found, tab='Messages')
@@ -600,6 +647,7 @@ class Dashboard:
 
     def __init__(self, store: Store):
         self.store = store
+        self.bot: str | None = None  # The Telegram name of the bot of the hub.
         self._cookie_name = COOKIE if store.url.startswith('https:') else COOKIE.removeprefix('__Host-')
         # Its own threads: a small computer has only a few others, and the agents need those.
         self._threads = ThreadPoolExecutor(MAX_AT_ONCE, 'aot-hub-dashboard')
@@ -673,7 +721,7 @@ class Dashboard:
             return 200, page('AOT hub', tag('p', 'Sign in as ', tag('b', name), '? You stay signed in for 12 hours.'),
                              form(ROOT + '/sign-in', 'Sign in', {'code': code}, class_='main')), []
         with self.store.read() as db:
-            visit = _Visit(self.store, db, visitor(db, secret, self.store.clock()), secret, query)
+            visit = _Visit(self.store, db, visitor(db, secret, self.store.clock()), secret, query, self.bot)
             parts = path.split('/')[1:]
             match parts:
                 case [] | ['']:
@@ -715,7 +763,7 @@ class Dashboard:
             if first not in known or second not in known:
                 raise HubError('not_found')
             self.store.pause(first, second, by=user)
-            return self._go(f"/project/{known[first]['project']}?done=paused")
+            return self._go(f"/project/{known[first]['project']}?{urlencode({'done': 'paused', 'pair': pair(first, second)})}#{row_of((first, second))}")
         if path == '/remove':
             agent = fields.get('agent', '')
             if agent not in known:

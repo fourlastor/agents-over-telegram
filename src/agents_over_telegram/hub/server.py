@@ -301,6 +301,7 @@ def serve(store: Store, *, port: int, bot=None) -> None:
 
     store.use_port(port)
     hub = Hub(store)
+    hub.dashboard.bot = bot and bot.username
     helpers = [Watcher(store, can_tell=bot is not None), *([bot] if bot is not None else [])]
 
     class Server(uvicorn.Server):

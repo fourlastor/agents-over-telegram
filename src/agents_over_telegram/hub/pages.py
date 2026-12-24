@@ -60,11 +60,11 @@ main{padding-block:2.5rem 5rem}.band+main{padding-block-start:1.75rem}.band+main
 font-size:1.375rem;font-weight:800;line-height:1}
 .notice{display:flex;gap:.75rem;margin-bottom:1.5rem;padding:.875rem 1.25rem;border-radius:.875rem;background:var(--card);max-width:none}
 .notice svg{margin-top:.125rem;color:var(--good)}
-.stale{position:sticky;z-index:3;top:0;max-width:none;padding:.75rem max(1.5rem,calc(50vw - 41rem));background:var(--warn);color:var(--page);font-weight:600}
+.stale{position:sticky;z-index:3;top:0;margin:0;max-width:none;padding:.75rem max(1.5rem,calc(50vw - 41rem));background:var(--warn);color:var(--page);font-weight:600}
 .stale[hidden]{display:none}
 .panel{background:var(--card);border-radius:.875rem;overflow:hidden}
 .panel>li,.panel>article{border-top:1px solid var(--line);padding:1rem 1.5rem}.panel>:first-child{border-top:0}
-.panel.empty{padding:1.5rem}
+.panel.empty{padding:1.5rem;max-width:none}.panel.empty p+p{margin-top:.25rem}
 .signs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,28rem),1fr));gap:1px;margin-top:1.5rem;border-radius:.875rem;
 overflow:hidden;background:var(--sign);color:var(--sign-text)}
 .signs li{display:flex;gap:1rem;padding:1.125rem 1.5rem;box-shadow:0 0 0 1px var(--sign-line)}
@@ -105,7 +105,8 @@ padding-block:1.125rem;padding-left:4.75rem!important;min-height:5rem}
 .link{flex:none;position:relative;width:4.5rem;height:.5rem;background:var(--track);border-radius:.25rem}
 .link.cut{background:linear-gradient(90deg,var(--track) 24%,transparent 24% 76%,var(--track) 76%)}
 .link .mark{position:absolute;left:50%;top:50%;margin:-.8125rem 0 0 -.8125rem}
-.pair p{grid-column:1/-1}
+.pair{scroll-margin:1.5rem}.pair:target{background:var(--hover);outline:3px solid var(--track);outline-offset:-3px;border-radius:.875rem}
+.before{margin-bottom:.75rem;max-width:none}
 .note{margin-top:.75rem;font-size:.875rem;color:var(--soft)}
 .tree{padding:.5rem 0}.tree>li{padding-block:.25rem}
 .tree ul{padding-left:2.25rem}.tree li{position:relative}
@@ -164,14 +165,14 @@ button.main:hover{opacity:.88}button.danger:hover{background:#96190f}}
 .band{padding-block:1.25rem .75rem}.tabs{margin:1rem -.5rem 0}
 .signs li,.panel>li,.panel>article{padding-inline:1rem}
 .projects>li{grid-template-columns:minmax(0,1fr);padding:1.125rem 1rem;gap:1rem}
-.total{display:flex;align-items:baseline;gap:.375rem}.total b{font-size:1rem}
+.total{display:flex;align-items:baseline;gap:.375rem;text-align:left}.total b{font-size:1rem}
 .stations{display:block}.stations li{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 .625rem;min-height:2.75rem;padding:.1875rem 0 0 2.75rem;text-align:left;font-size:1rem}
 .stations li:last-child{min-height:1.75rem}.stations small{display:inline;font-size:.875rem}
 .stations li::before{left:.625rem;top:.875rem;width:.5rem;height:100%}
 .stations li::after{left:0;margin:0}
-.stations li.cut{min-height:4.75rem}
-.stations li.cut::before{background:linear-gradient(var(--track) 30%,transparent 30% 70%,var(--track) 70%)}
-.stations .mark{left:.0625rem;top:auto;bottom:.6875rem;margin:0}.cause{display:block;position:absolute;left:2.75rem;bottom:.6875rem}
+.stations li.cut{padding-bottom:.6875rem}
+.stations li.cut::before{background:linear-gradient(var(--track) calc(100% - 3.325rem),transparent calc(100% - 3.325rem) calc(100% - 1.425rem),var(--track) calc(100% - 1.425rem))}
+.stations .mark{left:.0625rem;top:auto;bottom:.6875rem;margin:0}.cause{display:block;flex:0 0 100%;margin-top:1.275rem}
 .stop{grid-template-columns:minmax(0,1fr) auto;padding-left:3.75rem!important}.stop::before{left:1.375rem}.stop::after{left:1.625rem}
 .stop>*{grid-column:1}.stop .open{grid-column:1;grid-row:auto}.stop .end{grid-column:2;grid-row:1/4}
 .pair{grid-template-columns:minmax(0,1fr) auto}.pair>div:first-child{grid-column:1/-1}.pair .end{grid-column:2}
@@ -184,6 +185,13 @@ th,td{padding-inline:1rem}
 .stack table,.stack tbody,.stack tr,.stack td{display:block}.stack tr:first-child{display:none}.stack tr{padding:.875rem 1rem;border-top:1px solid var(--line)}
 .stack tr:nth-child(2){border-top:0}.stack td{padding:0;border:0;text-align:left}.stack td::before{content:attr(data-label) ": ";color:var(--soft)}.stack td:first-child::before{content:none}dl{grid-template-columns:minmax(0,1fr);gap:0}dd{margin-bottom:.75rem}
 .alone{margin-top:0;padding:1.5rem}}
+@media(max-width:20rem){
+.bar,.band,main,.stale{padding-inline:.75rem}h1{font-size:1.5rem}h2{font-size:1.25rem}.bullet{display:none}
+.bar form{order:2;margin:0 0 0 -.5rem}.bar nav a,.tabs a,.bar form button{padding-inline:.5rem}
+.signs li{display:block;padding:1rem}.signs .mark{float:left;margin:0 .625rem .125rem 0}.signs b{font-size:1rem}
+.name a{font-size:1.125rem}.stop{grid-template-columns:minmax(0,1fr);padding-left:3.25rem!important}.stop::before{left:.875rem}.stop::after{left:1.125rem}
+.stop b{font-size:1rem}.stop .end{grid-column:1;grid-row:auto;justify-self:start;margin-top:.5rem}
+.pair{grid-template-columns:minmax(0,1fr)}.pair .end{grid-column:1;justify-self:start}}
 ::view-transition-old(root),::view-transition-new(root){animation-duration:.14s}
 @media(prefers-reduced-motion:reduce){@view-transition{navigation:none}button:active,.button:active{transform:none}}
 '''
@@ -271,13 +279,20 @@ def table(label: str, titles, rows, *, right=(), class_: str = '') -> Markup:
                class_=f'wide {class_}'.strip(), tabindex='0', role='region', aria_label=label)
 
 
-def form(target: str, label: str, fields: dict, *, class_: str | None = None) -> Markup:
-    return tag('form', [tag('input', type='hidden', name=name, value=value) for name, value in fields.items()],
-               tag('button', label, class_=class_), method='post', action=target)
+def form(target: str, label: str, fields: dict, *, class_: str | None = None, name: str | None = None) -> Markup:
+    return tag('form', [tag('input', type='hidden', name=key, value=value) for key, value in fields.items()],
+               tag('button', label, class_=class_, aria_label=name), method='post', action=target)
 
 
 def moment(at: float) -> str:
     return time.strftime('%d %b %Y, %H:%M UTC', time.gmtime(at))
+
+
+def left(until: float, now: float) -> str:
+    seconds = max(0, int(until - now))
+    if seconds < 60:
+        return 'less than 1 minute'
+    return next(count(seconds // size, name) for size, name in ((3600, 'hour'), (60, 'minute')) if seconds >= size)
 
 
 def ago(at: float | None, now: float) -> str:
@@ -314,5 +329,5 @@ def page(title: str, *content, top=None, live: bool = False) -> bytes:
                                    tag('title', f'{title} – AOT hub'),
                                    tag('link', rel='preload', href=FONT_PATH, as_='font', type='font/woff2', crossorigin='anonymous'),
                                    tag('style', Markup(STYLE))),
-                       tag('body', top, tag('p', class_='stale', role='status', hidden=True) if live else None, tag('main', *content),
+                       tag('body', tag('p', class_='stale', role='status', hidden=True) if live else None, top, tag('main', *content),
                            tag('script', Markup(SCRIPT)) if live else None), lang='en')).encode('utf-8', 'replace')
