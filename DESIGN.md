@@ -251,6 +251,7 @@ There are two breakpoints:
 |---|---|
 | 64rem or less | The line of a project moves below its name and its number. An agent row puts its sessions on a second row. |
 | 44rem or less | The line runs down, with one station on each row. The places in the bar move to a second row. The search fields and the storage table become one column. |
+| 20rem or less | For large text on a phone. The letter bullets disappear, "Sign out" goes below the places, and each row has one column. Names must not break in the middle. |
 
 Long names break inside the word (`overflow-wrap: anywhere`). A table that does not fit scrolls inside its own panel, not the page.
 
@@ -314,7 +315,7 @@ A panel is a Card with corners of 0.875rem. Rows have 1px lines between them. An
 
 ### Problem panel
 
-The panel shows all problems in one yellow area. Each problem has a mark, a title, a sentence with the next step, and the project. The title is a link when a page shows more. The first page shows four problems at most, then a link to all of them. Problems that other people can solve use the same layout on Card, with marks in Soft Ink.
+The panel shows all problems in one yellow area. Each problem has a mark, a title, since when it is there, the next step, and the project. In the next step, "the hub bot" is a link that opens the bot in Telegram. The title is a link when a page shows more. The first page shows four problems at most, then a link to all of them. The link says the same number as the heading. Problems that other people can solve use the same layout on Card, with marks in Soft Ink.
 
 ### Project line
 
@@ -326,7 +327,7 @@ This is the signature component. A row shows the letter bullet, the project name
 - On a phone the word "paused" is beside the sign.
 - A screen reader reads "The exchange with the next agent is paused.".
 
-The Agents page draws the same line down the left side of its list, without gaps. Paused exchanges are in a second list there: two names with a short line between them, and a gap with the sign.
+The Agents page draws the same line down the left side of its list, without gaps. Paused exchanges are in a second list there: two names with a short line between them, and a gap with the sign. The number of messages is a link to the messages between the two. A link to an exchange, and the button "Pause", go to its row, which then has an outline in the line colour. After "Pause", a notice above the list names the two agents.
 
 ### Session tree
 

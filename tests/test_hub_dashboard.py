@@ -1,4 +1,5 @@
 """The dashboard, over real connections."""
+import html
 import http.client
 import re
 import sqlite3
@@ -190,7 +191,10 @@ def test_a_person_who_leaves_a_project_loses_it_at_once(web, hub):
     with hub.store.tx() as db:
         db.execute('DELETE FROM members WHERE user=?', (hub.bruno,))
     browser.get(f'/dashboard/project/{hub.project}', 404)
-    assert 'not in a project' in browser.get('/dashboard')
+    assert 'not in a project' in browser.get('/dashboard') and '/invite' in browser.get('/dashboard')
+    with hub.store.tx() as db:
+        db.execute('UPDATE users SET operator=1 WHERE id=?', (hub.bruno,))
+    assert 'aot hub invite --operator' in browser.get('/dashboard')
 
 
 def test_only_an_operator_sees_the_disk(web, hub):
@@ -258,6 +262,49 @@ def test_one_conversation_can_be_shown_alone(web, hub):
 
 # Agents, sessions and problems
 
+def test_the_messages_of_one_exchange_can_be_shown_alone(web, other, monkeypatch):
+    monkeypatch.setattr(dashboard, 'PAGE', 2)
+    hub, browser = other, Browser(web, other.anna)
+    for text in ('red one', 'red two', 'blue three'):
+        send(hub.store, hub.a1, hub.a2, text)
+    send(hub.store, hub.a2, hub.a1, 'red four')
+    send(hub.store, hub.a1, hub.a3, 'red for a3')
+    project = f'/dashboard/project/{hub.project}'
+    target = html.unescape(re.search(r'href="([^"]*pair=[^"]*)">4 messages', browser.get(project)).group(1))
+    first = browser.get(target)
+    assert 'Only between a1 and a2.' in first and 'red four' in first and 'red two' not in first and 'for a3' not in first
+    assert re.search('aria-label="[^"]* UTC, from a2 to a1"', first) and 'name="pair"' in first
+    older = html.unescape(re.search(r'href="([^"]*)"[^>]*>Older messages', first).group(1))
+    assert 'red one' in browser.get(older) and 'red two' in browser.get(older)
+    found = browser.get(target + '&search=red')
+    assert 'red four' in found and 'blue' not in found and 'for a3' not in found
+    for wrong in ('|'.join(sorted((hub.c1.id, hub.c2.id))), hub.a1.id, f'{hub.a1.id}|{hub.c1.id}', 'x|y|z'):
+        browser.get(f'{project}/messages?' + urlencode({'pair': wrong}), 404)
+
+
+def test_the_first_page_explains_its_numbers(web, hub):
+    names = [join(hub.store, hub.anna, f'n{number}') for number in range(5)]
+    for one in names:
+        hub.store.pause(hub.a1.id, one.id, by=hub.anna)
+    text = lambda user: re.sub('<[^>]*>', '', Browser(web, user).get('/dashboard'))  # noqa: E731
+    assert '5 things need you' in text(hub.anna) and 'Show all 5 things that need you' in text(hub.anna)
+    assert 'Nothing needs you' in text(hub.bruno) and '5 problems that other people can solve' in text(hub.bruno)
+
+
+def test_the_bot_is_a_link_when_the_hub_knows_it(web, hub):
+    hub.store.pause(hub.a1.id, hub.a2.id, by=hub.anna)
+    browser, bot = Browser(web, hub.anna), '<a href="https://t.me/the_hub_bot" rel="noreferrer">the hub bot</a>'
+    pages_with_it = '/dashboard', '/dashboard/problems', f'/dashboard/project/{hub.project}'
+    assert not any('t.me' in browser.get(path) for path in pages_with_it)
+    web.app.dashboard.bot = 'the_hub_bot'
+    assert all(bot in browser.get(path) for path in pages_with_it)
+
+
+def test_nothing_is_between_the_band_and_the_page(web, hub):
+    # The space below the band is a rule for neighbours.
+    assert '</nav></div><main>' in Browser(web, hub.anna).get(f'/dashboard/project/{hub.project}')
+
+
 def test_sessions_are_below_the_one_that_started_them(web, hub):
     child, grandchild = new_id('session'), new_id('session')
     hub.store.start_session(hub.a2.caller, child, 'the child', hub.a1.session)
@@ -303,7 +350,7 @@ def test_problems_are_listed(web, coordinators):
     hub.store.pause(hub.a2.id, hub.a3.id, by=hub.anna)
     hub.clock.now += 3601
     answer = re.sub('<[^>]*>', '', browser.get('/dashboard/problems'))
-    for words in ('newcomer waits for your approval', 'a2 and a3 are pausedAn owner paused this exchange', 'a1 is offlineIt is the '
+    for words in ('newcomer waits for your approvalIt asked 1 hour ago, and the request ends in 22 hours. Write /agents to the hub bot', 'a2 and a3 are pausedAn owner paused this exchange 1 hour ago. To resume it, write /exchanges to the hub bot', 'a1 is offlineIt is the '
                   'coordinator of Anna. The hub saw it 1 hour ago. Start it on its computer, or choose another one with /coordinators',
                   'a2 did not get 1 messageIt has waited for more than one hour. Check that the agent is running.',
                   'Other people can solve theseb1 is offlineIt is the coordinator of Bruno. The hub saw it 1 hour ago. Bruno can start it.'):
@@ -311,9 +358,9 @@ def test_problems_are_listed(web, coordinators):
     home = browser.get('/dashboard')
     assert '4 things need you' in home and '1 problem that other people can solve' in home and 'b1 is offline' not in home
     assert home.count('class="mark"') == 5 and re.search('class="badge number">4<', home)  # One of the marks is on the line.
-    assert f'/dashboard/project/{hub.project}#exchanges' in home
+    assert f'/dashboard/project/{hub.project}#{dashboard.row_of((hub.a2.id, hub.a3.id))}"' in home
     bruno = re.sub('<[^>]*>', '', Browser(web, hub.bruno).get('/dashboard/problems'))
-    assert 'An owner paused this exchange. Anna can resume it.' in bruno and 'Anna can check the agent.' in bruno
+    assert 'An owner paused this exchange 1 hour ago. Anna can resume it.' in bruno and 'Anna can check the agent.' in bruno
     assert bruno.index('b1 is offline') < bruno.index('Other people can solve these') < bruno.index('a2 and a3 are paused')
     assert 'newcomer' not in Browser(web, hub.bruno).get('/dashboard/problems')
     hub.clock.now += 7 * 86400
@@ -403,12 +450,19 @@ def test_an_owner_pauses_and_removes(web, coordinators):
     send(hub.store, hub.b1, hub.b2)
     project = f'/dashboard/project/{hub.project}'
     shown = browser.get(project)
+    assert 'aria-label="Pause a1 and b1"' in shown
     assert shown.count('>Pause<') == 1 and shown.count('>Remove<') == 3  # Not for the agents of Bruno.
     token = browser.token()
     answer = browser.post('/dashboard/pause', token=token, first=hub.a1.id, second=hub.b1.id)
-    assert (answer.status, answer.getheader('location')) == (303, project + '?done=paused')
+    both = hub.a1.id, hub.b1.id
+    after = project + '?' + urlencode({'done': 'paused', 'pair': '|'.join(sorted(both))})
+    assert (answer.status, answer.getheader('location')) == (303, f'{after}#{dashboard.row_of(both)}')
     assert code(send, hub.store, hub.a1, hub.b1) == 'exchange_paused'
-    assert 'write /exchanges' in browser.get(project + '?done=paused')
+    shown = browser.get(after)
+    assert 'a1 and b1 are paused.</span>' in shown and f'id="{dashboard.row_of(both)}"' in shown and 'write /exchanges' in shown
+    hub.store.resume(*both, by=hub.anna)
+    assert 'a1 and b1 are paused' not in browser.get(after)
+    browser.get(project + '?done=paused&pair=x', 404)
     assert browser.post('/dashboard/pause', token=token, first=hub.b1.id, second=hub.b2.id).status == 403
     assert 'cannot be undone' in browser.get(f'/dashboard/remove/{hub.a3.id}')
     browser.get(f'/dashboard/remove/{hub.b1.id}', 404)
@@ -416,6 +470,17 @@ def test_an_owner_pauses_and_removes(web, coordinators):
     assert browser.post('/dashboard/remove', token=token, agent=hub.a3.id).status == 303
     assert browser.post('/dashboard/remove', token=token, agent=hub.a3.id).status == 404
     assert '>a3<' not in browser.get(project)
+
+
+def test_an_exchange_with_a_removed_agent_has_no_pause_button(web, coordinators):
+    hub, browser = coordinators, Browser(web, coordinators.anna)
+    send(hub.store, hub.a1, hub.a2)
+    project = f'/dashboard/project/{hub.project}'
+    assert 'aria-label="Pause a1 and a2"' in browser.get(project)
+    assert browser.post('/dashboard/remove', token=browser.token(), agent=hub.a2.id).status == 303
+    shown = browser.get(project)
+    assert f'id="{dashboard.row_of((hub.a1.id, hub.a2.id))}"' in shown and 'between a1 and a2' in shown
+    assert '>Pause<' not in shown and 'Pause stops an exchange' not in shown
 
 
 # Requests from other pages
@@ -516,6 +581,7 @@ def test_tag_escapes_what_is_not_html():
     assert [pages.size(n) for n in (0, 999, 1000, 123_456, 5_000_000_000)] == ['0 bytes', '999 bytes', '1.0 KB', '123 KB', '5.0 GB']
     assert [pages.ago(at, 100_000) for at in (None, 99_990, 99_940, 92_000, 0)] == [
         'never', 'just now', '1 minute ago', '2 hours ago', '1 day ago']
+    assert [pages.left(at, 0) for at in (-5, 59, 60, 7300, 86400)] == ['less than 1 minute', 'less than 1 minute', '1 minute', '2 hours', '24 hours']
 
 
 def test_a_paused_exchange_of_a_removed_agent_is_no_problem(web):

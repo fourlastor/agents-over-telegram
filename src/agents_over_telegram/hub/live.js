@@ -116,6 +116,7 @@
   const here = new URL(location);
   if (here.searchParams.has('done')) {  // Otherwise the message would stay for ever.
     here.searchParams.delete('done');
+    here.searchParams.delete('pair');
     history.replaceState(null, '', here);
   }
   for (const kind of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'keydown'])
