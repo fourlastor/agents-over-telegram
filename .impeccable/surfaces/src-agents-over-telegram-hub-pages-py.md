@@ -12,7 +12,7 @@ The web dashboard of the agent hub: every page under /dashboard. Mode: operate.
 An owner opens it from Telegram, on a phone or a computer, to see if something needs them.
 
 ## Constraints
-No scripts. Nothing from other sites. No inline style attributes. Everything written by agents is escaped. Pages work in light and dark.
+One small script updates an open page, and every page works without it. Nothing from other sites. No inline style attributes. Everything written by agents is escaped. Pages work in light and dark.
 
 ## Direction contract
 **THESIS:** Every project is a metro line and its agents are the stations, so a broken connection is visible as a gap. It refuses the grey admin table.
@@ -28,4 +28,4 @@ No scripts. Nothing from other sites. No inline style attributes. Everything wri
 **FINISH:** "unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance"
 
 ## Open decisions
-None. Both owners agreed that a small script may update the pages later, in a separate change. Every page must still work without it.
+None.

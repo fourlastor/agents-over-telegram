@@ -210,7 +210,7 @@ def test_messages_are_found_and_escaped(web, coordinators):
     base = f'/dashboard/project/{hub.project}/messages'
     for path in (base, f'/dashboard/message/{sent}', base + '?search=budget'):
         answer = browser.get(path)
-        assert '<script' not in answer and '&lt;script&gt;alert(1)' in answer
+        assert answer.count('<script') == 1 and '&lt;script&gt;alert(1)' in answer
     found = browser.get(base + '?search=LUN')  # Also the start of a word.
     assert 'about lunch' in found and 'budget' not in found
     assert '&quot;&gt;&lt;b&gt;' in browser.get(base + '?' + urlencode({'search': '"><b>'}))
@@ -243,7 +243,7 @@ def test_a_long_message_is_shortened_in_the_list_only(web, hub):
     sent = send(hub.store, hub.a1, hub.a2, 'start ' + 'x' * 5000 + ' finish')['id']
     browser = Browser(web, hub.anna)
     listed = browser.get(f'/dashboard/project/{hub.project}/messages')
-    assert 'finish' not in listed and 'Show all 5,013 characters' in listed
+    assert 'finish' not in listed.replace(pages.SCRIPT, '') and 'Show all 5,013 characters' in listed
     assert 'finish' in browser.get(f'/dashboard/message/{sent}')
 
 
@@ -264,14 +264,14 @@ def test_sessions_are_below_the_one_that_started_them(web, hub):
     hub.store.start_session(hub.a1.caller, grandchild, 'the grandchild', child)
     answer = Browser(web, hub.bruno).get(f'/dashboard/project/{hub.project}/sessions')
     # Every level is a list inside the list item of the session that started it.
-    assert re.search(r'<ul><li><div class="row off"><div><b>the child</b>.*?</div><ul><li><div class="row off"><div><b>the grandchild</b>', answer)
+    assert re.search(r'<ul><li [^>]*><div class="row off"><div><b>the child</b>.*?</div><ul><li [^>]*><div class="row off"><div><b>the grandchild</b>', answer)
     assert 'a2, offline</span>' in answer
     with hub.store.tx() as db:
         db.execute('UPDATE agents SET seen=? WHERE id=?', (hub.clock.now, hub.a1.id))
     assert answer.count('<ul') == answer.count('</ul>') and len(re.findall('<li[ >]', answer)) == answer.count('</li>')
     hub.store.update_session(hub.a2.caller, child, end=True)
     answer = Browser(web, hub.bruno).get(f'/dashboard/project/{hub.project}/sessions')
-    assert 'the child' not in answer and '<li><div class="row"><div><b>the grandchild' in answer and 'a1</span>' in answer and '<ul><li>' not in answer
+    assert 'the child' not in answer and re.search('<li [^>]*><div class="row"><div><b>the grandchild', answer) and 'a1</span>' in answer and '<ul><li' not in answer
 
 
 def test_a_deep_tree_of_sessions_stays_well_formed(web, hub):
@@ -437,12 +437,39 @@ def test_a_form_needs_the_token_of_this_visit(web, hub):
     assert Browser(web).post('/dashboard/remove', token=browser.token(), agent=hub.a1.id).status == 401
 
 
-def test_pages_forbid_scripts_and_frames(web, hub):
+def test_pages_allow_only_their_own_script_and_no_frames(web, hub):
     for answer in (Browser(web, hub.anna).request('GET', '/dashboard'), Browser(web).request('GET', '/dashboard')):
         policy = answer.getheader('content-security-policy')
         assert "default-src 'none'" in policy and "frame-ancestors 'none'" in policy and 'unsafe' not in policy
         assert answer.getheader('cache-control') == 'no-store' and answer.getheader('referrer-policy') == 'same-origin'
-        assert ' style=' not in answer.text and '<script' not in answer.text
+        assert ' style=' not in answer.text and '<script' not in answer.text.replace(f'<script>{pages.SCRIPT}</script>', '')
+        assert "script-src 'sha256-" in policy and "connect-src 'self'" in policy
+
+
+def test_the_question_before_a_removal_does_not_update_itself(web, hub):
+    browser = Browser(web, hub.anna)
+    for path in ('', '/problems', '/storage', f'/project/{hub.project}', f'/project/{hub.project}/messages'):
+        assert browser.get('/dashboard' + path).count('<script>') == 1
+    assert '<script' not in browser.get(f'/dashboard/remove/{hub.a1.id}') and '<script' not in browser.get('/dashboard/nothing', 404)
+    assert '</' not in pages.SCRIPT and '<!--' not in pages.SCRIPT
+
+
+def test_every_row_has_its_own_key(web, coordinators):
+    """The script needs them, so that a button never moves to another agent or exchange."""
+    hub = coordinators
+    for receiver in (hub.a2, hub.a3):
+        send(hub.store, hub.a1, receiver)
+    hub.store.pause(hub.a1.id, hub.a2.id, by=hub.anna)
+    # The same agent has both roles, so it has the same problem twice.
+    hub.store.set_role({'project': hub.project, 'name': 'project_coordinator'}, hub.a1.id, hub.a2.id, by=hub.anna)
+    browser = Browser(web, hub.anna)
+    base = f'/dashboard/project/{hub.project}'
+    for path, least in (('/dashboard', 2), ('/dashboard/problems', 2), (base, 7), (base + '/sessions', 5), (base + '/messages', 2)):
+        answer = browser.get(path)
+        keys = re.findall('<(?:li|article)[^>]* data-key="([^"]+)"', answer)
+        assert len(keys) >= least and len(set(keys)) == len(keys), path
+        for rows in re.findall('<ul class="(?:panel|signs|projects)[^"]*">(.*?)</ul>', re.sub('<ol.*?</ol>', '', answer)):
+            assert len(re.findall('<li[ >]', rows)) == rows.count(' data-key='), path
 
 
 def test_strange_requests(web, hub):

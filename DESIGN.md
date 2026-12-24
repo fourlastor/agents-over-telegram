@@ -157,7 +157,7 @@ The dashboard is a metro map. Each project is a line with its own colour. The ag
 
 The first page answers one question: "Does something need me?". The heading gives the answer, for example "2 things need you" or "Nothing needs you". A yellow panel below it shows each problem and the next step. The projects come after that.
 
-The pages are flat, with strong colours on a pale or dark ground. They contain no scripts, no pictures and nothing from other sites. The same HTML works on a phone and on a computer, in light and in dark colours.
+The pages are flat, with strong colours on a pale or dark ground. They contain no pictures and nothing from other sites. One small script, `live.js`, updates an open page. If the page is old, a bar in Warn Brown at the top says so and shows its time. The same HTML works on a phone and on a computer, in light and in dark colours.
 
 **Key Characteristics:**
 

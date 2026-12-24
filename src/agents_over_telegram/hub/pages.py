@@ -1,4 +1,4 @@
-"""HTML for the dashboard, without scripts.
+"""HTML for the dashboard. The only script is ``live.js``, and every page works without it.
 
 ``tag`` escapes everything that is not already Markup, so a message or a name
 cannot become HTML when somebody forgets to escape it.
@@ -26,7 +26,7 @@ STYLE = '''
 .line-0{--track:#ff6a6a}.line-1{--track:#38c78e}.line-2{--track:#5caaff}.line-3{--track:#bb90ff}.line-4{--track:#f79a50}.line-5{--track:#40c4d0}
 .line-6{--track:#ff80bd}}
 *,::before,::after{box-sizing:border-box}
-html{-webkit-text-size-adjust:100%;scrollbar-color:var(--field) var(--page);accent-color:var(--link)}
+html{-webkit-text-size-adjust:100%;overflow-anchor:none;scrollbar-color:var(--field) var(--page);accent-color:var(--link)}
 body{margin:0;background:var(--page);color:var(--text);font:1rem/1.5 "Hanken Grotesk",system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
 ::selection{background:#ffd54a;color:#14181f}
 h1,h2,h3,p,ul,ol,dl{margin:0}ul,ol{padding:0;list-style:none}
@@ -60,6 +60,8 @@ main{padding-block:2.5rem 5rem}.band+main{padding-block-start:1.75rem}.band+main
 font-size:1.375rem;font-weight:800;line-height:1}
 .notice{display:flex;gap:.75rem;margin-bottom:1.5rem;padding:.875rem 1.25rem;border-radius:.875rem;background:var(--card);max-width:none}
 .notice svg{margin-top:.125rem;color:var(--good)}
+.stale{position:sticky;z-index:3;top:0;max-width:none;padding:.75rem max(1.5rem,calc(50vw - 41rem));background:var(--warn);color:var(--page);font-weight:600}
+.stale[hidden]{display:none}
 .panel{background:var(--card);border-radius:.875rem;overflow:hidden}
 .panel>li,.panel>article{border-top:1px solid var(--line);padding:1rem 1.5rem}.panel>:first-child{border-top:0}
 .panel.empty{padding:1.5rem}
@@ -154,7 +156,7 @@ button.main:hover{opacity:.88}button.danger:hover{background:#96190f}}
 .projects>li{grid-template-columns:minmax(0,1fr) auto}.track,.nobody{grid-column:1/-1;grid-row:2}
 .stop{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 5.5rem}.stop .open{grid-column:1/3;grid-row:2}.stop .end{grid-column:3;grid-row:1/3}}
 @media(max-width:44rem){
-.bar,.band,main{padding-inline:1rem}h1{font-size:2rem}main{padding-block-start:1.75rem}
+.bar,.band,main,.stale{padding-inline:1rem}h1{font-size:2rem}main{padding-block-start:1.75rem}
 .bar{flex-wrap:wrap;gap:0;padding-block:.375rem .5rem}.bar b{margin-right:auto}.bar form{margin:0 -.75rem 0 0}
 .bar nav{order:1;width:calc(100% + 1rem);margin-inline:-.5rem}
 .bar nav a,.tabs a{padding-inline:.75rem;font-size:.9375rem}.bar nav,.tabs{flex-wrap:wrap}
@@ -186,8 +188,16 @@ th,td{padding-inline:1rem}
 @media(prefers-reduced-motion:reduce){@view-transition{navigation:none}button:active,.button:active{transform:none}}
 '''
 
-POLICY = ("default-src 'none'; style-src 'sha256-" + base64.b64encode(hashlib.sha256(STYLE.encode()).digest()).decode()
-          + "'; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+SCRIPT = (Path(__file__).parent / 'live.js').read_text('utf-8')
+
+
+def _allow(content: str) -> str:
+    return "'sha256-" + base64.b64encode(hashlib.sha256(content.encode()).digest()).decode() + "'"
+
+
+# connect-src is for the script, which asks the hub for the same page again.
+POLICY = (f"default-src 'none'; style-src {_allow(STYLE)}; script-src {_allow(SCRIPT)}; connect-src 'self'; font-src 'self'; form-action 'self'; "
+          "base-uri 'none'; frame-ancestors 'none'")
 
 
 # The hub serves its own typeface, so that a page needs nothing from other sites.
@@ -292,8 +302,8 @@ def count(number: int, one: str, many: str | None = None) -> str:
     return f'{number:,} {one if number == 1 else many or one + "s"}'
 
 
-def page(title: str, *content, top=None) -> bytes:
-    """``top`` is what an owner who is signed in sees above the content."""
+def page(title: str, *content, top=None, live: bool = False) -> bytes:
+    """``top`` is what an owner who is signed in sees above the content. A ``live`` page updates itself."""
     if top is None:
         top = tag('header', tag('b', 'AOT hub'), class_='bar')
         content = [tag('div', tag('h1', title), *content, class_='alone')]
@@ -304,4 +314,5 @@ def page(title: str, *content, top=None) -> bytes:
                                    tag('title', f'{title} – AOT hub'),
                                    tag('link', rel='preload', href=FONT_PATH, as_='font', type='font/woff2', crossorigin='anonymous'),
                                    tag('style', Markup(STYLE))),
-                       tag('body', top, tag('main', *content)), lang='en')).encode('utf-8', 'replace')
+                       tag('body', top, tag('p', class_='stale', role='status', hidden=True) if live else None, tag('main', *content),
+                           tag('script', Markup(SCRIPT)) if live else None), lang='en')).encode('utf-8', 'replace')
