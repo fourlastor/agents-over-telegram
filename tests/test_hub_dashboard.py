@@ -181,7 +181,7 @@ def test_an_owner_sees_nothing_of_other_projects(web, other):
     assert browser.post('/dashboard/pause', token=token, first=hub.a1.id, second=hub.c2.id).status == 404
     carla = Browser(web, hub.carla)
     assert 'hidden words' in carla.get(f'/dashboard/message/{hub.secret}')
-    assert 'c1 and c2' in carla.get('/dashboard/problems')
+    assert 'c1 and c2 are paused' in carla.get('/dashboard/problems')
 
 
 def test_a_person_who_leaves_a_project_loses_it_at_once(web, hub):
@@ -263,12 +263,33 @@ def test_sessions_are_below_the_one_that_started_them(web, hub):
     hub.store.start_session(hub.a2.caller, child, 'the child', hub.a1.session)
     hub.store.start_session(hub.a1.caller, grandchild, 'the grandchild', child)
     answer = Browser(web, hub.bruno).get(f'/dashboard/project/{hub.project}/sessions')
-    rows = re.findall(r'<tr><td( class="level-\d")?>([^<]*)', answer)
-    start = rows.index((' class="level-1"', 'the child'))
-    assert rows[start - 1] == ('', 'main') and rows[start + 1] == (' class="level-2"', 'the grandchild')
+    # Every level is a list inside the list item of the session that started it.
+    assert re.search(r'<ul><li><div class="row off"><div><b>the child</b>.*?</div><ul><li><div class="row off"><div><b>the grandchild</b>', answer)
+    assert 'a2, offline</span>' in answer
+    with hub.store.tx() as db:
+        db.execute('UPDATE agents SET seen=? WHERE id=?', (hub.clock.now, hub.a1.id))
+    assert answer.count('<ul') == answer.count('</ul>') and len(re.findall('<li[ >]', answer)) == answer.count('</li>')
     hub.store.update_session(hub.a2.caller, child, end=True)
     answer = Browser(web, hub.bruno).get(f'/dashboard/project/{hub.project}/sessions')
-    assert 'the child' not in answer and '<td>the grandchild' in answer
+    assert 'the child' not in answer and '<li><div class="row"><div><b>the grandchild' in answer and 'a1</span>' in answer and '<ul><li>' not in answer
+
+
+def test_a_deep_tree_of_sessions_stays_well_formed(web, hub):
+    parent = hub.a1.session
+    for number in range(7):
+        child = new_id('session')
+        hub.store.start_session(hub.a1.caller, child, f'level {number}', parent)
+        parent = child
+    hub.store.start_session(hub.a1.caller, new_id('session'), 'second', hub.a1.session)
+    answer = Browser(web, hub.anna).get(f'/dashboard/project/{hub.project}/sessions')
+    shown = answer[answer.index('class="panel tree"') - 4:]
+    depth = most = 0
+    for name in re.findall(r'<(/?)ul', shown):
+        depth += -1 if name else 1
+        most = max(most, depth)
+        assert depth >= 0
+    assert (depth, most) == (0, 5) and shown.count('<li') == shown.count('</li>')
+    assert all(f'level {number}' in shown for number in range(7)) and 'second' in shown
 
 
 def test_problems_are_listed(web, coordinators):
@@ -276,20 +297,83 @@ def test_problems_are_listed(web, coordinators):
     for agent in (hub.a1, hub.b1):
         with hub.store.tx() as db:
             db.execute('UPDATE agents SET seen=? WHERE id=?', (hub.clock.now, agent.id))
-    assert 'There are no problems' in browser.get('/dashboard/problems') and 'No problems' in browser.get('/dashboard')
+    assert 'There are no problems' in browser.get('/dashboard/problems') and 'Nothing needs you' in browser.get('/dashboard')
     enroll(hub.store, SigningKey.create(), 'newcomer', code=hub.store.setup_code(hub.anna))
     send(hub.store, hub.a1, hub.a2)
     hub.store.pause(hub.a2.id, hub.a3.id, by=hub.anna)
     hub.clock.now += 3601
     answer = re.sub('<[^>]*>', '', browser.get('/dashboard/problems'))
-    for words in ('newcomer waits for your approval', 'a2 and a3: the exchange was paused by an owner', 'a1 is the coordinator of Anna, but it is offline. '
-                  'The hub saw it 1 hour ago', 'a2: 1 message waiting for more than one hour'):
+    for words in ('newcomer waits for your approval', 'a2 and a3 are pausedAn owner paused this exchange', 'a1 is offlineIt is the '
+                  'coordinator of Anna. The hub saw it 1 hour ago. Start it on its computer, or choose another one with /coordinators',
+                  'a2 did not get 1 messageIt has waited for more than one hour. Check that the agent is running.',
+                  'Other people can solve theseb1 is offlineIt is the coordinator of Bruno. The hub saw it 1 hour ago. Bruno can start it.'):
         assert words in answer
+    home = browser.get('/dashboard')
+    assert '4 things need you' in home and '1 problem that other people can solve' in home and 'b1 is offline' not in home
+    assert home.count('class="mark"') == 5 and re.search('class="badge number">4<', home)  # One of the marks is on the line.
+    assert f'/dashboard/project/{hub.project}#exchanges' in home
+    bruno = re.sub('<[^>]*>', '', Browser(web, hub.bruno).get('/dashboard/problems'))
+    assert 'An owner paused this exchange. Anna can resume it.' in bruno and 'Anna can check the agent.' in bruno
+    assert bruno.index('b1 is offline') < bruno.index('Other people can solve these') < bruno.index('a2 and a3 are paused')
     assert 'newcomer' not in Browser(web, hub.bruno).get('/dashboard/problems')
     hub.clock.now += 7 * 86400
     hub.store.clean_up()
     browser = Browser(web, hub.anna)
-    assert 'a2</b>: 1 message expired in the last 7 days' in browser.get('/dashboard/problems')
+    assert 'It expired in the last 7 days.' in browser.get('/dashboard/problems')
+
+
+def test_the_line_of_a_project(web, coordinators):
+    hub, browser = coordinators, Browser(web, coordinators.anna)
+    with hub.store.tx() as db:
+        db.execute('UPDATE agents SET seen=? WHERE id<>?', (hub.clock.now, hub.a2.id))
+    hub.store.pause(hub.a1.id, hub.b2.id, by=hub.anna)
+    shown = browser.get('/dashboard')
+    names = re.findall(r'<li(?: class="([a-z ]+)")?><span>([^<]+)</span> <small>([^<]*)', shown)
+    assert names == [('cut', 'a1', 'coordinator'), ('', 'b2', ''), ('', 'b1', 'coordinator'), ('off', 'a2', 'offline'), ('', 'a3', '')]
+
+
+def test_a_long_line_keeps_what_matters():
+    members = [{'id': f'i{number}', 'name': f'n{number}'} for number in range(10)]
+    shown, more, unseen = dashboard.stations(members, {'i9'}, {frozenset(('i7', 'i8')), frozenset(('i7', 'i3'))})
+    assert (more, unseen) == (5, 0) and [(agent['id'], gap) for agent, gap in shown] == [
+        ('i9', False), ('i0', False), ('i3', True), ('i7', True), ('i8', False)]
+    assert dashboard.stations(members[:6], set(), set()) == ([(agent, False) for agent in members[:6]], 0, 0)
+    assert dashboard.stations([], set(), set()) == ([], 0, 0)
+
+
+@pytest.mark.parametrize('paused, unseen', [
+    ([('i1', 'i2'), ('i3', 'i4'), ('i5', 'i6')], 1), ([('i1', 'i2'), ('i1', 'i3'), ('i1', 'i4')], 2), ([('i1', 'i1')], 1)])
+def test_a_pause_that_the_line_cannot_show_is_counted(paused, unseen):
+    members = [{'id': f'i{number}', 'name': f'n{number}'} for number in range(8)]
+    shown, _, found = dashboard.stations(members, set(), {frozenset(both) for both in paused})
+    assert found == unseen and sum(gap for _, gap in shown) == len(paused) - unseen
+
+
+def test_the_page_says_that_more_exchanges_are_paused(web, coordinators):
+    hub = coordinators
+    hub.store.pause(hub.a2.id, hub.a2.id, by=hub.anna)
+    browser = Browser(web, hub.anna)
+    assert '1 paused exchange</p>' in browser.get('/dashboard')
+    assert 'The sessions of a2 are paused' in browser.get('/dashboard/problems')
+    hub.store.pause(hub.a2.id, hub.a3.id, by=hub.anna)
+    assert '1 more paused exchange</p>' in browser.get('/dashboard')
+
+
+def test_only_a_late_message_is_a_warning(web, hub):
+    send(hub.store, hub.a1, hub.a2)
+    target = f'/dashboard/project/{hub.project}/messages'
+    assert '<span class="soft">waiting</span>' in Browser(web, hub.anna).get(target)
+    hub.clock.now += 3601
+    assert '<span class="warn">waiting</span>' in Browser(web, hub.anna).get(target)
+
+
+def test_the_typeface_comes_from_the_hub(web):
+    connection = http.client.HTTPConnection('127.0.0.1', web.port, timeout=20)
+    connection.request('GET', '/dashboard/font.woff2')
+    answer = connection.getresponse()
+    assert answer.status == 200 and answer.getheader('content-type') == 'font/woff2' and answer.read()[:4] == b'wOF2'
+    connection.close()
+    assert "font-src 'self'" in pages.POLICY and 'http' not in pages.STYLE
 
 
 def test_an_owner_pauses_and_removes(web, coordinators):
