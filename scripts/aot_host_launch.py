@@ -603,6 +603,9 @@ class _Relay:
                 # That thread exits with the right status, whatever went wrong here.
                 self.stopper.join()
             self._stop()
+            if self.signalled:
+                # The signal came while this thread was already stopping the runtime.
+                self.stopper.join()
 
     def _serve(self):
         import threading
