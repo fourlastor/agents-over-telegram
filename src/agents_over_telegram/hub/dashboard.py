@@ -1,0 +1,566 @@
+"""The dashboard: what an owner sees of the hub in a browser (issue #189).
+
+Everything is under /dashboard, so that a proxy can ask for one more sign-in
+there without stopping the agents. Every query names the owner, and finds only
+the projects that this owner is a member of. The pages have no scripts.
+
+It can only show things and take access away. Anything that gives access needs
+a button in Telegram.
+"""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import logging
+import secrets
+import shutil
+from urllib.parse import parse_qsl, urlencode
+
+from . import HubError
+from .identity import is_id
+from .mail import DAY, HOUR
+from .pages import POLICY, Markup, ago, count, form, link, moment, page, row, size, table, tag
+from .store import ONLINE_SECONDS, SETTINGS, Store
+
+LOG = logging.getLogger(__name__)
+ROOT = '/dashboard'
+COOKIE = '__Host-aot-hub'
+LINK_SECONDS = 300
+VISIT_SECONDS = 12 * HOUR
+MAX_FORM = 4096
+MAX_AT_ONCE = 4
+PAGE = 50
+PREVIEW = 600
+LATE_SECONDS = HOUR
+RECENT_DAYS = 7
+LOW_SPACE = 1_000_000_000
+
+_MINE = '{} IN (SELECT project FROM members WHERE user=:user)'
+_STATUS = {'queued': ('waiting', 'warn'), 'received': ('received', ''), 'handled': ('handled', 'good'),
+           'expired': ('expired', 'bad'), 'withdrawn': ('withdrawn', 'soft')}
+_DONE = {'paused': 'The exchange is paused. To resume it, write /exchanges to the hub bot in Telegram.',
+         'removed': 'The agent was removed.'}
+_PROBLEMS = {
+    'not_found': (404, 'Not found', 'This page does not exist, or you cannot see it.'),
+    'wrong_method': (405, 'Not possible', 'This address does not work this way.'),
+    'wrong_form': (403, 'Not accepted', 'This form is too old, or it came from another page. Go back and try again.'),
+    'link_not_valid': (403, 'This link is not valid any more',
+                       'A link works once, for 5 minutes. Write /dashboard to the hub bot in Telegram to get a new one.'),
+    'sign_in_needed': (401, 'Sign in', 'Write /dashboard to the hub bot in Telegram. It answers with a link to this page.'),
+    'request_too_large': (413, 'Too large', 'This request is too large.'),
+    'request_too_slow': (408, 'Too slow', 'The request did not arrive in time.'),
+    'search_too_slow': (503, 'This took too long', 'Try more exact words, or choose an agent.'),
+    'storage_busy': (503, 'The hub is busy', 'Please try again.'),
+    'not_allowed': (403, 'Not allowed', 'Only the owner of the agent can do this.'),
+    'unknown_agent': (404, 'Not found', 'This agent does not exist any more.'),
+}
+
+
+def _hash(value: str) -> str:
+    return hashlib.sha256(value.encode('utf-8', 'replace')).hexdigest()
+
+
+# --- Sign-in ------------------------------------------------------------------
+
+def create_link(store: Store, user: str) -> str:
+    """A link for one owner. A new one replaces the earlier one."""
+    code = secrets.token_urlsafe(24)
+    with store.tx() as db:
+        db.execute('DELETE FROM dashboard_links WHERE user=?', (user,))
+        db.execute('INSERT INTO dashboard_links(hash, user, expires) VALUES(?, ?, ?)',
+                   (_hash(code), user, store.clock() + LINK_SECONDS))
+    return f'https://{store.host}{ROOT}/sign-in?code={code}'
+
+
+def linked_name(store: Store, code: str) -> str:
+    with store.read() as db:
+        found = db.execute('SELECT u.name FROM dashboard_links l JOIN users u ON u.id=l.user WHERE l.hash=? AND l.expires>?',
+                           (_hash(code), store.clock())).fetchone()
+    if found is None:
+        raise HubError('link_not_valid')
+    return found['name']
+
+
+def sign_in(store: Store, code: str) -> str:
+    """Use up the link. Returns the secret for the cookie."""
+    secret, now = secrets.token_urlsafe(32), store.clock()
+    with store.tx() as db:
+        found = db.execute('DELETE FROM dashboard_links WHERE hash=? AND expires>? RETURNING user',
+                           (_hash(code), now)).fetchone()
+        if found is None:
+            raise HubError('link_not_valid')
+        db.execute('INSERT INTO dashboard_visits(hash, user, expires) VALUES(?, ?, ?)',
+                   (_hash(secret), found['user'], now + VISIT_SECONDS))
+        store.audit(db, found['user'], 'dashboard_opened')
+    return secret
+
+
+def sign_out(store: Store, secret: str) -> None:
+    with store.tx() as db:
+        db.execute('DELETE FROM dashboard_visits WHERE hash=?', (_hash(secret),))
+
+
+def visitor(db, secret: str, now: float) -> dict:
+    found = db.execute('SELECT u.id, u.name, u.operator FROM dashboard_visits v JOIN users u ON u.id=v.user '
+                       'WHERE v.hash=? AND v.expires>?', (_hash(secret), now)).fetchone()
+    if found is None:
+        raise HubError('sign_in_needed')
+    return dict(found)
+
+
+def form_token(secret: str) -> str:
+    """Belongs to one visit. It does not reveal the cookie."""
+    return _hash('form\n' + secret)
+
+
+# --- What an owner may see ----------------------------------------------------
+
+def projects(db, user: str, now: float) -> list[dict]:
+    return [dict(found) for found in db.execute(
+        'SELECT p.id, p.name, l.name AS lead, '
+        '(SELECT count(*) FROM agents WHERE project=p.id AND removed IS NULL) AS agents, '
+        '(SELECT count(*) FROM agents WHERE project=p.id AND removed IS NULL AND seen>=:online) AS online, '
+        '(SELECT count(*) FROM messages WHERE project=p.id AND arrived>:day) AS messages '
+        f'FROM projects p JOIN users l ON l.id=p.lead WHERE {_MINE.format("p.id")} ORDER BY p.name',
+        {'user': user, 'online': now - ONLINE_SECONDS, 'day': now - DAY})]
+
+
+def one_project(db, user: str, project: str) -> dict:
+    found = db.execute(f'SELECT p.id, p.name FROM projects p WHERE p.id=:id AND {_MINE.format("p.id")}',
+                       {'user': user, 'id': project}).fetchone()
+    if found is None:
+        raise HubError('not_found')
+    return dict(found)
+
+
+def agents(db, user: str, now: float, project: str | None = None) -> dict[str, dict]:
+    """Also the removed ones, because old messages name them."""
+    return {found['id']: {**dict(found), 'online': found['removed'] is None and (found['seen'] or 0) >= now - ONLINE_SECONDS}
+            for found in db.execute(
+                'SELECT a.*, u.name AS owner, p.name AS project_name FROM agents a JOIN users u ON u.id=a.user JOIN projects p '
+                f'ON p.id=a.project WHERE {_MINE.format("a.project")} AND (:project IS NULL OR a.project=:project) '
+                'ORDER BY a.name', {'user': user, 'project': project})}
+
+
+def exchanges(db, known: dict, now: float) -> list[dict]:
+    """Paused exchanges first, then those of the last 24 hours. ``known`` are the agents that the owner may see."""
+    paused = {found['pair']: found for found in db.execute('SELECT * FROM exchanges WHERE paused IS NOT NULL')}
+    recent = {found['pair']: found['n'] for found in db.execute(
+        'SELECT pair, count(*) AS n FROM messages WHERE arrived>? GROUP BY pair ORDER BY n DESC', (now - DAY,))}
+    answer = []
+    for both in [*paused, *(both for both in recent if both not in paused)]:
+        members = both.split('|')
+        if all(agent in known for agent in members):
+            answer.append({'agents': sorted(members, key=lambda agent: known[agent]['name']), 'messages': recent.get(both, 0), 'paused': both in paused,
+                           'reason': paused[both]['reason'] if both in paused else None})
+    return answer
+
+
+def sessions(db, user: str, project: str) -> list[tuple[int, dict]]:
+    """Running sessions, each one after the session that started it, with its level."""
+    found = {row['id']: dict(row) for row in db.execute(
+        'SELECT s.*, a.name AS agent_name FROM sessions s JOIN agents a ON a.id=s.agent WHERE a.project=:project AND '
+        f'{_MINE.format("a.project")} AND a.removed IS NULL AND s.ended IS NULL ORDER BY s.created, s.rowid',
+        {'user': user, 'project': project})}
+    children: dict = {}
+    for session in found.values():
+        children.setdefault(session['parent'] if session['parent'] in found else None, []).append(session)
+    answer, waiting = [], [(0, session) for session in reversed(children.get(None, []))]
+    while waiting:
+        level, session = waiting.pop()
+        answer.append((level, session))
+        waiting += [(level + 1, child) for child in reversed(children.get(session['id'], []))]
+    return answer
+
+
+def _words(search: str) -> str:
+    """Every word must be there, or a word that starts with it. Quoted, so that nothing is an operator."""
+    return ' '.join('"' + word.replace('"', '""') + '"*' for word in search.split() if any(c.isalnum() for c in word))
+
+
+def messages(db, user: str, project: str, *, search: str = '', agent: str = '', conversation: str = '',
+             before: int | None = None, limit: int = PAGE) -> list[dict]:
+    """Newest first."""
+    words = _words(search)
+    if search.strip() and not words:
+        return []
+    source = 'messages_search f JOIN messages m ON m.seq=f.rowid' if words else 'messages m'
+    order = 'f.rowid' if words else 'm.seq'
+    where = ['m.project=:project', _MINE.format('m.project')]
+    if words:
+        where.append('messages_search MATCH :words')
+    if agent:
+        where.append('(m.sender=:agent OR d.receiver=:agent)')
+    if conversation:
+        where.append('m.conversation=:conversation')
+    if before is not None:
+        where.append(f'{order}<:before')
+    return [dict(found) for found in db.execute(
+        f'{_MESSAGE} FROM {source} {_MESSAGE_JOINS} WHERE {" AND ".join(where)} ORDER BY {order} DESC LIMIT :limit',
+        {'project': project, 'user': user, 'words': words, 'agent': agent, 'conversation': conversation,
+         'before': before, 'limit': limit})]
+
+
+_MESSAGE = ('SELECT m.seq, m.id, m.project, m.sender, m.conversation, m.reply_to, m.role, m.arrived, m.key, m.text, '
+            'd.receiver, d.status, d.changed, s.name AS session_name, a.name AS sender_name, b.name AS receiver_name')
+_MESSAGE_JOINS = ('JOIN deliveries d ON d.seq=m.seq JOIN agents a ON a.id=m.sender JOIN agents b ON b.id=d.receiver '
+                  'LEFT JOIN sessions s ON s.id=m.session')
+
+
+def one_message(db, user: str, message: str) -> dict:
+    found = db.execute(f'{_MESSAGE} FROM messages m {_MESSAGE_JOINS} WHERE m.id=:id AND {_MINE.format("m.project")}',
+                       {'user': user, 'id': message}).fetchone()
+    if found is None:
+        raise HubError('not_found')
+    return dict(found)
+
+
+def problems(db, user: str, known: dict, now: float) -> list[tuple[str, Markup]]:
+    """What needs a person, with the project."""
+    answer = []
+    for found in db.execute("SELECT r.name, p.name AS project FROM requests r JOIN projects p ON p.id=r.project WHERE "
+                            "r.user=? AND r.status='waiting' AND r.expires>? ORDER BY r.created", (user, now)):
+        answer.append((found['project'], tag('span', tag('b', found['name']), ' waits for your approval. Write /agents to the '
+                                             'hub bot in Telegram.')))
+    for exchange in exchanges(db, known, now):
+        if exchange['paused']:
+            first, second = (known[agent] for agent in exchange['agents'])
+            why = 'reached the daily limit' if exchange['reason'] == 'daily_limit' else 'was paused by an owner'
+            answer.append((first['project_name'], tag('span', tag('b', f"{first['name']} and {second['name']}"), f': the exchange {why}. '
+                                                      'To resume it, write /exchanges to the hub bot in Telegram.')))
+    for found in db.execute(
+            'SELECT r.name, r.current, r.holder, r.user, p.name AS project FROM roles r JOIN projects p ON p.id=r.project '
+            f'WHERE {_MINE.format("r.project")} ORDER BY p.name, r.name', {'user': user}):
+        current = known.get(found['current'])
+        if current and not current['online']:
+            role = f"the coordinator of {current['owner']}" if found['user'] else 'the project coordinator'
+            answer.append((found['project'], tag('span', tag('b', current['name']), f" is {role}, but it is offline. " + (
+                                                 f"The hub saw it {ago(current['seen'], now)}." if current['seen'] else 'It was never online.'))))
+    for status, since, words in (('queued', None, 'waiting for more than one hour'),
+                                 ('expired', now - RECENT_DAYS * DAY, f'expired in the last {RECENT_DAYS} days')):
+        for found in db.execute(
+                'SELECT d.receiver, count(*) AS n FROM deliveries d JOIN messages m ON m.seq=d.seq WHERE d.status=:status '
+                f'AND {_MINE.format("m.project")} AND (:since IS NULL OR d.changed>:since) AND (:since IS NOT NULL OR '
+                'm.arrived<:late) GROUP BY d.receiver ORDER BY n DESC',
+                {'user': user, 'status': status, 'since': since, 'late': now - LATE_SECONDS}):
+            receiver = known.get(found['receiver'])
+            if receiver:
+                answer.append((receiver['project_name'], tag('span', tag('b', receiver['name']), ': '
+                                                             f"{count(found['n'], 'message')} {words}.")))
+    return answer
+
+
+# --- Pages --------------------------------------------------------------------
+
+class _Visit:
+    """One request of an owner who is signed in."""
+
+    def __init__(self, store: Store, db, user: dict, secret: str, query: dict):
+        self.store, self.db, self.user, self.query = store, db, user, query
+        self.token, self.now = form_token(secret), store.clock()
+
+    def page(self, title: str, *content, here: str = '') -> bytes:
+        menu = tag('header', [link(ROOT + path, name, aria_current='page' if here == name else None)
+                              for path, name in (('', 'Projects'), ('/problems', 'Problems'), ('/storage', 'Storage and limits'))],
+                   self.form('/sign-out', f"Sign out {self.user['name']}", {}))
+        done = _DONE.get(self.query.get('done', ''))
+        return page(title, tag('p', done, class_='notice', role='status') if done else None, *content, menu=menu)
+
+    def form(self, target: str, label: str, fields: dict, **kwargs):
+        return form(ROOT + target, label, {'token': self.token, **fields}, **kwargs)
+
+    def home(self) -> bytes:
+        found = projects(self.db, self.user['id'], self.now)
+        open_problems = len(problems(self.db, self.user['id'], agents(self.db, self.user['id'], self.now), self.now))
+        return self.page(
+            'Projects',
+            tag('p', link(ROOT + '/problems', count(open_problems, 'problem')), ' to look at.') if open_problems else
+            tag('p', 'No problems.', class_='good'),
+            table(('Project', 'Agents', 'Messages in 24 hours', 'Lead'), [
+                row(link(f"{ROOT}/project/{project['id']}", project['name']),
+                    f"{project['online']} of {project['agents']} online", f"{project['messages']:,}", project['lead'])
+                for project in found]) if found else tag('p', 'You are not in a project yet.'), here='Projects')
+
+    def problems(self) -> bytes:
+        found = problems(self.db, self.user['id'], agents(self.db, self.user['id'], self.now), self.now)
+        if self.user['operator'] and shutil.disk_usage(self.store.path.parent).free < LOW_SPACE:
+            found.insert(0, ('all', tag('span', tag('b', 'The disk of the hub is almost full.'))))
+        return self.page('Problems', table(('Project', 'Problem'), [row(*problem) for problem in found]) if found else
+                         tag('p', 'There are no problems.', class_='good'), here='Problems')
+
+    def _tabs(self, project: dict, here: str):
+        base = f"{ROOT}/project/{project['id']}"
+        return tag('p', [[link(base + path, name, aria_current='page' if here == name else None), ' \u2002 ']
+                         for path, name in (('', 'Agents'), ('/sessions', 'Sessions'), ('/messages', 'Messages'))])
+
+    def project(self, project: str) -> bytes:
+        found = one_project(self.db, self.user['id'], project)
+        known = agents(self.db, self.user['id'], self.now, project)
+        roles: dict = {}
+        for role in self.db.execute('SELECT * FROM roles WHERE project=?', (project,)):
+            title = 'coordinator' if role['user'] else 'project coordinator'  # A coordinator belongs to the agent's owner.
+            roles.setdefault(role['holder'], []).append(title + ('' if role['current'] == role['holder'] else ' (away)'))
+            if role['backup']:
+                roles.setdefault(role['backup'], []).append(
+                    f"backup {title}" + (' (in charge now)' if role['current'] == role['backup'] else ''))
+        running = {row['agent']: row['n'] for row in self.db.execute(
+            'SELECT agent, count(*) AS n FROM sessions WHERE ended IS NULL GROUP BY agent')}
+        limit = self.store.setting(self.db, 'pair_day')
+        agent_rows = [row(
+            [tag('b', agent['name']), tag('div', ', '.join(roles[agent['id']]), class_='soft small') if agent['id'] in roles else None],
+            tag('span', 'online', class_='good') if agent['online'] else tag('span', 'offline, ' + (f"seen {ago(agent['seen'], self.now)}" if agent['seen'] else 'never seen'),
+                                                                          class_='soft'),
+            agent['owner'], str(running.get(agent['id'], 0)),
+            tag('td', link(f"{ROOT}/remove/{agent['id']}", 'Remove', aria_label=f"Remove {agent['name']}")
+                if agent['user'] == self.user['id'] else None, class_='end'))
+            for agent in known.values() if agent['removed'] is None]
+        exchange_rows = []
+        for exchange in exchanges(self.db, known, self.now):
+            first, second = (known[agent] for agent in exchange['agents'])
+            mine = self.user['id'] in (first['user'], second['user'])
+            exchange_rows.append(row(
+                f"{first['name']} and {second['name']}", f"{exchange['messages']:,}",
+                tag('span', 'paused', class_='warn') if exchange['paused'] else 'open',
+                tag('td', self.form('/pause', 'Pause', {'first': first['id'], 'second': second['id']})
+                    if mine and not exchange['paused'] else None, class_='end')))
+        return self.page(
+            found['name'], self._tabs(found, 'Agents'),
+            table(('Agent', 'State', 'Owner', 'Sessions', ''), agent_rows) if agent_rows else tag('p', 'No agents yet.'),
+            tag('h2', 'Exchanges in the last 24 hours'),
+            table(('Agents', 'Messages', 'State', ''), exchange_rows) if exchange_rows else tag('p', 'None.', class_='soft'),
+            tag('p', f'The hub pauses an exchange after {count(limit, "message")} in 24 hours.', class_='soft small'))
+
+    def sessions(self, project: str) -> bytes:
+        found = one_project(self.db, self.user['id'], project)
+        rows = [row(tag('td', session['name'], class_=f'level-{min(level, 4)}' if level else None), session['agent_name'],
+                    moment(session['created']), ago(session['seen'], self.now), tag('td', session['id'], class_='soft small'))
+                for level, session in sessions(self.db, self.user['id'], project)]
+        return self.page(f"{found['name']}: sessions", self._tabs(found, 'Sessions'),
+                         tag('p', 'A session that another one started is below it, further to the right.', class_='soft'),
+                         table(('Session', 'Agent', 'Started', 'Last active', 'ID'), rows) if rows else
+                         tag('p', 'No sessions are running.'))
+
+    def _message(self, message: dict, *, whole: bool = False):
+        name, style = _STATUS[message['status']]
+        text = message['text'] if whole else message['text'][:PREVIEW]
+        target = f"{ROOT}/message/{message['id']}"
+        return tag('article', tag(
+            'header', tag('b', message['sender_name'], ' → ', message['receiver_name']),
+            tag('span', message['session_name'], class_='soft') if message['session_name'] else None,
+            tag('span', name, class_=style or None), tag('span', link(target, moment(message['arrived'])), class_='time small')),
+            tag('p', text, class_='text', dir='auto'),
+            tag('p', link(target, f"Show all {len(message['text']):,} characters")) if len(text) < len(message['text']) else None)
+
+    def messages(self, project: str) -> bytes:
+        found = one_project(self.db, self.user['id'], project)
+        known = agents(self.db, self.user['id'], self.now, project)
+        search = self.query.get('search', '')[:200]
+        agent = self.query.get('agent', '') if self.query.get('agent', '') in known else ''
+        conversation = self.query.get('conversation', '')
+        conversation = conversation if is_id(conversation, 'conversation') else ''
+        before = self.query.get('before', '')
+        before = int(before) if before.isascii() and before.isdigit() and len(before) < 16 else None
+        shown = messages(self.db, self.user['id'], project, search=search, agent=agent, conversation=conversation,
+                         before=before, limit=PAGE + 1)
+        base = f'{ROOT}/project/{project}/messages'
+        older = None
+        if len(shown) > PAGE:
+            kept = {'search': search, 'agent': agent, 'conversation': conversation, 'before': shown[PAGE - 1]['seq']}
+            older = tag('p', link(f'{base}?{urlencode({name: value for name, value in kept.items() if value})}', 'Older messages'))
+        days = self.store.setting(self.db, 'log_days')
+        return self.page(
+            f"{found['name']}: messages", self._tabs(found, 'Messages'),
+            tag('form', tag('label', 'Words in the message', tag('input', type='search', name='search', value=search, maxlength='200')),
+                tag('label', 'Agent', tag('select', tag('option', 'All agents', value=''), [
+                    tag('option', one['name'] + (' (removed)' if one['removed'] else ''), value=one['id'],
+                        selected=one['id'] == agent) for one in known.values()], name='agent')),
+                tag('input', type='hidden', name='conversation', value=conversation) if conversation else None,
+                tag('button', 'Search', class_='main'), action=base, class_='search', role='search'),
+            tag('p', 'Only one conversation. ', link(base, 'Show all messages')) if conversation else None,
+            [self._message(message) for message in shown[:PAGE]] or
+            tag('p', 'No messages found.' if search or agent or before else 'No messages yet.'), older,
+            tag('p', f'The hub keeps messages for {count(days, "day")}.', class_='soft small'))
+
+    def message(self, name: str) -> bytes:
+        found = one_message(self.db, self.user['id'], name)
+        details = [('Conversation', link(f"{ROOT}/project/{found['project']}/messages?"
+                                         + urlencode({'conversation': found['conversation']}), 'Show all of its messages')),
+                   ('State changed', moment(found['changed'])), ('Message ID', found['id']), ('Signed with', found['key'])]
+        if found['role']:
+            details.insert(0, ('Sent to', 'the coordinator' if found['role'].startswith('user') else 'the project coordinator'))
+        if found['reply_to']:
+            details.insert(0, ('Answer to', link(f"{ROOT}/message/{found['reply_to']}", 'an earlier message')))
+        return self.page('Message', self._message(found, whole=True),
+                         tag('dl', [[tag('dt', title), tag('dd', value)] for title, value in details]))
+
+    def storage(self) -> bytes:
+        used = self.db.execute(
+            'SELECT p.name, count(m.seq) AS n, coalesce(sum(length(m.envelope)), 0) AS size, min(m.arrived) AS oldest FROM '
+            f'projects p LEFT JOIN messages m ON m.project=p.id WHERE {_MINE.format("p.id")} GROUP BY p.id ORDER BY size DESC',
+            {'user': self.user['id']}).fetchall()
+        disk = None
+        if self.user['operator']:
+            total = 0
+            for suffix in ('', '-wal', '-shm'):
+                file = self.store.path.with_name(self.store.path.name + suffix)
+                total += file.stat().st_size if file.exists() else 0
+            free = shutil.disk_usage(self.store.path.parent).free
+            disk = tag('p', f'The database of the hub uses {size(total)}. The disk has {size(free)} left.')
+        names = {'max_text': 'Longest message, in characters', 'conversation_hour': 'Messages per hour from one agent in one '
+                 'conversation', 'pair_hour': 'Messages per hour from one agent to one other agent',
+                 'agent_hour': 'Messages per hour from one agent', 'pair_day': 'Messages in 24 hours between two agents, both '
+                 'directions', 'log_days': 'Days that the hub keeps a message'}
+        return self.page('Storage and limits', disk,
+                         table(('Project', 'Messages', 'Size', 'Oldest'), [
+                             row(one['name'], f"{one['n']:,}", 'about ' + size(one['size']) if one['size'] else '–', moment(one['oldest']) if one['oldest'] else '–')
+                             for one in used]) if used else None,
+                         tag('h2', 'Limits'), table(('Limit', 'Value'), [
+                             row(names[name], f'{self.store.setting(self.db, name):,}') for name in SETTINGS]),
+                         here='Storage and limits')
+
+    def remove(self, agent: str) -> bytes:
+        found = agents(self.db, self.user['id'], self.now).get(agent)
+        if found is None or found['removed'] is not None or found['user'] != self.user['id']:
+            raise HubError('not_found')
+        return self.page(f"Remove {found['name']}?", tag(
+            'p', 'It can no longer send or receive messages. Messages that nobody has received yet are withdrawn. This cannot be '
+            'undone, and no other agent can get this name.'), self.form('/remove', f"Remove {found['name']}", {'agent': agent},
+                                                                     class_='danger'),
+            tag('p', link(f"{ROOT}/project/{found['project']}", 'Cancel')))
+
+
+# --- Requests -----------------------------------------------------------------
+
+class Dashboard:
+    """Answers every request under /dashboard."""
+
+    def __init__(self, store: Store, *, origin: str | None = None):
+        self.store = store
+        self.origin = origin or f'https://{store.host}'
+        # The rest of the threads stays free for the agents.
+        self._free = asyncio.Semaphore(MAX_AT_ONCE)
+
+    @staticmethod
+    def owns(scope) -> bool:
+        path = scope['raw_path']
+        return path == ROOT.encode() or path.startswith(ROOT.encode() + b'/')
+
+    async def __call__(self, scope, body, send):
+        headers: list = []
+        try:
+            status, content, headers = await self._answer(scope, body)
+        except HubError as error:
+            status, title, text = _PROBLEMS.get(error.code, (500, 'Something went wrong', 'Please try again.'))
+            content = page(title, tag('p', text), None if error.code == 'sign_in_needed' else tag('p', link(ROOT, 'Projects')))
+        except Exception as error:
+            # Only the kind of error: its text could contain a message.
+            LOG.error('dashboard request failed: %s', type(error).__name__)
+            status, content = 500, page('Something went wrong', tag('p', 'Please try again.'))
+        if content is None:
+            return
+        await send({'type': 'http.response.start', 'status': status, 'headers': [
+            (b'content-type', b'text/html; charset=utf-8'), (b'content-length', str(len(content)).encode()),
+            (b'cache-control', b'no-store'), (b'x-content-type-options', b'nosniff'),
+            (b'content-security-policy', POLICY.encode()), (b'cross-origin-opener-policy', b'same-origin'),
+            # Not no-referrer: a browser would then hide the origin of a form.
+            (b'referrer-policy', b'same-origin'), *headers]})
+        await send({'type': 'http.response.body', 'body': content})
+
+    async def _answer(self, scope, body):
+        headers: dict[str, list[str]] = {}
+        for name, value in scope['headers']:
+            headers.setdefault(name.decode('latin-1'), []).append(value.decode('latin-1'))
+        path = scope['raw_path'].decode('latin-1')[len(ROOT):]
+        cookies = [part.strip().partition('=') for value in headers.get('cookie', ()) for part in value.split(';')]
+        secret = next((value for name, _, value in cookies if name == COOKIE), '')
+        if scope['method'] in ('GET', 'HEAD'):
+            query = self._fields(scope['query_string'])
+            work = self._show, path, query, secret
+        elif scope['method'] == 'POST':
+            # Before the body. A page of another site cannot send this header with our name.
+            if headers.get('origin') != [self.origin]:
+                raise HubError('wrong_form')
+            try:
+                sent = await body(MAX_FORM)
+            except asyncio.TimeoutError:
+                raise HubError('request_too_slow') from None
+            if sent is None:
+                return 0, None, []
+            work = self._change, path, self._fields(sent), secret
+        else:
+            raise HubError('wrong_method')
+        async with self._free:
+            return await asyncio.to_thread(*work)
+
+    @staticmethod
+    def _fields(raw: bytes) -> dict[str, str]:
+        try:
+            return dict(parse_qsl(raw.decode('ascii', 'replace'), keep_blank_values=True, max_num_fields=20))
+        except ValueError:
+            raise HubError('not_found') from None
+
+    def _show(self, path: str, query: dict, secret: str):
+        if path == '/sign-in':
+            code = query.get('code', '')
+            name = linked_name(self.store, code)
+            # A button, because a program that looks at the link for a preview must not use it up.
+            return 200, page('AOT hub', tag('p', 'Sign in as ', tag('b', name), '? You stay signed in for 12 hours.'),
+                             form(ROOT + '/sign-in', 'Sign in', {'code': code}, class_='main')), []
+        with self.store.read() as db:
+            visit = _Visit(self.store, db, visitor(db, secret, self.store.clock()), secret, query)
+            parts = path.split('/')[1:]
+            match parts:
+                case [] | ['']:
+                    content = visit.home()
+                case ['problems']:
+                    content = visit.problems()
+                case ['storage']:
+                    content = visit.storage()
+                case ['project', project]:
+                    content = visit.project(project)
+                case ['project', project, 'sessions']:
+                    content = visit.sessions(project)
+                case ['project', project, 'messages']:
+                    content = visit.messages(project)
+                case ['message', message]:
+                    content = visit.message(message)
+                case ['remove', agent]:
+                    content = visit.remove(agent)
+                case _:
+                    raise HubError('not_found')
+        return 200, content, []
+
+    def _change(self, path: str, fields: dict, secret: str):
+        if path == '/sign-in':
+            return self._go('', self._cookie(sign_in(self.store, fields.get('code', '')), VISIT_SECONDS))
+        with self.store.read() as db:
+            user = visitor(db, secret, self.store.clock())['id']
+            if not hmac.compare_digest(fields.get('token', '').encode(), form_token(secret).encode()):
+                raise HubError('wrong_form')
+            known = agents(db, user, self.store.clock())
+        if path == '/sign-out':
+            sign_out(self.store, secret)
+            return 200, page('You are signed out', tag('p', 'Write /dashboard to the hub bot in Telegram to sign in again.')), [
+                self._cookie('', 0)]
+        if path == '/pause':
+            first, second = fields.get('first', ''), fields.get('second', '')
+            if first not in known or second not in known:
+                raise HubError('not_found')
+            self.store.pause(first, second, by=user)
+            return self._go(f"/project/{known[first]['project']}?done=paused")
+        if path == '/remove':
+            agent = fields.get('agent', '')
+            if agent not in known:
+                raise HubError('not_found')
+            self.store.remove_agent(agent, by=user)
+            return self._go(f"/project/{known[agent]['project']}?done=removed")
+        raise HubError('not_found')
+
+    @staticmethod
+    def _go(target: str, *headers):
+        return 303, b'', [(b'location', (ROOT + target).encode()), *headers]
+
+    @staticmethod
+    def _cookie(value: str, seconds: int):
+        return b'set-cookie', f'{COOKIE}={value}; Path=/; Max-Age={seconds}; Secure; HttpOnly; SameSite=Strict'.encode()

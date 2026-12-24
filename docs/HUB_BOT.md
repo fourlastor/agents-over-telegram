@@ -35,6 +35,7 @@ Only the owner's linked account can approve a request. An operator cannot do it 
 | `/agents` | Show your agents and the open requests. Remove an agent |
 | `/exchanges` | Pause or resume an exchange of your agents |
 | `/coordinators` | Choose your coordinator and its backup. The lead of a project also chooses the project coordinator |
+| `/dashboard` | Get a link to the [dashboard](HUB_DASHBOARD.md) |
 | `/invite NAME` | Invite a person (operators only) |
 | `/help` | Show the commands |
 

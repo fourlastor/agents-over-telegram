@@ -11,6 +11,7 @@ import json
 import logging
 
 from . import HubError, mail
+from .dashboard import Dashboard
 from .message import unique
 from .request import KEY_HEADER, NONCE_HEADER, SIGNATURE_HEADER, TIME_HEADER
 from .store import SETTINGS, Store
@@ -55,6 +56,10 @@ def _only(fields: dict, required: set, optional: set = frozenset()) -> dict:
     return fields
 
 
+def _plain(scope) -> dict[str, str]:
+    return {name.decode('latin-1'): value.decode('latin-1') for name, value in scope['headers']}
+
+
 class _Wait(asyncio.Event):
     over = False
 
@@ -68,6 +73,7 @@ class Hub:
 
     def __init__(self, store: Store):
         self.store = store
+        self.dashboard = Dashboard(store)
         self._waiting: dict[str, list[_Wait]] = {}
         self._loop = None
         store.on_mail = self._on_mail
@@ -75,6 +81,9 @@ class Hub:
     async def __call__(self, scope, receive, send):
         if scope['type'] == 'lifespan':
             await self._lifespan(receive, send)
+        elif scope['type'] == 'http' and self.dashboard.owns(scope):
+            await self.dashboard(scope, lambda limit: asyncio.wait_for(
+                self._body(_plain(scope), receive, limit), BODY_SECONDS), send)
         elif scope['type'] == 'http':
             await self._http(scope, receive, send)
         elif scope['type'] == 'websocket':

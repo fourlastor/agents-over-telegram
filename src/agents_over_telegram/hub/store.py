@@ -105,6 +105,9 @@ CREATE TABLE audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, who 
 -- A message of the bot with buttons: who may press them, and every value that they apply.
 CREATE TABLE questions (id TEXT PRIMARY KEY, telegram_id INTEGER NOT NULL, kind TEXT NOT NULL, details TEXT NOT NULL,
     expires REAL NOT NULL, message_id INTEGER);
+-- How an owner signs in to the dashboard: a link that works once, and then a cookie. Both are stored only as hashes.
+CREATE TABLE dashboard_links (hash TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(id), expires REAL NOT NULL);
+CREATE TABLE dashboard_visits (hash TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(id), expires REAL NOT NULL);
 CREATE TABLE bot (id INTEGER PRIMARY KEY, next_update INTEGER NOT NULL);
 -- What the hub's bot must still tell an owner. It survives a restart.
 CREATE TABLE notices (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, kind TEXT NOT NULL,
@@ -235,6 +238,24 @@ class Store:
             mail, self._mail = self._mail, set()
         for agent in mail:
             self.on_mail(agent)
+
+    @contextlib.contextmanager
+    def read(self, *, seconds: float = 5.0):
+        """A connection that can only read. A slow search on it does not make the agents wait."""
+        end = time.monotonic() + seconds
+        try:
+            db = sqlite3.connect(f'{self.path.absolute().as_uri()}?mode=ro', uri=True, timeout=5, isolation_level=None,
+                                 check_same_thread=False)
+            try:
+                db.row_factory = sqlite3.Row
+                db.set_progress_handler(lambda: time.monotonic() > end, 10_000)
+                db.execute('BEGIN')  # Every query of one page sees the same moment.
+                yield db
+            finally:
+                db.close()
+        except sqlite3.Error as error:
+            slow = getattr(error, 'sqlite_errorcode', None) == sqlite3.SQLITE_INTERRUPT
+            raise HubError('search_too_slow' if slow else 'storage_error') from None
 
     def mail_for(self, agent: str) -> None:
         self._mail.add(agent)
@@ -720,7 +741,7 @@ class Store:
         with self.tx() as db:
             expire(db, now)
             db.execute('DELETE FROM nonces WHERE until_ms<?', (int(now * 1000),))
-            for table in ('codes', 'invitations', 'questions'):
+            for table in ('codes', 'invitations', 'questions', 'dashboard_links', 'dashboard_visits'):
                 db.execute(f'DELETE FROM {table} WHERE expires<=?', (now,))
             db.execute("UPDATE requests SET status='expired' WHERE status='waiting' AND expires<=?", (now,))
             old = now - self.setting(db, 'log_days') * 86400
