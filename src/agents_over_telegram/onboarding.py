@@ -98,9 +98,12 @@ def read_profile(project, *, required=False):
     try:
         value = json.loads(_read_local(path))
         keys = {'version', 'project_dir', 'state_dir', 'client_file', 'client_id', 'label', 'mode'}
+        # Only an agent that uses the agent hub without Telegram has "telegram", and it is always false.
+        if isinstance(value, dict) and value.get('telegram') is False:
+            keys = keys | {'telegram'}
         if not isinstance(value, dict) or set(value) != keys or type(value['version']) is not int or value['version'] != 1:
             raise ValueError()
-        if value['mode'] not in ('live', 'fake') or not all(isinstance(value[k], str) and value[k] for k in keys - {'version'}):
+        if value['mode'] not in ('live', 'fake') or not all(isinstance(value[k], str) and value[k] for k in keys - {'version', 'telegram'}):
             raise ValueError()
         for key in ('project_dir', 'state_dir', 'client_file'):
             if not Path(value[key]).is_absolute() or '\x00' in value[key] or str(Path(value[key]).resolve()) != value[key]:
@@ -285,19 +288,15 @@ def _answer(prompt):
 
 def _without_telegram(args, core, profile):
     """Whether this agent uses only the agent hub. A later run, such as after an update, keeps the choice."""
-    from .hub_agent import has_profile
     if getattr(args, 'telegram', False):
         return False
     if getattr(args, 'no_telegram', False):
         if profile and core.has_bot() and core.connection_status(profile['client_id'])['connected']:
             raise CredentialError('telegram_already_connected')
         return True
-    if not profile:
-        return False
-    if not core.has_bot():
-        return True
-    status = core.connection_status(profile['client_id'])
-    return not status['connected'] and not status['pairing'] and has_profile(core.state_dir, profile['client_id'])
+    # The connection can also be made outside setup. Then it counts, and not the older choice.
+    return (bool(profile) and profile.get('telegram') is False
+            and not (core.has_bot() and core.connection_status(profile['client_id'])['connected']))
 
 
 def _hub_step(core, client_id, host):
@@ -398,7 +397,7 @@ def setup(args):
         client_id = created['client_id']
     new_profile = {'version': 1, 'project_dir': str(project), 'state_dir': str(state),
                    'client_file': str(client), 'client_id': client_id, 'label': args.label,
-                   'mode': 'fake' if fake else 'live'}
+                   'mode': 'fake' if fake else 'live', **({'telegram': False} if hub_only else {})}
     old_profile = _read_local(project / PROFILE_NAME) if profile else None
     # Persist the selected identity before pairing; reruns never mint a replacement.
     _write_local(project / PROFILE_NAME, json.dumps(new_profile, indent=2) + '\n', old_profile)

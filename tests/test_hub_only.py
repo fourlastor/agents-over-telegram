@@ -62,6 +62,17 @@ def test_setup_without_telegram_remembers_the_choice(tmp_path):
     assert again['client_id'] == first['client_id'] and 'pairing_command' not in again
 
 
+def test_the_choice_is_remembered_when_the_computer_has_a_bot(tmp_path):
+    flags = ['--state-dir', str(tmp_path / 'state'), '--fake']
+    cli.run(cli.parser().parse_args([*flags, 'account-register']))
+    setup(tmp_path, '--no-telegram', fake=True)
+    assert 'pairing_command' not in setup(tmp_path, fake=True)
+    # Also when a pairing was open before.
+    assert 'pairing_command' in setup(tmp_path, '--telegram', fake=True)
+    setup(tmp_path, '--no-telegram', fake=True)
+    assert 'pairing_command' not in setup(tmp_path, fake=True)
+
+
 def test_telegram_can_be_added_later(tmp_path):
     first = setup(tmp_path, '--no-telegram', fake=True)
     later = setup(tmp_path, '--telegram', fake=True)
