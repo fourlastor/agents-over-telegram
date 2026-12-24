@@ -135,6 +135,23 @@ def test_no_check_right_after_a_start_or_a_sleep(coordinators):
     assert missed() == 2
 
 
+def test_nothing_happens_before_the_operator_has_looked_at_a_restore(coordinators):
+    hub = coordinators
+    updates.change_plan(hub.store, model='some/model')
+    watcher = watch(hub)
+    send(hub.store, hub.a1, hub.b1)
+    with hub.store.tx() as db:
+        db.execute('UPDATE hub SET review=1')
+    later(hub, watcher, 5 * HOUR)
+    with hub.store.tx() as db:
+        assert db.execute('SELECT max(missed) FROM roles').fetchone()[0] == 0 and watcher.model.asked == []
+        db.execute('UPDATE hub SET review=NULL')
+    watcher.look()
+    with hub.store.tx() as db:
+        assert db.execute('SELECT max(missed) FROM roles').fetchone()[0] == 0  # The agents get time to connect.
+    assert len(watcher.model.asked) == 1
+
+
 # When a summary comes
 
 def test_no_messages_no_model(ready):

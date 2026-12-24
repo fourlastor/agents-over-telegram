@@ -313,6 +313,10 @@ class Watcher:
             self.ready_at = now + SETTLE_SECONDS  # The computer was asleep, or its clock changed.
         self.looked = now
         with self.store.tx() as db:
+            if self.store.in_review(db):
+                # After a restore no agent can connect, and an old role must not move before the operator has looked.
+                self.ready_at = now + SETTLE_SECONDS
+                return
             for row in db.execute('SELECT id FROM projects WHERE id NOT IN (SELECT project FROM schedule)').fetchall():
                 wait = now + (plan(db, row['id']).hours or DEFAULT_HOURS) * HOUR
                 db.execute('INSERT INTO schedule(project, check_at, update_at, last) VALUES(?, ?, ?, (SELECT coalesce(max(seq), 0) '

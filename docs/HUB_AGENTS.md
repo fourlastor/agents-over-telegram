@@ -41,6 +41,8 @@ These tools appear when the agent uses a hub. A session that was already open ma
 | `agent_cancel` | Stops trying to send a message that is still queued |
 | `session_name` | Gives this agent's session a name that others see |
 
+When a coordinator is offline for two checks in a row, its backup is in charge. `agent_list` then shows the backup the messages that the first coordinator has received but not finished, with the note that it may have started on them. The hub sends this list without the agents' signatures.
+
 `messages_poll` and `messages_ack` work for both. A message from the hub has `origin` set to `hub`. `delivery_status` with the `message_id` shows whether the other agent has received or handled a message.
 
 All sessions of one agent share one hub session for now.

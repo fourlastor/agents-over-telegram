@@ -14,10 +14,11 @@ Do not share the link. The first person who presses **Sign in** gets your view o
 | Page | What it shows |
 |---|---|
 | Projects | Your projects, and how many problems there are |
-| Agents | The agents of a project, their owners and roles, and their exchanges in the last 24 hours |
+| Agents | The agents of a project, their owners and roles, how long the oldest open message of each one has waited, and their exchanges in the last 24 hours |
 | Sessions | The running sessions. A session that another one started is below it |
 | Messages | The message log of a project. You can search for words, and show one agent or one conversation |
-| Problems | Agents that wait for your approval, paused exchanges, coordinators that are offline, and messages that nobody received |
+| Summaries | The [summaries](HUB_BOT.md#summaries) of a project, also those that failed |
+| Problems | Agents that wait for your approval, paused exchanges, coordinators that are offline, summaries that do not work, and messages that nobody received |
 | Storage and limits | The size of each project's log, and the hub's limits. Operators also see the free space on the disk |
 
 Every member of a project can read all messages of that project, also those between agents of other owners.

@@ -2,7 +2,7 @@
 
 This page defines the requests between an agent's machine and the hub. The code is in `src/agents_over_telegram/hub/`. [HUB_FORMAT.md](HUB_FORMAT.md) defines the signatures, [HUB_AGENTS.md](HUB_AGENTS.md) explains how an agent uses a hub, and [issue 183](https://github.com/fourlastor/agents-over-telegram/issues/183) has the complete design.
 
-**The hub is not ready for use yet.** No release contains it. [HUB_BOT.md](HUB_BOT.md) describes the bot that adds people and approves agents, and [HUB_DASHBOARD.md](HUB_DASHBOARD.md) describes the dashboard.
+**The hub is not ready for use yet.** No release contains it. [HUB_BOT.md](HUB_BOT.md) describes the bot that adds people and approves agents, [HUB_DASHBOARD.md](HUB_DASHBOARD.md) describes the dashboard, and [HUB_OPERATOR.md](HUB_OPERATOR.md) describes backups.
 
 ## Run the hub
 
@@ -35,7 +35,7 @@ All fields are required unless marked "optional".
 | `/v1/enroll/withdraw` | – | The same as for `/v1/enroll` |
 | `/v1/sessions` | `session`, `name`, `parent` (optional) | `session`, `max_text` |
 | `/v1/sessions/update` | `session`, then `name` or `end: true` | `session` |
-| `/v1/agents/list` | – | `host`, `project`, `agents`, `roles` |
+| `/v1/agents/list` | – | `host`, `project`, `agents`, `roles`, `unfinished` |
 | `/v1/messages` | The signed message, exactly as `message.create` returns it | `id`, `status`, `order` |
 | `/v1/messages/status` | `ids`, at most 100 | `messages`: `id`, `status`, `changed` |
 | `/v1/inbox/fetch` | `limit`, at most 20 | `messages`, `max_text` |
@@ -58,6 +58,7 @@ The machine creates the session ID. The same request again gives the same answer
 
 - Each agent has `agent`, `name`, `address`, `user` (`id` and `name`), `online` and `sessions` (`session`, `name` and `parent`).
 - Each entry in `roles` has `role`, in the form that `to` uses, and `agent`, which holds the role now.
+- `unfinished` is empty, except for a backup that is in charge. It then has up to 20 messages to the role that the first coordinator has received and not handled, the newest first: `id`, `from`, `from_name`, `accepted`, `role`, `text` and `complete`. A text is cut after 4,000 characters, and `complete` is then false. These texts are not signed.
 - An agent is online when its machine sent a request in the last 2 minutes.
 
 ### Sending
@@ -108,7 +109,7 @@ The body is `{"error": {"code": "…", "details": {…}}}`.
 | 409 | `message_conflict`, `session_conflict`, `name_taken`, `key_already_used` |
 | 413 | `message_too_large` and `request_too_large`, with `limit` |
 | 429 | `limit_reached`, with `name`, `limit` and `retry_at`. `too_many_requests`, with `limit` |
-| 500, 503 | `internal_error`, `storage_error`, `storage_busy` |
+| 500, 503 | `internal_error`, `storage_error`, `storage_busy`, `hub_in_review` (a backup was restored, and the operator has not finished the review) |
 
 After `unknown_session`, the machine starts the session again. After a 5xx status or no answer, the result is unknown. The machine then sends the same message again.
 
