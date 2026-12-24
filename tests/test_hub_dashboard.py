@@ -472,6 +472,17 @@ def test_an_owner_pauses_and_removes(web, coordinators):
     assert '>a3<' not in browser.get(project)
 
 
+def test_an_exchange_with_a_removed_agent_has_no_pause_button(web, coordinators):
+    hub, browser = coordinators, Browser(web, coordinators.anna)
+    send(hub.store, hub.a1, hub.a2)
+    project = f'/dashboard/project/{hub.project}'
+    assert 'aria-label="Pause a1 and a2"' in browser.get(project)
+    assert browser.post('/dashboard/remove', token=browser.token(), agent=hub.a2.id).status == 303
+    shown = browser.get(project)
+    assert f'id="{dashboard.row_of((hub.a1.id, hub.a2.id))}"' in shown and 'between a1 and a2' in shown
+    assert '>Pause<' not in shown and 'Pause stops an exchange' not in shown
+
+
 # Requests from other pages
 
 @pytest.mark.parametrize('origin', [None, 'null', 'https://evil.example', 'http://hub.example.com', ORIGIN + '.evil.example'])

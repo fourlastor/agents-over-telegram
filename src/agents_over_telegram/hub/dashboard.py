@@ -465,7 +465,8 @@ class _Visit:
         both = self._both(here)
         for exchange in exchanges(self.db, here, self.now):
             first, second = (self.known[agent] for agent in exchange['agents'])
-            mine = self.user['id'] in (first['user'], second['user'])
+            # No message can go to a removed agent, so there is nothing to pause.
+            mine = self.user['id'] in (first['user'], second['user']) and not (first['removed'] or second['removed'])
             can_pause = can_pause or mine
             if exchange['paused']:
                 paused.add(pair(*exchange['agents']))
