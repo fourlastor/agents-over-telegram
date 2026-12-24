@@ -1,0 +1,406 @@
+"""The hub's Telegram bot, with a real store and without Telegram."""
+import itertools
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from agents_over_telegram.hub import HubError, command, people
+from agents_over_telegram.hub import bot as bot_module
+from agents_over_telegram.hub.bot import Bot
+from agents_over_telegram.hub.identity import SigningKey
+from agents_over_telegram.hub.store import Store
+from agents_over_telegram.transport import FakeTransport, TransportError
+from test_hub_store import Clock, close_stores, code, enroll, enroll_status, join, send  # noqa: F401
+from test_hub_store import STORES
+
+OPERATOR, KIM, STRANGER = 11, 22, 33
+
+
+class Chat:
+    """The bot, and people who write to it."""
+
+    def __init__(self, path):
+        self.clock = Clock()
+        self.path = path
+        self.store = Store.create(path, 'hub.example.com', clock=self.clock)
+        STORES.append(self.store)
+        self.telegram = FakeTransport()
+        self.numbers = itertools.count(1)
+        self.restart()
+
+    def restart(self):
+        self.bot = Bot(self.store, self.telegram, bot_id=self.telegram.bot_id, username='hub_bot')
+
+    def update(self, **value):
+        self.telegram.updates.append({'update_id': next(self.numbers), **value})
+        self.bot.read(0)
+
+    def write(self, person, text, **chat):
+        before = len(self.telegram.sent)
+        self.update(message={'message_id': 1, 'from': {'id': person, 'first_name': f'P{person}', 'is_bot': False},
+                             'chat': {'id': person, 'type': 'private', **chat}, 'text': text})
+        return self.telegram.sent[before:]
+
+    def press(self, person, message, label, chat=None):
+        """Returns the text that replaced the message, or the short answer when there is none."""
+        [data] = [row[0]['callback_data'] for row in message['reply_markup']['inline_keyboard'] if row[0]['text'] == label]
+        edits = len(self.telegram.edits)
+        self.update(callback_query={'id': 'q', 'from': {'id': person}, 'data': data,
+                                    'message': {'message_id': message['message_id'], 'chat': {'id': chat or person}}})
+        return self.telegram.edits[-1] if len(self.telegram.edits) > edits else None
+
+    def tell(self):
+        before = len(self.telegram.sent)
+        self.bot.tell()
+        return self.telegram.sent[before:]
+
+    def opened(self, person, name):
+        """The person opens an invitation. Returns what the operators are asked."""
+        self.write(person, '/start ' + people.invite(self.store, name, 'project'))
+        return self.tell()
+
+    def user(self, person):
+        return people.linked_user(self.store, person)['id']
+
+
+def labels(message):
+    return [row[0]['text'] for row in message.get('reply_markup', {}).get('inline_keyboard', [])]
+
+
+@pytest.fixture
+def new(tmp_path):
+    return Chat(tmp_path / 'hub')
+
+
+@pytest.fixture
+def chat(new):
+    """An operator with the project "project", and Kim as a second person."""
+    new.write(OPERATOR, '/start ' + people.invite(new.store, 'Olga', 'project', operator=True))
+    [asked] = new.opened(KIM, 'Kim')
+    new.press(OPERATOR, asked, 'Confirm')
+    new.tell()
+    return new
+
+
+def test_the_first_operator_and_an_invited_person(new):
+    first = people.invite(new.store, 'Olga', 'project', operator=True)
+    [hello] = new.write(OPERATOR, f'/start {first}')
+    assert 'You are an operator' in hello['text'] and '/invite' in hello['text']
+    [answer] = new.write(OPERATOR, '/invite Kim')
+    link = re.search(r'https://t\.me/hub_bot\?start=(\S+)', answer['text']).group(1)
+    [wait] = new.write(KIM, f'/start {link}')
+    [asked] = new.tell()
+    assert wait['chat']['id'] == KIM and asked['chat']['id'] == OPERATOR
+    assert 'Invited: Kim' in asked['text'] and f'Telegram ID: {KIM}\nUsername: none\nName in Telegram: P{KIM}\n' in asked['text']
+    # Nothing works before the confirmation, and the link is used up.
+    assert people.linked_user(new.store, KIM) is None and new.write(KIM, '/agent') == []
+    [used] = new.write(STRANGER, f'/start {link}')
+    assert 'not valid' in used['text']
+    assert 'can now use the hub' in new.press(OPERATOR, asked, 'Confirm')['text']
+    [last] = new.tell()
+    assert 'linked as Kim' in last['text'] and last['chat']['id'] == KIM and '/invite' not in last['text']
+
+
+def test_a_refused_person_stays_outside(new):
+    new.write(OPERATOR, '/start ' + people.invite(new.store, 'Olga', 'project', operator=True))
+    [asked] = new.opened(KIM, 'Kim')
+    new.press(OPERATOR, asked, 'Refuse')
+    assert people.linked_user(new.store, KIM) is None and 'did not confirm' in new.tell()[0]['text']
+
+
+@pytest.mark.parametrize('outcome', ['reject', 'rate_limit', 'unknown'])
+def test_a_lost_message_does_not_leave_an_invited_person_stuck(chat, outcome):
+    chat.telegram.outcomes = [outcome, outcome]  # for the person, and for the operator
+    chat.opened(STRANGER, 'Eve')
+    chat.restart()
+    chat.clock.now += 31
+    if outcome == 'reject':  # The operator blocked the bot, and finds the question later.
+        [asked, _] = chat.write(OPERATOR, '/invite')
+    else:
+        [asked] = chat.tell()
+    assert 'Invited: Eve' in asked['text']
+    chat.press(OPERATOR, asked, 'Confirm')
+    assert people.linked_user(chat.store, STRANGER)['name'] == 'Eve'
+
+
+def test_the_operator_has_a_day_after_the_link_was_opened(chat):
+    link = people.invite(chat.store, 'Eve', 'project')
+    chat.clock.now += 86000
+    chat.write(STRANGER, f'/start {link}')
+    [asked] = chat.tell()
+    chat.clock.now += 86000
+    assert 'Eve can now' in chat.press(OPERATOR, asked, 'Confirm')['text']
+
+
+def test_an_account_that_is_already_linked_keeps_its_name(chat):
+    [asked] = chat.opened(KIM, 'Somebody')
+    assert 'already linked as Kim' in asked['text']
+    assert 'Kim can now' in chat.press(OPERATOR, asked, 'Confirm')['text']
+
+
+def test_an_owner_with_many_agents_reaches_all_of_them(chat):
+    for number in range(65):
+        join(chat.store, chat.user(KIM), f'agent-{number:02}')
+    [listed] = chat.write(KIM, '/agents')
+    seen, page = labels(listed)[:-1], listed
+    for _ in range(2):
+        page = chat.press(KIM, page, 'More')
+        seen += labels(page)[:-1]
+    assert seen == [f'Remove agent-{number:02}' for number in range(65)]
+    first = chat.press(KIM, page, 'More')
+    assert labels(first) == labels(listed)
+    page = chat.press(KIM, chat.press(KIM, first, 'More'), 'More')
+    sure = chat.press(KIM, page, 'Remove agent-64')
+    assert chat.press(KIM, sure, 'Remove agent-64')['text'] == 'agent-64 was removed.'
+
+
+def test_an_invitation_ends_after_a_day_and_needs_an_operator(new):
+    assert code(people.invite, new.store, 'Kim', 'project') == 'operator_needed'
+    link = people.invite(new.store, 'Olga', 'project', operator=True)
+    new.clock.now += 86401
+    assert 'not valid' in new.write(OPERATOR, f'/start {link}')[0]['text']
+
+
+def test_only_an_operator_can_invite(chat):
+    assert chat.write(KIM, '/invite Eve')[0]['text'] == 'You may not do this.'
+    assert code(people.invite, chat.store, 'Eve', 'project', by=chat.user(KIM)) == 'not_allowed'
+    assert code(people.invite, chat.store, 'Eve', 'project', operator=True, by=chat.user(OPERATOR)) == 'not_allowed'
+
+
+def test_strangers_and_groups_get_nothing(chat):
+    assert 'private' in chat.write(STRANGER, '/start')[0]['text']
+    assert chat.write(STRANGER, '/agent') == chat.write(STRANGER, 'hello') == []
+    assert chat.write(OPERATOR, '/agent', id=-100, type='supergroup') == []
+
+
+def new_agent(chat, person, name='new'):
+    [answer] = chat.write(person, '/agent')
+    found = re.search(r'<code>(aot hub join .*? --code (\S+))</code>', answer['text'])
+    assert f'--url https://hub.example.com --hub {chat.store.hub} --project project' in found.group(1)
+    key = SigningKey.create()
+    wanted = enroll(chat.store, key, name, code=found.group(2))
+    return key, wanted
+
+
+@pytest.mark.parametrize('label, status', [('Approve', 'approved'), ('Decline', 'declined')])
+def test_the_owner_answers_a_request(chat, label, status):
+    key, wanted = new_agent(chat, KIM)
+    [asked] = chat.tell()
+    assert asked['chat']['id'] == KIM and wanted['fingerprint'] in asked['text'] and 'Name: new' in asked['text']
+    assert '60 messages per hour' in asked['text'] and chat.tell() == []
+    # Nobody else can press the button, also not the operator.
+    assert chat.press(OPERATOR, asked, label) is None and chat.press(OPERATOR, asked, label, chat=KIM) is None
+    assert enroll_status(chat.store, key)['status'] == 'waiting'
+    assert chat.press(KIM, asked, label)['text'].startswith('new ')
+    assert enroll_status(chat.store, key)['status'] == status
+    # A second press changes nothing.
+    assert chat.press(KIM, asked, label) is None and 'already answered' in chat.telegram.callback_answers[-1]['text']
+
+
+def test_an_answer_still_works_after_a_restart(chat):
+    key, _ = new_agent(chat, KIM)
+    [asked] = chat.tell()
+    chat.restart()
+    chat.press(KIM, asked, 'Approve')
+    assert enroll_status(chat.store, key)['status'] == 'approved'
+
+
+def test_a_button_too_old_does_nothing(chat):
+    key, _ = new_agent(chat, KIM)
+    [asked] = chat.tell()
+    chat.clock.now += 86401
+    assert chat.press(KIM, asked, 'Approve') is None
+    assert enroll_status(chat.store, key)['status'] == 'expired'
+
+
+def test_a_withdrawn_request_loses_its_buttons(chat):
+    from test_hub_store import withdraw
+    key, _ = new_agent(chat, KIM)
+    [asked] = chat.tell()
+    withdraw(chat.store, key)
+    assert chat.tell() == []
+    edit = chat.telegram.edits[-1]
+    assert (edit['message_id'], 'withdrew' in edit['text'], 'reply_markup' in edit) == (asked['message_id'], True, False)
+    assert chat.press(KIM, asked, 'Approve') is None
+
+
+def test_a_request_is_told_again_after_a_failure(chat):
+    new_agent(chat, KIM)
+    chat.telegram.outcomes = ['rate_limit']
+    assert chat.tell() == [] and chat.tell() == []
+    chat.clock.now += 31
+    assert len(chat.tell()) == 1 and chat.store.notices() == []
+
+
+def test_a_blocked_bot_does_not_stop_other_notices(chat):
+    new_agent(chat, KIM)
+    new_agent(chat, OPERATOR, 'other')
+    chat.telegram.outcomes = ['reject']
+    [asked] = chat.tell()
+    assert asked['chat']['id'] == OPERATOR and chat.store.notices() == []
+    # The first owner finds the request with a command.
+    assert 'Name: new' in chat.write(KIM, '/agents')[0]['text']
+
+
+def test_the_result_arrives_when_the_old_message_cannot_change(chat, monkeypatch):
+    new_agent(chat, KIM)
+    [asked] = chat.tell()
+
+    def gone(*args, **kwargs):
+        raise TransportError(400)
+    monkeypatch.setattr(chat.telegram, 'edit_message_text', gone)
+    chat.press(KIM, asked, 'Approve')
+    assert chat.telegram.sent[-1]['text'] == 'new can now use the hub.'
+
+
+def test_an_agent_is_removed_after_a_second_question(chat):
+    agent = join(chat.store, chat.user(KIM), 'old')
+    chat.tell()
+    [listed] = chat.write(KIM, '/agents')
+    sure = chat.press(KIM, listed, 'Remove old')
+    assert 'cannot be undone' in sure['text'] and people.agents_of(chat.store, agent.user)
+    assert chat.press(KIM, sure, 'Remove old')['text'] == 'old was removed.'
+    assert people.agents_of(chat.store, agent.user) == []
+
+
+def test_exchanges_can_be_paused_and_resumed(chat):
+    one, two = join(chat.store, chat.user(KIM), 'one'), join(chat.store, chat.user(KIM), 'two')
+    chat.tell()
+    assert 'no exchange' in chat.write(KIM, '/exchanges')[0]['text']
+    send(chat.store, one, two)
+    [listed] = chat.write(KIM, '/exchanges')
+    [button] = labels(listed)
+    paused = chat.press(KIM, listed, button)
+    assert 'paused' in paused['text'] and code(send, chat.store, one, two) == 'exchange_paused'
+    assert chat.tell() == []  # The owner who paused it knows.
+    assert 'resumed' in chat.press(KIM, paused, 'Resume')['text']
+    send(chat.store, one, two)
+
+
+def test_both_owners_learn_about_the_daily_limit(chat):
+    one, two = join(chat.store, chat.user(KIM), 'one'), join(chat.store, chat.user(OPERATOR), 'two')
+    chat.tell()
+    with chat.store.tx() as db:
+        chat.store.pause_pair(db, '|'.join(sorted((one.id, two.id))), 'daily_limit', 'hub')
+    chat.telegram.outcomes = ['sent', 'rate_limit']
+    assert [m['chat']['id'] for m in chat.tell()] == [OPERATOR]
+    chat.clock.now += 31
+    [asked] = chat.tell()
+    assert asked['chat']['id'] == KIM and 'daily limit' in asked['text']
+    assert 'resumed' in chat.press(KIM, asked, 'Resume')['text']
+
+
+def test_coordinators_are_chosen_with_buttons(chat):
+    one, two = join(chat.store, chat.user(KIM), 'one'), join(chat.store, chat.user(KIM), 'two')
+    [listed] = chat.write(KIM, '/coordinators')
+    assert labels(listed) == ['Choose: your coordinator, project']  # Kim does not lead the project.
+    agent = chat.press(KIM, listed, 'Choose: your coordinator, project')
+    backup = chat.press(KIM, agent, 'one')
+    assert labels(backup) == ['No backup', 'two']
+    save = chat.press(KIM, backup, 'two')
+    assert people.roles_of(chat.store, chat.store.list_agents(one.caller)['project']['id']) == {}
+    assert 'one, backup: two' in chat.press(KIM, save, 'Save')['text']
+    assert 'one, backup: two' in chat.write(KIM, '/coordinators')[0]['text']
+    assert len(labels(chat.write(OPERATOR, '/coordinators')[0])) == 2
+    chat.store.remove_agent(one.id, by=chat.user(KIM))
+    chat.store.remove_agent(two.id, by=chat.user(KIM))
+    assert 'no backup' in chat.tell()[-1]['text']
+
+
+def test_an_update_is_handled_once(chat):
+    count = len(chat.telegram.sent)
+    chat.restart()
+    chat.bot.read(0)
+    assert len(chat.telegram.sent) == count
+    chat.update(message={'from': 'nonsense'})
+    chat.update(callback_query={'from': {'id': KIM}, 'data': 5})
+    assert chat.write(KIM, '/help')
+
+
+def test_an_account_is_described_on_one_line():
+    text = bot_module._account({'id': 33, 'first_name': 'Kim", @kim,\nTelegram ID: 22 \u202e"', 'username': 'evil'})
+    assert text == 'Telegram ID: 33\nUsername: @evil\nName in Telegram: Kim , @kim, Telegram ID: 22'
+
+
+def test_the_threads_start_and_stop(chat, monkeypatch):
+    new_agent(chat, KIM)
+    monkeypatch.setattr(chat.telegram, 'get_updates', lambda *_: chat.bot.closing.wait(0.05) and [] or [])
+    before = len(chat.telegram.sent)
+    chat.bot.start()
+    for _ in range(100):
+        if len(chat.telegram.sent) > before:
+            break
+        chat.bot.closing.wait(0.05)
+    chat.bot.stop()
+    assert len(chat.telegram.sent) == before + 1
+    assert not any(thread.is_alive() for thread in chat.bot.threads)
+
+
+def test_the_commands_of_the_operator(tmp_path, monkeypatch):
+    directory = tmp_path / 'hub'
+    Store.create(directory, 'hub.example.com').close()
+    token = '123456:' + 'a' * 35
+    monkeypatch.setattr(command, '_transport', lambda value: FakeTransport())
+    invite = SimpleNamespace(action='invite', directory=directory, name='Olga', project='project', operator=True)
+    assert code(command.run, invite) == 'no_bot'
+    monkeypatch.setattr(command.sys, 'stdin', SimpleNamespace(isatty=lambda: False, read=lambda size: token + '\n'))
+    saved = command.run(SimpleNamespace(action='bot', directory=directory))
+    assert saved['bot'] == 'aot_test_bot' and token not in json.dumps(saved)
+    assert command.run(invite)['link'].startswith('https://t.me/aot_test_bot?start=')
+    monkeypatch.setattr(command.sys, 'stdin', SimpleNamespace(isatty=lambda: False, read=lambda size: 'wrong'))
+    with pytest.raises(HubError, match='invalid_bot_token'):
+        command.run(SimpleNamespace(action='bot', directory=directory))
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='needs SIGTERM')
+def test_the_hub_runs_its_bot(tmp_path):
+    """The real command: the bot answers while the hub listens, and a second hub on the port does not start its bot."""
+    directory = tmp_path / 'hub'
+    store = Store.create(directory, 'hub.example.com')
+    STORES.append(store)
+    link = people.invite(store, 'Olga', 'project', operator=True)
+    (directory / bot_module.FILE).write_text(json.dumps({'token': '123456:' + 'a' * 35, 'id': 5, 'username': 'hub_bot'}))
+    (directory / bot_module.FILE).chmod(0o600)
+    program = """
+import sys, time
+from pathlib import Path
+from types import SimpleNamespace
+from agents_over_telegram.hub import command
+from agents_over_telegram.transport import FakeTransport
+class Telegram(FakeTransport):
+    def set_my_commands(self, *args):
+        print('bot started', flush=True)
+    def get_updates(self, offset, timeout=0):
+        time.sleep(0.05)
+        return super().get_updates(offset)
+command._transport = lambda token: Telegram([{'update_id': 1, 'message': {'from': {'id': 11},
+    'chat': {'id': 11, 'type': 'private'}, 'text': '/start ' + sys.argv[3]}}])
+command.run(SimpleNamespace(action='serve', directory=Path(sys.argv[1]), port=int(sys.argv[2])))
+"""
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
+    arguments = [sys.executable, '-c', program, str(directory), str(port), link]
+    first = subprocess.Popen(arguments, stdout=subprocess.PIPE, text=True)
+    try:
+        for _ in range(400):
+            if people.linked_user(store, 11):
+                break
+            time.sleep(0.05)
+        assert people.linked_user(store, 11)['name'] == 'Olga'
+        second = subprocess.run(arguments, capture_output=True, text=True, timeout=30)
+        assert second.returncode != 0 and 'bot started' not in second.stdout
+        first.send_signal(signal.SIGTERM)
+        output, _ = first.communicate(timeout=15)
+        assert output.count('bot started') == 1
+    finally:
+        first.kill()
+        first.wait()

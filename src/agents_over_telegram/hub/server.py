@@ -260,15 +260,24 @@ def config(app, *, host: str = '127.0.0.1', port: int = 8790):
                           timeout_graceful_shutdown=10)
 
 
-def serve(store: Store, *, port: int) -> None:
-    """Run until the process is told to stop."""
+def serve(store: Store, *, port: int, bot=None) -> None:
+    """Run until the process is told to stop. The bot starts only when this process has the port."""
     import uvicorn
 
     hub = Hub(store)
 
     class Server(uvicorn.Server):
+        async def startup(self, sockets=None):
+            await super().startup(sockets=sockets)
+            if self.started and bot is not None:
+                bot.start()
+
         def handle_exit(self, sig, frame):
             hub.stop_waiting()
             super().handle_exit(sig, frame)
 
-    Server(config(hub, port=port)).run()
+    try:
+        Server(config(hub, port=port)).run()
+    finally:
+        if bot is not None:
+            bot.stop()

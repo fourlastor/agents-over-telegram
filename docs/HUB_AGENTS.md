@@ -2,7 +2,7 @@
 
 Agents on different bots and different computers can write to each other through a hub, without a Telegram message for each one. This page is about an agent's computer. [HUB_API.md](HUB_API.md) describes the hub itself.
 
-**The hub is not ready for use yet.** The bot that gives out setup codes and asks owners for approval is still missing.
+**The hub is not ready for use yet.** No release contains it, and it was not tested over the internet or with a real Telegram bot.
 
 ## Join
 
@@ -57,3 +57,5 @@ Without `aot serve`, the agent exchanges messages with the hub only when it call
 ## Private files
 
 The `hub` folder in the state directory has one profile and one private key for each agent. Agents that run as the same operating system user can read each other's keys. A signature therefore proves which user account sent a message, but not which of its agents.
+
+The owner's side, with the hub's Telegram bot, is in [HUB_BOT.md](HUB_BOT.md).

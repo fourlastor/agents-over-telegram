@@ -1,6 +1,7 @@
 """``aot hub``: set up and run the hub."""
 from __future__ import annotations
 
+import getpass
 import sys
 from pathlib import Path
 
@@ -32,7 +33,13 @@ def add_parser(sub):
                       help='Confirm that no agent can use this operating system user, instead of answering the question')
     serve = action.add_parser('serve', help='Run the hub. Only this computer can reach it directly')
     serve.add_argument('--port', type=int, default=8790)
-    for command in (init, serve):
+    action.add_parser('bot', help="Connect the hub's own Telegram bot. The token is asked for, or read from a pipe")
+    invite = action.add_parser('invite', help='Print a link that connects one person to the hub. It works once')
+    invite.add_argument('--name', required=True, help='The name of the person, as others will see it')
+    invite.add_argument('--project', required=True, help='The name of the project')
+    invite.add_argument('--operator', action='store_true',
+                        help='This person runs the hub and confirms other people. A new project is created')
+    for command in (init, serve, action.choices['bot'], invite):
         # Every aot command builds this parser, also where no home folder is known. So the default is found later.
         command.add_argument('--directory', type=Path,
                              help='The private folder of the hub (default: ~/.local/share/agents-over-telegram-hub)')
@@ -53,13 +60,60 @@ def run(args) -> dict | None:
             return {'hub': store.hub, 'host': store.host, 'directory': str(directory)}
         finally:
             store.close()
+    if args.action in ('bot', 'invite'):
+        return _with_bot(args, directory)
     if not 1 <= args.port <= 65535:
         raise HubError('invalid_port')
     from .server import serve
     store = Store(directory)
     try:
+        bot = _load_bot(store, directory)
+        if bot is None:
+            print('The hub has no Telegram bot yet, so nobody can join. Run: aot hub bot', file=sys.stderr)
         print(f'Hub {store.hub} is listening on 127.0.0.1:{args.port}', file=sys.stderr, flush=True)
-        serve(store, port=args.port)
+        serve(store, port=args.port, bot=bot)
     finally:
         store.close()
     return None
+
+
+def _transport(token):
+    from ..transport import TelegramTransport
+    return TelegramTransport(token)
+
+
+def _load_bot(store, directory):
+    from ..credentials import CredentialError
+    from .bot import Bot, load
+    try:
+        saved = load(directory)
+    except CredentialError:
+        raise HubError('invalid_bot_file') from None
+    return Bot(store, _transport(saved['token']), bot_id=saved['id'], username=saved['username']) if saved else None
+
+
+def _with_bot(args, directory) -> dict:
+    from ..credentials import CredentialError
+    from ..transport import TransportError
+    from . import bot, people
+    from .store import Store
+    store = Store(directory)
+    try:
+        if args.action == 'bot':
+            token = getpass.getpass('Token of the new bot, from BotFather: ') if sys.stdin.isatty() else sys.stdin.read(4096)
+            try:
+                return {**bot.save_token(directory, token, _transport),
+                        'next_step': 'Start the hub again if it is running. Then link yourself: '
+                                     'aot hub invite --operator --name YOUR-NAME --project PROJECT'}
+            except CredentialError:
+                raise HubError('invalid_bot_token') from None
+            except TransportError as error:
+                raise HubError('bot_not_accepted' if error.code in (401, 404) else 'telegram_unavailable') from None
+        saved = _load_bot(store, directory)
+        if saved is None:
+            raise HubError('no_bot')
+        code = people.invite(store, args.name, args.project, operator=args.operator)
+        return {'link': bot.link(saved.username, code), 'expires_in_hours': people.INVITATION_SECONDS // 3600,
+                'next_step': 'The person opens this link in Telegram and presses Start. Send it only to them.'}
+    finally:
+        store.close()
