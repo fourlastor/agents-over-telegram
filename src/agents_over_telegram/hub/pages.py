@@ -25,6 +25,8 @@ a{color:var(--link)}
 a[aria-current]{color:var(--text);font-weight:600;text-decoration:none}
 h1{font-size:1.5rem;line-height:1.25;margin:1rem 0}
 h2{font-size:1.125rem;margin:2rem 0 .5rem}
+h3{font-size:.875rem;margin:.75rem 0 0;color:var(--soft)}
+ul{margin:.25rem 0;padding-left:1.25rem}
 p{max-width:42rem}
 .soft{color:var(--soft)}.good{color:var(--good)}.bad{color:var(--bad)}.warn{color:var(--warn)}
 .small{font-size:.875rem}

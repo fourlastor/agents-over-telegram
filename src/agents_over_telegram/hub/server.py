@@ -10,7 +10,8 @@ import contextlib
 import json
 import logging
 
-from . import HubError, mail
+from ..credentials import CredentialError
+from . import HubError, backup, mail
 from .dashboard import Dashboard
 from .message import unique
 from .request import KEY_HEADER, NONCE_HEADER, SIGNATURE_HEADER, TIME_HEADER
@@ -37,6 +38,7 @@ _STATUS = {
     'message_too_large': 413, 'request_too_large': 413,
     'limit_reached': 429, 'too_many_requests': 429,
     'storage_error': 500, 'internal_error': 500, 'storage_busy': 503,
+    'hub_in_review': 503,  # 503, so that the agents keep their messages and try again.
 }
 
 
@@ -76,6 +78,9 @@ class Hub:
         self.dashboard = Dashboard(store)
         self._waiting: dict[str, list[_Wait]] = {}
         self._loop = None
+        # Only a restore sets it, and that needs a stopped hub. So it can end while the hub runs, but not start.
+        self._in_review = store.in_review()
+        self._backup_failed = False
         store.on_mail = self._on_mail
 
     async def __call__(self, scope, receive, send):
@@ -110,7 +115,22 @@ class Hub:
                 await asyncio.to_thread(self.store.clean_up)
             except HubError as error:
                 LOG.error('clean-up failed: %s', error.code)
+            await asyncio.to_thread(self._back_up)
             await asyncio.sleep(CLEAN_UP_SECONDS)
+
+    def _back_up(self) -> None:
+        """Once a day. After a failure, the next clean-up tries again, and the operators are told once."""
+        directory, now = self.store.path.parent, self.store.clock()
+        try:
+            if backup.due(directory, now):
+                backup.make(directory, now)
+            self._backup_failed = False
+        except (HubError, CredentialError) as error:
+            LOG.error('backup failed: %s', getattr(error, 'code', error))
+            if not self._backup_failed:
+                self._backup_failed = True
+                with contextlib.suppress(HubError), self.store.tx() as db:
+                    self.store.notify(db, 'backup_failed')
 
     def stop_waiting(self) -> None:
         """Answer every waiting request now, so that a stop does not take up to 50 seconds."""
@@ -165,6 +185,10 @@ class Hub:
             raise HubError('unknown_path')
         if scope['method'] != 'POST':
             raise HubError('wrong_method')
+        if self._in_review:
+            self._in_review = await asyncio.to_thread(self.store.in_review)
+            if self._in_review:
+                raise HubError('hub_in_review')
         joining = target.startswith('/v1/enroll')
         # Before the body, so that a stranger cannot make the hub read a large one.
         if target != '/v1/enroll' and not await asyncio.to_thread(
@@ -270,16 +294,20 @@ def config(app, *, host: str = '127.0.0.1', port: int = 8790):
 
 
 def serve(store: Store, *, port: int, bot=None) -> None:
-    """Run until the process is told to stop. The bot starts only when this process has the port."""
+    """Run until the process is told to stop. The bot and the watcher start only when this process has the port."""
     import uvicorn
 
+    from .updates import Watcher
+
     hub = Hub(store)
+    helpers = [Watcher(store, can_tell=bot is not None), *([bot] if bot is not None else [])]
 
     class Server(uvicorn.Server):
         async def startup(self, sockets=None):
             await super().startup(sockets=sockets)
-            if self.started and bot is not None:
-                bot.start()
+            if self.started:
+                for helper in helpers:
+                    helper.start()
 
         def handle_exit(self, sig, frame):
             hub.stop_waiting()
@@ -288,5 +316,5 @@ def serve(store: Store, *, port: int, bot=None) -> None:
     try:
         Server(config(hub, port=port)).run()
     finally:
-        if bot is not None:
-            bot.stop()
+        for helper in helpers:
+            helper.stop()

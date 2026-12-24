@@ -33,6 +33,8 @@ REQUEST_SECONDS = 86400
 MAX_OPEN_REQUESTS = 3
 MAX_SESSIONS = 100
 ONLINE_SECONDS = 120
+MAX_UNFINISHED = 20
+MAX_UNFINISHED_TEXT = 4000
 INTRODUCTION = 'aot-hub-introduction-v1'
 # name: (default, lowest, highest)
 SETTINGS = {
@@ -45,7 +47,8 @@ SETTINGS = {
 }
 
 _SCHEMA = '''
-CREATE TABLE hub (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL, host TEXT NOT NULL);
+CREATE TABLE hub (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL, host TEXT NOT NULL,
+    review REAL);  -- when a backup was restored, until the operator has looked at it
 CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT NOT NULL, telegram_id INTEGER UNIQUE, created REAL NOT NULL,
     operator INTEGER NOT NULL DEFAULT 0);
@@ -61,10 +64,10 @@ CREATE TABLE keys (id TEXT PRIMARY KEY, public BLOB NOT NULL, agent TEXT NOT NUL
 CREATE TABLE sessions (id TEXT PRIMARY KEY, agent TEXT NOT NULL REFERENCES agents(id), name TEXT NOT NULL,
     parent TEXT REFERENCES sessions(id), created REAL NOT NULL, seen REAL NOT NULL, ended REAL);
 CREATE INDEX sessions_agent ON sessions(agent, ended, seen);
--- user is '' for the project coordinator. current is the one that holds the role now.
+-- user is '' for the project coordinator. current is the one that holds the role now. missed: failed checks of the holder.
 CREATE TABLE roles (project TEXT NOT NULL REFERENCES projects(id), name TEXT NOT NULL, user TEXT NOT NULL,
     holder TEXT NOT NULL REFERENCES agents(id), backup TEXT REFERENCES agents(id),
-    current TEXT NOT NULL REFERENCES agents(id), PRIMARY KEY(project, name, user));
+    current TEXT NOT NULL REFERENCES agents(id), missed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(project, name, user));
 CREATE TABLE codes (hash TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(id), expires REAL NOT NULL);
 -- status: open, opened (waits for the operator), used or refused. account is what Telegram says about the person.
 CREATE TABLE invitations (hash TEXT PRIMARY KEY, name TEXT NOT NULL, project TEXT NOT NULL, operator INTEGER NOT NULL,
@@ -109,6 +112,14 @@ CREATE TABLE questions (id TEXT PRIMARY KEY, telegram_id INTEGER NOT NULL, kind 
 CREATE TABLE dashboard_links (hash TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(id), expires REAL NOT NULL);
 CREATE TABLE dashboard_visits (hash TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(id), expires REAL NOT NULL);
 CREATE TABLE bot (id INTEGER PRIMARY KEY, next_update INTEGER NOT NULL);
+-- project is '' for the operator's defaults. NULL means: not set here. path is the PATH with which program worked.
+CREATE TABLE watcher (project TEXT PRIMARY KEY, hours INTEGER, model TEXT, program TEXT, path TEXT);
+-- When a project is due. last is the newest message that an update has covered.
+CREATE TABLE schedule (project TEXT PRIMARY KEY REFERENCES projects(id), check_at REAL NOT NULL, update_at REAL NOT NULL,
+    last INTEGER NOT NULL, failing INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE updates (id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL REFERENCES projects(id), at REAL NOT NULL,
+    messages INTEGER NOT NULL, error TEXT, content TEXT);
+CREATE INDEX updates_project ON updates(project, id);
 -- What the hub's bot must still tell an owner. It survives a restart.
 CREATE TABLE notices (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, kind TEXT NOT NULL,
     details TEXT NOT NULL);
@@ -256,6 +267,13 @@ class Store:
         except sqlite3.Error as error:
             slow = getattr(error, 'sqlite_errorcode', None) == sqlite3.SQLITE_INTERRUPT
             raise HubError('search_too_slow' if slow else 'storage_error') from None
+
+    def in_review(self, db=None) -> bool:
+        """Whether a restored backup still waits for the operator. Until then, no agent is accepted."""
+        if db is None:
+            with self.tx() as db:
+                return self.in_review(db)
+        return db.execute('SELECT review FROM hub').fetchone()[0] is not None
 
     def mail_for(self, agent: str) -> None:
         self._mail.add(agent)
@@ -607,8 +625,9 @@ class Store:
                                             'WHERE a.project=? AND a.removed IS NULL ORDER BY a.name', (project['id'],))]
             roles = [{'role': self._role(row), 'agent': row['current']}
                      for row in db.execute('SELECT * FROM roles WHERE project=? ORDER BY name, user', (project['id'],))]
+            unfinished = self._unfinished(db, caller.agent)
         return {'host': self.host, 'project': {'id': project['id'], 'name': project['name']}, 'agents': agents,
-                'roles': roles}
+                'roles': roles, 'unfinished': unfinished}
 
     def remove_agent(self, agent: str, *, by: str) -> None:
         """Stop an agent at once. Messages to and from it that nobody has received are withdrawn."""
@@ -668,23 +687,41 @@ class Store:
             self._save_role(db, role, holder, backup, holder)
             self.audit(db, by, 'role_changed', role=dict(role), holder=holder, backup=backup)
 
-    def hand_over(self, role: Mapping, *, to_backup: bool) -> None:
-        """Give a role to its backup, or back to the first holder."""
+    def check_roles(self, project: str, *, next_at: float) -> None:
+        """Give each role to its backup after two failed checks in a row, and back at the first good one."""
         with self.tx() as db:
-            row = db.execute('SELECT * FROM roles WHERE project=? AND name=? AND user=?',
-                             (role['project'], role['name'], role.get('user', ''))).fetchone()
-            if row is None or (to_backup and row['backup'] is None):
-                raise HubError('no_backup' if row else 'invalid_role')
-            current = row['backup'] if to_backup else row['holder']
-            if current != row['current']:
-                self._save_role(db, role, row['holder'], row['backup'], current)
-                self.audit(db, 'hub', 'role_moved', role=dict(role), current=current)
+            online = {row['id'] for row in db.execute('SELECT id FROM agents WHERE project=? AND removed IS NULL AND seen>=?',
+                                                      (project, self.clock() - ONLINE_SECONDS))}
+            for row in db.execute('SELECT * FROM roles WHERE project=?', (project,)).fetchall():
+                missed = 0 if row['holder'] in online else row['missed'] + 1
+                current = row['current']
+                if missed == 0:
+                    current = row['holder']
+                elif missed >= 2 and row['backup'] in online:
+                    current = row['backup']
+                if current != row['current']:
+                    self._save_role(db, self._role(row), row['holder'], row['backup'], current)
+                    self.audit(db, 'hub', 'role_moved', role=self._role(row), current=current)
+                db.execute('UPDATE roles SET missed=? WHERE project=? AND name=? AND user=?',
+                           (missed, project, row['name'], row['user']))
+            db.execute('UPDATE schedule SET check_at=? WHERE project=?', (next_at, project))
+
+    def _unfinished(self, db, agent: str) -> list[dict]:
+        """For a backup in charge: what the first coordinator has received and not finished."""
+        return [{'id': row['id'], 'from': row['sender'], 'from_name': row['name'], 'accepted': int(row['arrived']),
+                 'role': self._role(role), 'text': row['text'][:MAX_UNFINISHED_TEXT],
+                 'complete': len(row['text']) <= MAX_UNFINISHED_TEXT}
+                for role in db.execute('SELECT * FROM roles WHERE backup=? AND current=?', (agent, agent)).fetchall()
+                for row in db.execute(
+                    "SELECT m.id, m.sender, m.arrived, m.text, a.name FROM deliveries d JOIN messages m ON m.seq=d.seq JOIN agents a "
+                    "ON a.id=m.sender WHERE d.receiver=? AND d.status='received' AND m.role=? ORDER BY m.seq DESC LIMIT ?",
+                    (role['holder'], role_key(self._role(role)), MAX_UNFINISHED))]
 
     def _save_role(self, db, role: Mapping, holder: str, backup: str | None, current: str) -> None:
         old = self.role_holder(db, role)
         db.execute('INSERT INTO roles(project, name, user, holder, backup, current) VALUES(?, ?, ?, ?, ?, ?) '
                    'ON CONFLICT(project, name, user) DO UPDATE SET holder=excluded.holder, backup=excluded.backup, '
-                   'current=excluded.current', (role['project'], role['name'], role.get('user', ''), holder, backup,
+                   'current=excluded.current, missed=0', (role['project'], role['name'], role.get('user', ''), holder, backup,
                                                 current))
         if old is None or old == current:
             return
@@ -746,6 +783,7 @@ class Store:
             db.execute("UPDATE requests SET status='expired' WHERE status='waiting' AND expires<=?", (now,))
             old = now - self.setting(db, 'log_days') * 86400
             db.execute('DELETE FROM messages WHERE arrived<?', (old,))
+            db.execute('DELETE FROM updates WHERE at<?', (old,))
             db.execute('DELETE FROM conversations WHERE NOT EXISTS '
                        '(SELECT 1 FROM messages WHERE conversation=conversations.id)')
             db.execute("DELETE FROM requests WHERE status IN ('declined', 'expired', 'withdrawn') AND created<?", (old,))

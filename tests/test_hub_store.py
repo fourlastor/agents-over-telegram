@@ -134,6 +134,20 @@ def coordinators(hub):
     return hub
 
 
+def check_roles(hub, *online):
+    """One check, while the machines of only these agents are connected."""
+    with hub.store.tx() as db:
+        db.execute('UPDATE agents SET seen=NULL')
+        for agent in online:
+            db.execute('UPDATE agents SET seen=? WHERE id=?', (hub.clock.now, agent.id))
+    hub.store.check_roles(hub.project, next_at=0)
+
+
+def holder(hub, role):
+    with hub.store.tx() as db:
+        return hub.store.role_holder(db, role)
+
+
 # The database
 
 def test_a_hub_is_created_once_and_keeps_its_identity(tmp_path):
@@ -853,13 +867,14 @@ def test_waiting_messages_move_with_the_role_and_received_ones_stay(coordinators
     second = send(store, hub.a1, hub.b_role, 'two', conversation=conversation)['id']
     direct = send(store, hub.a1, hub.b1, 'only for b1')['id']
     assert len(fetch(store, hub.b1)) == 2
-    store.hand_over(hub.b_role, to_backup=True)
+    check_roles(hub, hub.b2)
+    check_roles(hub, hub.b2)
     # Two agents never both get it: b1's machine has it, but may not show it.
     assert confirm(store, hub.b1, second) == 'moved'
     assert receive(store, hub.b2) == ['two']
     assert confirm(store, hub.b1, first, 'handled') == confirm(store, hub.b1, direct) == 'accepted'
     # The backup answers in the same conversation, also after the first one is back.
-    store.hand_over(hub.b_role, to_backup=False)
+    check_roles(hub, hub.b1)
     send(store, hub.b2, hub.a1, 'answer', conversation=conversation, reply_to=second)
     assert receive(store, hub.a1) == ['answer']
     send(store, hub.a1, hub.b_role, 'three', conversation=conversation)
@@ -870,14 +885,17 @@ def test_a_role_does_not_bring_an_agent_its_own_message(hub):
     store = hub.store
     store.set_role(hub.a_role, hub.a1.id, hub.a2.id, by=hub.anna)
     send(store, hub.a2, hub.a_role)
-    store.hand_over(hub.a_role, to_backup=True)
+    check_roles(hub, hub.a2)
+    check_roles(hub, hub.a2)
+    assert holder(hub, hub.a_role) == hub.a2.id
     assert fetch(store, hub.a2) == [] and receive(store, hub.a1) == ['hello']
 
 
-def test_a_role_without_a_backup_cannot_be_handed_over(hub):
+def test_a_role_without_a_backup_stays(hub):
     hub.store.set_role(hub.a_role, hub.a1.id, by=hub.anna)
-    assert code(hub.store.hand_over, hub.a_role, to_backup=True) == 'no_backup'
-    assert code(hub.store.hand_over, hub.b_role, to_backup=True) == 'invalid_role'
+    for _ in range(3):
+        check_roles(hub, hub.b1)
+    assert holder(hub, hub.a_role) == hub.a1.id
 
 
 def test_when_a_coordinator_is_removed_its_backup_takes_over(coordinators):

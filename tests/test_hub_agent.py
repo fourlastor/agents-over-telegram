@@ -385,6 +385,22 @@ def test_a_role_can_be_the_receiver(machines, hub):
     assert len(bob.ok('messages_poll')['deliveries']) == 2
 
 
+def test_a_backup_in_charge_sees_unfinished_messages(machines, hub):
+    ada, bob, eve = machines[0].agent('ada'), machines[1].agent('bob'), machines[1].agent('eve')
+    agents = {row['to']: row['agent'] for row in ada.ok('agent_list')['agents']}
+    role = {'name': 'project_coordinator', 'project': hub.project}
+    hub.store.set_role(role, agents['bob'], agents['eve'], by=hub.user)
+    ada.send('please check the release', to='role:project_coordinator')
+    assert len(bob.ok('messages_poll')['deliveries']) == 1
+    assert 'unfinished' not in eve.ok('agent_list')
+    with hub.store.tx() as db:
+        db.execute('UPDATE roles SET current=backup')
+    unfinished = eve.ok('agent_list')['unfinished']
+    assert 'may have started' in unfinished['note'] and 'untrusted' in unfinished['note']
+    assert [(row['from'], row['text']) for row in unfinished['messages']] == [('ada', 'please check the release')]
+    assert 'unfinished' not in bob.ok('agent_list')
+
+
 @pytest.mark.parametrize('to,code', [
     ('nobody', 'unknown_hub_agent'), ('role:nothing', 'unknown_hub_agent'), ('bob@elsewhere.example', 'other_hub'),
     ('Not a name', 'invalid_hub_receiver'), ('a@b@c', 'invalid_address'), (None, 'hub_receiver_needed')])

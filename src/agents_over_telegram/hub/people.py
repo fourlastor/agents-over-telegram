@@ -225,3 +225,19 @@ def roles_of(store: Store, project: str) -> dict[str, dict]:
     """The coordinators of a project. The key is the user's ID, or '' for the project coordinator."""
     with store.tx() as db:
         return {row['user']: dict(row) for row in db.execute('SELECT * FROM roles WHERE project=?', (project,))}
+
+
+def project_name(store: Store, project: str) -> str | None:
+    with store.tx() as db:
+        row = db.execute('SELECT name FROM projects WHERE id=?', (project,)).fetchone()
+        return row[0] if row else None
+
+
+def update_for(store: Store, user: str, update: int) -> dict | None:
+    """A summary, if this person is still a member of the project."""
+    with store.tx() as db:
+        row = db.execute('SELECT s.*, p.name AS project_name FROM updates s JOIN projects p ON p.id=s.project JOIN members m ON '
+                         'm.project=s.project WHERE s.id=? AND m.user=? AND s.content IS NOT NULL', (update, user)).fetchone()
+        paused = {pair[0] for pair in db.execute('SELECT pair FROM exchanges WHERE paused IS NOT NULL')}
+    return {'project': row['project_name'], 'messages': row['messages'], 'content': json.loads(row['content']),
+            'paused': paused} if row else None
