@@ -267,7 +267,13 @@ def test_outgoing_limit_is_definite_and_never_sent():
             with pytest.raises(AppServerError, match="request_too_large") as caught:
                 client.request("turn/start", {"text": SECRET * 100}, mutating=True)
             assert caught.value.ambiguous is False
-        assert len(received) == 2
+            # The server's thread can read "initialized" later than the client sent it.
+            deadline = time.monotonic() + 10
+            while len(received) < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            # A later message on this connection shows that the large one was never sent.
+            client.request("thread/list", {})
+        assert [message["method"] for message in received] == ["initialize", "initialized", "thread/list"]
 
 
 def test_send_failure_after_attempt_is_ambiguous_without_retry():
