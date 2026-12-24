@@ -23,7 +23,7 @@ class FakeModel:
     def __init__(self, answer=EMPTY):
         self.answer, self.asked = answer, []
 
-    def ask(self, program, model, text):
+    def ask(self, program, model, text, path=None):
         self.asked.append((program, model, text))
         if isinstance(self.answer, Exception):
             raise self.answer
@@ -366,6 +366,18 @@ def test_pi_gets_the_messages_through_a_pipe_and_has_no_tools(tmp_path):
     arguments, text, folder = json.loads(updates.Model().ask(path, 'some/model', 'secret text \ud800'))
     assert {'--no-tools', '--no-mcp', '--no-extensions', '--no-context-files', '--no-session', '--no-approve'} <= set(arguments)
     assert text.startswith('secret text') and 'secret' not in str(arguments) and folder == []
+
+
+@needs_scripts
+def test_pi_runs_with_the_path_of_the_terminal_where_it_was_tested(hub, tmp_path, monkeypatch):
+    monkeypatch.setenv('PATH', f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    command.run(SimpleNamespace(action='updates', directory=hub.directory, project=None, every=None, model='x/y',
+                                pi=program(tmp_path, f'print(json.dumps({EMPTY!r}))')))
+    monkeypatch.setenv('PATH', '/usr/bin:/bin')
+    with hub.store.tx() as db:
+        plan = updates.plan(db, '')
+    path = program(tmp_path, 'print(os.environ["PATH"])')
+    assert updates.Model().ask(path, 'x/y', '', plan.path).startswith(str(tmp_path))
 
 
 @needs_scripts

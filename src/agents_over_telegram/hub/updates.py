@@ -73,6 +73,7 @@ class Plan:
     hours: int  # 0 means no updates.
     model: str | None
     program: str | None
+    path: str | None = None
 
 
 def plan(db, project: str) -> Plan:
@@ -82,11 +83,11 @@ def plan(db, project: str) -> Plan:
     def value(name):
         return next((rows[key][name] for key in (project, '') if key in rows and rows[key][name] is not None), None)
     hours = value('hours')
-    return Plan(DEFAULT_HOURS if hours is None else hours, value('model'), value('program'))
+    return Plan(DEFAULT_HOURS if hours is None else hours, value('model'), value('program'), value('path'))
 
 
 def change_plan(store: Store, project: str = '', *, hours: int | None = None, model: str | None = None,
-                program: str | None = None, by: str = OPERATOR) -> None:
+                program: str | None = None, path: str | None = None, by: str = OPERATOR) -> None:
     """``project`` is '' for the defaults. Only the lead can change how often updates come, and nothing else."""
     if hours is not None and (type(hours) is not int or not 0 <= hours <= 168):
         raise HubError('invalid_setting')
@@ -97,11 +98,12 @@ def change_plan(store: Store, project: str = '', *, hours: int | None = None, mo
             found = db.execute('SELECT lead FROM projects WHERE id=?', (project,)).fetchone()
             if found is None:
                 raise HubError('unknown_project')
-        if by != OPERATOR and (not project or by != found['lead'] or model is not None or program is not None):
+        if by != OPERATOR and (not project or by != found['lead'] or model is not None or program is not None or path is not None):
             raise HubError('not_allowed')
-        db.execute('INSERT INTO watcher(project, hours, model, program) VALUES(?, ?, ?, ?) ON CONFLICT(project) DO UPDATE SET '
+        db.execute('INSERT INTO watcher(project, hours, model, program, path) VALUES(?, ?, ?, ?, ?) ON CONFLICT(project) DO UPDATE SET '
                    'hours=coalesce(excluded.hours, hours), model=coalesce(excluded.model, model), '
-                   'program=coalesce(excluded.program, program)', (project, hours, model, program))
+                   'program=coalesce(excluded.program, program), path=coalesce(excluded.path, path)',
+                   (project, hours, model, program, path))
         if hours:
             db.execute("UPDATE schedule SET update_at=min(update_at, ?) WHERE ?='' OR project=?",
                        (store.clock() + hours * HOUR, project, project))
@@ -131,7 +133,8 @@ class Model:
         self._closed = False
         self._lock = threading.Lock()
 
-    def ask(self, program: str, model: str, text: str) -> str:
+    def ask(self, program: str, model: str, text: str, path: str | None = None) -> str:
+        """``path`` is the PATH for Pi. A service often has a shorter one, and Pi must find Node with it."""
         with tempfile.TemporaryDirectory(prefix='aot-hub-') as empty:
             with self._lock:
                 if self._closed:
@@ -139,7 +142,8 @@ class Model:
                 try:
                     # The messages go through a pipe, because every user of the computer can see arguments.
                     process = self._process = subprocess.Popen(
-                        [program, *self.OPTIONS, '--model', model, '--system-prompt', SYSTEM], cwd=empty, stdin=subprocess.PIPE,
+                        [program, *self.OPTIONS, '--model', model, '--system-prompt', SYSTEM], cwd=empty,
+                        env={**os.environ, **({'PATH': path} if path else {})}, stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE, stderr=self._errors, start_new_session=os.name != 'nt')
                 except OSError:
                     raise HubError('model_not_started') from None
@@ -340,7 +344,7 @@ class Watcher:
                 db.execute('UPDATE schedule SET update_at=? WHERE project=?', (next_at, project))
             return
         try:
-            content = read_answer(self.model.ask(settings.program or 'pi', settings.model, found.text), found.exchanges)
+            content = read_answer(self.model.ask(settings.program or 'pi', settings.model, found.text, settings.path), found.exchanges)
         except HubError as error:
             if self.closing.is_set():
                 return  # The hub stopped the model.

@@ -112,8 +112,8 @@ CREATE TABLE questions (id TEXT PRIMARY KEY, telegram_id INTEGER NOT NULL, kind 
 CREATE TABLE dashboard_links (hash TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(id), expires REAL NOT NULL);
 CREATE TABLE dashboard_visits (hash TEXT PRIMARY KEY, user TEXT NOT NULL REFERENCES users(id), expires REAL NOT NULL);
 CREATE TABLE bot (id INTEGER PRIMARY KEY, next_update INTEGER NOT NULL);
--- project is '' for the operator's defaults. NULL means: not set here.
-CREATE TABLE watcher (project TEXT PRIMARY KEY, hours INTEGER, model TEXT, program TEXT);
+-- project is '' for the operator's defaults. NULL means: not set here. path is the PATH with which program worked.
+CREATE TABLE watcher (project TEXT PRIMARY KEY, hours INTEGER, model TEXT, program TEXT, path TEXT);
 -- When a project is due. last is the newest message that an update has covered.
 CREATE TABLE schedule (project TEXT PRIMARY KEY REFERENCES projects(id), check_at REAL NOT NULL, update_at REAL NOT NULL,
     last INTEGER NOT NULL, failing INTEGER NOT NULL DEFAULT 0);
