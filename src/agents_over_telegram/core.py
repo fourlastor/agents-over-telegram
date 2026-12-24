@@ -1141,6 +1141,18 @@ class Core:
             raise CoreError('account_not_registered')
         return row
 
+    # What an agent that uses only the agent hub sees instead of the bot's row.
+    NO_ACCOUNT = dict.fromkeys(('bot_id', 'username', 'last_intake', 'last_attempt', 'intake_error', 'last_gap_at',
+                                'collector_version', 'collector_seen', 'legacy_intake_at'))
+
+    def has_bot(self):
+        """Whether this state directory has a Telegram bot. Agents can also use only the agent hub."""
+        with self._db() as db:
+            return db.execute('SELECT 1 FROM account WHERE singleton=1').fetchone() is not None
+
+    def _account_if_any(self, db):
+        return db.execute('SELECT * FROM account WHERE singleton=1').fetchone() or self.NO_ACCOUNT
+
     def _binding(self, db, client_id, usable=False):
         self._client(db, client_id)
         row = db.execute('SELECT * FROM bindings WHERE client_id=? AND connected=1', (client_id,)).fetchone()
@@ -1175,13 +1187,15 @@ class Core:
             db.execute('INSERT OR IGNORE INTO account(singleton,bot_id,username) VALUES(1,?,?)', (bot_id, username))
         return {'bot_id': bot_id, 'username': username}
 
-    def create_client(self, label):
+    def create_client(self, label, *, telegram=True):
+        """Add one agent. ``telegram=False`` is for an agent that uses only the agent hub, so it needs no bot."""
         if not isinstance(label, str) or not 1 <= len(label.strip()) <= 64 or any(not c.isprintable() or c in '[]' for c in label):
             raise CoreError('invalid_label')
         client_id = 'agent_' + secrets.token_hex(12)
         secret = 'aot_' + secrets.token_urlsafe(32)
         with self._tx() as db:
-            self._account(db)
+            if telegram:
+                self._account(db)
             db.execute('INSERT INTO clients(id,label,secret_hash,created) VALUES(?,?,?,?)', (client_id, label.strip(), _digest(secret), self.clock()))
         return {'client_id': client_id, 'client_secret': secret, 'label': label.strip()}
 
@@ -1587,7 +1601,9 @@ class Core:
         now = self.clock()
         with self._db() as db:
             client = self._client(db, client_id)
-            account = self._account(db)
+            account = self._account_if_any(db)
+            on_hub = db.execute('SELECT 1 FROM hub_connections WHERE client_id=? AND connected=1',
+                                (client_id,)).fetchone() is not None
             row = db.execute('SELECT * FROM bindings WHERE client_id=? AND connected=1', (client_id,)).fetchone()
             pairing = db.execute('SELECT id,expires,sender_id,chat_id,thread_id,title FROM pairings WHERE client_id=? AND consumed=0 AND expires>? ORDER BY expires DESC LIMIT 1', (client_id, now)).fetchone()
             pending = db.execute('SELECT count(*) FROM inbox WHERE client_id=? AND acknowledged=0', (client_id,)).fetchone()[0]
@@ -1609,7 +1625,15 @@ class Core:
                                                        'attempt', 'handoff_phase', 'wake_attempts',
                                                        'next_action')} if held else None
             if row is None:
-                if pairing is None:
+                if pairing is None and on_hub:
+                    state, action = 'hub_only', 'poll_messages' if pending else 'check_messages'
+                    message = ('This agent uses the agent hub and has no Telegram connection. Messages from other '
+                               'agents arrive in messages_poll, and agent_send answers them.')
+                elif account['bot_id'] is None:
+                    state, action = 'no_bot', 'join_hub'
+                    message = ('This agent has no Telegram bot. To write to other agents, the owner gets an "aot hub '
+                               'join" command from the hub\'s bot. To use Telegram too, run setup again with --telegram.')
+                elif pairing is None:
                     state, action = 'unpaired', 'begin_pairing'
                     message = "Connect this agent to a Telegram group or topic using the owner's existing shared bot."
                 elif pairing['sender_id'] is None:
@@ -1673,7 +1697,7 @@ class Core:
                 'pairing': dict(pairing) if pairing else None, 'pending_messages': pending,
                 'queue_full_kept': kept,
                 'outbox': counts, 'permitted_peers': peers,
-                'bot': {'id': account['bot_id'], 'username': account['username']},
+                'bot': {'id': account['bot_id'], 'username': account['username']} if account['bot_id'] is not None else None,
                 'allowed_senders': senders,
                 'owner_approvals': approvals,
                 'intake': {'last_success_at': account['last_intake'], 'last_attempt_at': account['last_attempt'],
@@ -2705,6 +2729,10 @@ class Core:
         """
         if not _integer(timeout) or not 0 <= timeout <= 20:
             raise CoreError('invalid_collect_timeout')
+        if not self.has_bot():
+            # Only the agent hub is in use. A short wait keeps the caller's loop slow, and a bot added later is noticed.
+            time.sleep(min(timeout, 1))
+            return {'status': 'no_bot', 'updates': 0}
         with self._lock('collector') as acquired:
             if not acquired:
                 return {'status': 'busy', 'updates': 0}
@@ -2937,7 +2965,7 @@ class Core:
         if db is None:
             with self._db() as db:
                 return self.collector_status(db)
-        account = self._account(db)
+        account = self._account_if_any(db)
         newer = self._newer_collector(account)
         legacy = account['legacy_intake_at']
         # An older runtime's collection is worth mentioning for a week.
@@ -2949,7 +2977,7 @@ class Core:
         # Attempts count, failed ones included: a network outage is reported
         # as an intake error, not as a collector that stopped.
         last = account['last_attempt']
-        stale = service and (last is None or self.clock() - last > self.SERVICE_STALE)
+        stale = service and account['bot_id'] is not None and (last is None or self.clock() - last > self.SERVICE_STALE)
         return {'runtime_version': self.runtime_version, 'collector_version': account['collector_version'],
                 'collector_seen_at': account['collector_seen'], 'deferring_to': newer,
                 'legacy_intake_at': recent_legacy, 'service_installed': service, 'service_stale': stale,
@@ -3105,9 +3133,9 @@ class Core:
             # acquiring the write lock or changing cursor, leases or send recovery.
             db.execute('PRAGMA query_only=ON')
             db.execute('BEGIN')
-            binding = self._binding(db, client_id)
+            binding, _ = self._inbox_view(db, client_id)
             client = self._client(db, client_id)
-            account = self._account(db)
+            account = self._account_if_any(db)
             key = db.execute('SELECT secret FROM history_keys WHERE singleton=1').fetchone()['secret']
             if cursor is None:
                 snapshot = {'v': 1, 'client': client_id, 'at': now,
@@ -3166,7 +3194,7 @@ class Core:
                                  'window_start': start, 'window_end': end, 'window_seconds': self.HISTORY_WINDOW,
                                  'snapshot_expires_at': end + self.HISTORY_CURSOR_TTL, 'statuses_as_of': now,
                                  'timestamp_policy': 'Telegram event time when valid; otherwise capture time.',
-                                 'connected_at': binding['created'], 'last_gap_at': account['last_gap_at'],
+                                 'connected_at': binding['created'] if binding else None, 'last_gap_at': account['last_gap_at'],
                                  'possible_offline_gap': account['last_gap_at'] is not None or (account['last_intake'] is not None and now - account['last_intake'] >= self.HISTORY_WINDOW)}}
         if seen:
             # The agent has now read these, so queue_full_kept stops counting

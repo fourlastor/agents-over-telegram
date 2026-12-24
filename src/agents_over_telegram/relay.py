@@ -165,7 +165,7 @@ class RelayStore:
         thread_id, project_dir = self._target(thread_id, project_dir)
         now = self.core.clock()
         with self.core._tx() as db:
-            self.core._binding(db, client_id)
+            self.core._inbox_view(db, client_id)  # Telegram or the agent hub
             previous = db.execute('SELECT * FROM relay_bindings WHERE client_id=?', (client_id,)).fetchone()
             identical = previous and previous['thread_id'] == thread_id and previous['project_dir'] == project_dir
             if identical and previous['enabled']:
@@ -212,14 +212,18 @@ class RelayStore:
             where, args = ('WHERE r.client_id=?', (client_id,)) if client_id is not None else ('', ())
             bindings = []
             for row in db.execute(f'''SELECT r.*,c.active,b.connected,b.paused,b.suspended
+                    ,EXISTS(SELECT 1 FROM hub_connections h WHERE h.client_id=r.client_id AND h.connected=1) AS on_hub
                     FROM relay_bindings r JOIN clients c ON c.id=r.client_id
                     LEFT JOIN bindings b ON b.client_id=r.client_id {where}
                     ORDER BY r.created,r.client_id''', args):
                 value = dict(row)
+                telegram = bool(row['connected'] and not row['paused'] and not row['suspended'])
+                on_hub = bool(value.pop('on_hub'))
+                # As in Core._inbox_view: only these messages can be polled now.
+                only = '' if telegram else "AND i.source='hub'"
                 value['project_available'] = self._project_available(row['project_dir'])
                 value['profile_valid'] = self._profile_valid(row)
-                value['eligible'] = bool(row['enabled'] and row['active'] and row['connected']
-                                         and not row['paused'] and not row['suspended']
+                value['eligible'] = bool(row['enabled'] and row['active'] and (telegram or on_hub)
                                          and value['project_available'] and value['profile_valid'])
                 value['pending_messages'] = db.execute(
                     'SELECT count(*) FROM inbox WHERE client_id=? AND acknowledged=0',
@@ -237,7 +241,7 @@ class RelayStore:
                     and outstanding['next_attempt_at'] <= now)
                 value['dispatchable_messages'] = db.execute('''SELECT count(*) FROM inbox i
                     LEFT JOIN relay_deliveries d ON d.inbox_id=i.id
-                    WHERE i.client_id=? AND i.acknowledged=0
+                    WHERE i.client_id=? AND i.acknowledged=0 ''' + only + '''
                     AND (i.lease_until IS NULL OR i.lease_until<=?)
                     AND (d.inbox_id IS NULL OR d.notification_id=?)''',
                     (row['client_id'], now, outstanding['id'] if outstanding else None)).fetchone()[0] if dispatchable else 0
@@ -282,10 +286,13 @@ class RelayStore:
             allowed_client_ids = set(allowed_client_ids)
         now = self.core.clock()
         with self.core._tx() as db:
-            bindings = db.execute('''SELECT r.*,b.owner_id,b.wake_interval,b.wake_exempt FROM relay_bindings r
-                JOIN clients c ON c.id=r.client_id JOIN bindings b ON b.client_id=r.client_id
-                WHERE r.enabled=1 AND c.active=1 AND b.connected=1
-                AND b.paused=0 AND b.suspended IS NULL''').fetchall()
+            # Without a usable Telegram connection, only messages from the agent hub can wake.
+            bindings = db.execute('''SELECT r.*,b.owner_id,COALESCE(b.wake_interval,0) AS wake_interval,b.wake_exempt,
+                b.client_id IS NULL AS hub_only FROM relay_bindings r
+                JOIN clients c ON c.id=r.client_id LEFT JOIN bindings b ON b.client_id=r.client_id
+                AND b.connected=1 AND b.paused=0 AND b.suspended IS NULL
+                WHERE r.enabled=1 AND c.active=1 AND (b.client_id IS NOT NULL OR EXISTS(
+                SELECT 1 FROM hub_connections h WHERE h.client_id=r.client_id AND h.connected=1))''').fetchall()
             candidates = []
             for binding in bindings:
                 client_id = binding['client_id']
@@ -300,7 +307,7 @@ class RelayStore:
                 prior_id = previous['id'] if previous else None
                 rows = db.execute('''SELECT i.id,i.created,i.payload FROM inbox i
                     LEFT JOIN relay_deliveries d ON d.inbox_id=i.id
-                    WHERE i.client_id=? AND i.acknowledged=0
+                    WHERE i.client_id=? AND i.acknowledged=0 ''' + ("AND i.source='hub' " if binding['hub_only'] else '') + '''
                     AND (i.lease_until IS NULL OR i.lease_until<=?)
                     AND (d.inbox_id IS NULL OR d.notification_id=?)
                     ORDER BY i.created,i.rowid''', (client_id, now, prior_id)).fetchall()

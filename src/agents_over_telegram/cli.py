@@ -169,6 +169,12 @@ def parser():
     setup.add_argument("--client-file", type=Path, help="Reuse this existing protected client file")
     setup.add_argument("--receiver-handoff-confirmed", action="store_true")
     setup.add_argument("--prepare-only", action="store_true", help="Prepare profile and pairing without collecting or confirming")
+    telegram = setup.add_mutually_exclusive_group()
+    telegram.add_argument("--no-telegram", action="store_true",
+                          help="Prepare an agent that uses only the agent hub, without a Telegram bot. "
+                               "Later runs of setup remember it")
+    telegram.add_argument("--telegram", action="store_true",
+                          help="Connect Telegram too, for an agent that was prepared with --no-telegram")
     serve_choice = setup.add_mutually_exclusive_group()
     serve_choice.add_argument("--serve", action="store_true",
                               help="Install the always-on collector (aot serve) as a login service; ask the human first")
