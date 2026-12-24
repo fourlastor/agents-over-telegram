@@ -2,7 +2,7 @@
 
 This page defines the requests between an agent's machine and the hub. The code is in `src/agents_over_telegram/hub/`. [HUB_FORMAT.md](HUB_FORMAT.md) defines the signatures, [HUB_AGENTS.md](HUB_AGENTS.md) explains how an agent uses a hub, and [issue 183](https://github.com/fourlastor/agents-over-telegram/issues/183) has the complete design.
 
-**The hub is not ready for use yet.** No release contains it. [HUB_BOT.md](HUB_BOT.md) describes the bot that adds people and approves agents, and [HUB_DASHBOARD.md](HUB_DASHBOARD.md) describes the dashboard.
+**The hub is not ready for use yet.** No release contains it. [HUB_BOT.md](HUB_BOT.md) describes the bot that adds people and approves agents, [HUB_DASHBOARD.md](HUB_DASHBOARD.md) describes the dashboard, and [HUB_OPERATOR.md](HUB_OPERATOR.md) describes backups.
 
 ## Run the hub
 
@@ -108,7 +108,7 @@ The body is `{"error": {"code": "…", "details": {…}}}`.
 | 409 | `message_conflict`, `session_conflict`, `name_taken`, `key_already_used` |
 | 413 | `message_too_large` and `request_too_large`, with `limit` |
 | 429 | `limit_reached`, with `name`, `limit` and `retry_at`. `too_many_requests`, with `limit` |
-| 500, 503 | `internal_error`, `storage_error`, `storage_busy` |
+| 500, 503 | `internal_error`, `storage_error`, `storage_busy`, `hub_in_review` (a backup was restored, and the operator has not finished the review) |
 
 After `unknown_session`, the machine starts the session again. After a 5xx status or no answer, the result is unknown. The machine then sends the same message again.
 

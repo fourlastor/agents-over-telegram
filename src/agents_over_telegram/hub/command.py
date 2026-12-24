@@ -39,7 +39,13 @@ def add_parser(sub):
     invite.add_argument('--project', required=True, help='The name of the project')
     invite.add_argument('--operator', action='store_true',
                         help='This person runs the hub and confirms other people. A new project is created')
-    for command in (init, serve, action.choices['bot'], invite):
+    action.add_parser('backup', help='Copy the database now. The running hub does this once a day')
+    restore = action.add_parser('restore', help='Go back to a backup. The hub must be stopped')
+    restore.add_argument('file', type=Path, help='The backup, from the folder "backups" of the hub')
+    review = action.add_parser('review', help='After a restore: show who has access, and let the agents in again')
+    review.add_argument('--remove', metavar='AGENT', help='Remove this agent. It cannot be undone')
+    review.add_argument('--accept', action='store_true', help='Everything is correct: accept the agents again')
+    for command in (init, serve, action.choices['backup'], restore, review, action.choices['bot'], invite):
         # Every aot command builds this parser, also where no home folder is known. So the default is found later.
         command.add_argument('--directory', type=Path,
                              help='The private folder of the hub (default: ~/.local/share/agents-over-telegram-hub)')
@@ -62,19 +68,52 @@ def run(args) -> dict | None:
             store.close()
     if args.action in ('bot', 'invite'):
         return _with_bot(args, directory)
+    if args.action in ('backup', 'restore', 'review'):
+        return _with_backup(args, directory)
     if not 1 <= args.port <= 65535:
         raise HubError('invalid_port')
+    from .backup import alone
     from .server import serve
+    # First the database, so that a wrong folder is not created only for the lock.
     store = Store(directory)
     try:
-        bot = _load_bot(store, directory)
-        if bot is None:
-            print('The hub has no Telegram bot yet, so nobody can join. Run: aot hub bot', file=sys.stderr)
-        print(f'Hub {store.hub} is listening on 127.0.0.1:{args.port}', file=sys.stderr, flush=True)
-        serve(store, port=args.port, bot=bot)
+        with alone(directory):
+            if store.in_review():
+                print('A backup was restored, so no agent is accepted yet. Run: aot hub review', file=sys.stderr)
+            bot = _load_bot(store, directory)
+            if bot is None:
+                print('The hub has no Telegram bot yet, so nobody can join. Run: aot hub bot', file=sys.stderr)
+            print(f'Hub {store.hub} is listening on 127.0.0.1:{args.port}', file=sys.stderr, flush=True)
+            serve(store, port=args.port, bot=bot)
     finally:
         store.close()
     return None
+
+
+def _with_backup(args, directory) -> dict:
+    import time
+    from . import backup
+    from .store import OPERATOR, Store
+    if args.action == 'restore':
+        with backup.alone(directory):
+            return {**backup.restore(directory, args.file, time.time()),
+                    'next_step': 'No agent is accepted yet. Compare with the changes after the backup, then run: '
+                                 'aot hub review'}
+    store = Store(directory)
+    try:
+        if args.action == 'backup':
+            return {'backup': str(backup.make(directory, time.time()))}
+        if args.remove:
+            store.remove_agent(backup.agent_named(store, args.remove), by=OPERATOR)
+        if args.accept:
+            backup.accept(store)
+        value = backup.review(store)
+        if value['waits_for_review']:
+            value['next_step'] = ('Check every person, agent, coordinator and pause. Remove a wrong agent with --remove NAME. '
+                                  'When everything is correct, run: aot hub review --accept')
+        return value
+    finally:
+        store.close()
 
 
 def _transport(token):

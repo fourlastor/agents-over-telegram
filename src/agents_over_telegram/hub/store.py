@@ -45,7 +45,8 @@ SETTINGS = {
 }
 
 _SCHEMA = '''
-CREATE TABLE hub (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL, host TEXT NOT NULL);
+CREATE TABLE hub (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL, host TEXT NOT NULL,
+    review REAL);  -- when a backup was restored, until the operator has looked at it
 CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 CREATE TABLE users (id TEXT PRIMARY KEY, name TEXT NOT NULL, telegram_id INTEGER UNIQUE, created REAL NOT NULL,
     operator INTEGER NOT NULL DEFAULT 0);
@@ -256,6 +257,13 @@ class Store:
         except sqlite3.Error as error:
             slow = getattr(error, 'sqlite_errorcode', None) == sqlite3.SQLITE_INTERRUPT
             raise HubError('search_too_slow' if slow else 'storage_error') from None
+
+    def in_review(self, db=None) -> bool:
+        """Whether a restored backup still waits for the operator. Until then, no agent is accepted."""
+        if db is None:
+            with self.tx() as db:
+                return self.in_review(db)
+        return db.execute('SELECT review FROM hub').fetchone()[0] is not None
 
     def mail_for(self, agent: str) -> None:
         self._mail.add(agent)

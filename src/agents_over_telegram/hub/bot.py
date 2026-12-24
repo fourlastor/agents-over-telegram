@@ -537,6 +537,10 @@ class Bot:
         if failure is not None:
             raise failure
 
+    def _tell_backup_failed(self, notice):
+        self._show_all(notice, people.operators(self.store), 'The hub could not make its daily backup. It tries again '
+                       'every few minutes. Look at its log, and at the free space on its disk.')
+
     def _tell_role_ended(self, notice):
         chat = self._telegram_of(notice['user'])
         if chat is not None:

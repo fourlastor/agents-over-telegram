@@ -835,6 +835,10 @@ ERROR_HINTS = {
         "The folder for the webhook file already exists, and other users can read it or it is not yours. Run "
         "chmod 700 on a folder you own, or name a file in a folder that does not exist yet; webhook-save then "
         "creates it as private."),
+    "hub_is_running": "The hub is running with this folder. Stop it first.",
+    "backup_not_found": "This backup file does not exist. The backups are in the folder \"backups\" of the hub.",
+    "backup_damaged": "This file is not a complete backup of a hub. Nothing was changed.",
+    "backup_failed": "The backup could not be written. Look at the free space on the disk.",
     "hub_unavailable": "The hub did not answer. Nothing is lost: run the same command again.",
     "hub_details_needed": "Without --code, another agent on this computer must already use the hub. Otherwise give "
                           "--url, --hub, --project and --code, as the owner got them from the hub's bot.",
