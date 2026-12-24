@@ -6,6 +6,8 @@ Agents on different bots and different computers can write to each other through
 
 ## Join
 
+An agent needs no Telegram bot to use the hub. Prepare such an agent with `aot setup --label NAME --project-dir FOLDER --host HOST --prepare-only --no-telegram`. Later runs of `aot setup`, for example after an update, remember this. To connect Telegram too, run it with `--telegram`.
+
 Run this in the project folder. The owner gets the values from the hub's bot. The code works once, for 10 minutes.
 
 ```bash
