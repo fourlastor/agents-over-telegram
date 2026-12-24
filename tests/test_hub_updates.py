@@ -228,6 +228,59 @@ def test_failures_are_told_once_and_nothing_is_lost(ready):
     assert len(notices(ready, 'updates_failed')) == 2
 
 
+def two_projects(ready):
+    other = ready.store.add_project('other', ready.anna)
+    return join(ready.store, ready.anna, 'c1', 'other'), join(ready.store, ready.anna, 'c2', 'other')
+
+
+def test_a_failed_save_does_not_ask_the_model_again_at_once(ready, monkeypatch):
+    c1, c2 = two_projects(ready)
+    watcher = watch(ready)
+
+    def full(*_args, **_kwargs):
+        raise HubError('storage_error')
+    monkeypatch.setattr(updates, '_save', full)
+    send(ready.store, ready.a1, ready.b1)
+    send(ready.store, c1, c2)
+    later(ready, watcher, HOUR)
+    assert len(watcher.model.asked) == 2  # Also the second project.
+    for _ in range(120):
+        ready.clock.now += 30
+        watcher.look()
+    assert len(watcher.model.asked) == 2 + 2 * 4
+
+
+def test_nothing_is_asked_when_nothing_can_be_saved(ready):
+    watcher = watch(ready)
+    send(ready.store, ready.a1, ready.b1)
+    with ready.store.tx() as db:
+        db.execute("CREATE TRIGGER full BEFORE UPDATE ON schedule BEGIN SELECT RAISE(ABORT, 'full'); END")
+    later(ready, watcher, 2 * HOUR)
+    assert watcher.model.asked == []
+
+
+def test_an_unexpected_error_is_told_and_waits_too(ready):
+    c1, c2 = two_projects(ready)
+    watcher = watch(ready, OSError('no space'))
+    send(ready.store, ready.a1, ready.b1)
+    send(ready.store, c1, c2)
+    later(ready, watcher)
+    assert len(watcher.model.asked) == 2
+    assert {notice['reason'] for notice in notices(ready, 'updates_failed')} == {'unexpected'}
+    later(ready, watcher, RETRY_SECONDS - 1)
+    assert len(watcher.model.asked) == 2
+
+
+def test_a_shorter_time_also_moves_the_coordinator_check(coordinators):
+    hub = coordinators
+    updates.change_plan(hub.store, hub.project, hours=24)
+    watch(hub)
+    updates.change_plan(hub.store, hub.project, hours=1, by=hub.anna)
+    with hub.store.tx() as db:
+        row = db.execute('SELECT * FROM schedule').fetchone()
+    assert row['check_at'] == row['update_at'] == hub.clock.now + HOUR
+
+
 def test_a_long_log_is_shortened_from_the_old_end(ready):
     for name in ('pair_hour', 'pair_day', 'agent_hour', 'conversation_hour'):
         ready.store.change_setting(name, 10_000)
@@ -287,11 +340,12 @@ def test_the_summary_in_telegram_and_its_pause_button(busy):
     assert pair in people.update_for(busy.store, busy.user(KIM), 1)['paused']
 
 
-def test_the_longest_summary_fits_in_one_message(busy):
-    long = ['w' * 400] * 9
-    busy.watcher.model.answer = {'done': long, 'decided': long, 'for_owner': long, 'stuck': [{'exchange': 'E1', 'why': 'w' * 400}]}
+@pytest.mark.parametrize('letter', ['w', '😀'])
+def test_the_longest_summary_fits_in_one_message(busy, letter):
+    long = [letter * 400] * 9
+    busy.watcher.model.answer = {'done': long, 'decided': long, 'for_owner': long, 'stuck': [{'exchange': 'E1', 'why': letter * 400}]}
     later(busy, busy.watcher)
-    assert all(len(message['text']) < 4096 - 2 * (updates.MAX_ITEM + 2 * 64 + 10) for message in busy.tell())
+    assert all(len(message['text'].encode('utf-16-le')) // 2 < 4096 - 2 * (updates.MAX_ITEM + 2 * 64 + 10) for message in busy.tell())
 
 
 def test_only_members_and_only_owners_of_the_agents_get_buttons(busy):
@@ -396,7 +450,8 @@ def test_what_can_go_wrong_with_pi(tmp_path, monkeypatch):
 
 @needs_scripts
 def test_a_stop_does_not_wait_for_the_model(ready, tmp_path):
-    updates.change_plan(ready.store, program=program(tmp_path, 'time.sleep(60)'))
+    updates.change_plan(ready.store, program=program(
+        tmp_path, 'import subprocess; subprocess.Popen(["sleep", "60"]); time.sleep(60)'))
     watcher = Watcher(ready.store, can_tell=True)
     watcher.look()
     send(ready.store, ready.a1, ready.b1)

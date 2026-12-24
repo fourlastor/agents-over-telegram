@@ -6,6 +6,7 @@ therefore cause a wrong summary, but nothing else.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -105,8 +106,8 @@ def change_plan(store: Store, project: str = '', *, hours: int | None = None, mo
                    'program=coalesce(excluded.program, program), path=coalesce(excluded.path, path)',
                    (project, hours, model, program, path))
         if hours:
-            db.execute("UPDATE schedule SET update_at=min(update_at, ?) WHERE ?='' OR project=?",
-                       (store.clock() + hours * HOUR, project, project))
+            db.execute("UPDATE schedule SET update_at=min(update_at, :next), check_at=min(check_at, :next) WHERE :project='' OR "
+                       'project=:project', {'next': store.clock() + hours * HOUR, 'project': project})
         store.audit(db, by, 'updates_changed', project=project, hours=hours, model=model)
 
 
@@ -163,8 +164,8 @@ class Model:
         return answer.decode('utf-8', 'replace')
 
     @staticmethod
-    def _end(process) -> None:
-        """Also what Pi itself started."""
+    def _kill(process) -> None:
+        """Also what Pi itself started: it can keep the pipe open."""
         try:
             if os.name == 'nt':
                 process.kill()
@@ -172,6 +173,10 @@ class Model:
                 os.killpg(process.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
+
+    @classmethod
+    def _end(cls, process) -> None:
+        cls._kill(process)
         for pipe in (process.stdin, process.stdout):
             try:
                 pipe.close()
@@ -183,8 +188,8 @@ class Model:
         with self._lock:
             self._closed = True
             process = self._process
-        if process is not None and process.poll() is None:
-            process.kill()
+        if process is not None:
+            self._kill(process)
 
 
 def _quiet(text: str) -> str:
@@ -194,6 +199,14 @@ def _quiet(text: str) -> str:
     # An invisible character that stops Telegram, and changes nothing for the reader.
     line = re.sub(r'(?<=\w)\.(?=\w)', '.\u2060', line)
     return re.sub(r'(?<!\w)([/@#])(?=\w)', '\\1\u2060', line).replace('@', '@\u2060').replace('\u2060\u2060', '\u2060')
+
+
+def _cut(text: str) -> str:
+    """Counted as Telegram may count its limit: an emoji is two units."""
+    units = text.encode('utf-16-le')
+    if len(units) <= 2 * MAX_ITEM:
+        return text
+    return units[:2 * (MAX_ITEM - 1)].decode('utf-16-le', 'ignore').rstrip() + '…'
 
 
 def read_answer(answer: str, exchanges: dict[str, str]) -> dict:
@@ -209,8 +222,7 @@ def read_answer(answer: str, exchanges: dict[str, str]) -> dict:
     def short(text):
         if not isinstance(text, str):
             raise HubError('model_answer_invalid')
-        text = _quiet(text)
-        return text if len(text) <= MAX_ITEM else text[:MAX_ITEM - 1].rstrip() + '…'
+        return _cut(_quiet(text))
     result = {name: [text for text in map(short, value[name][:MAX_ITEMS]) if text] for name in LISTS}
     result['stuck'] = []
     for item in value['stuck']:
@@ -329,29 +341,42 @@ class Watcher:
             plans = {row['project']: plan(db, row['project']) for row in due}
         for row in due:
             if row['check_at'] <= now and self.ready_at <= now:
-                self.store.check_roles(row['project'], next_at=now + (plans[row['project']].hours or DEFAULT_HOURS) * HOUR)
+                with self._one_project('a coordinator check'):
+                    self.store.check_roles(row['project'], next_at=now + (plans[row['project']].hours or DEFAULT_HOURS) * HOUR)
         for row in due:
             settings = plans[row['project']]
             if row['update_at'] <= now and settings.hours and settings.model and self.can_tell and not self.closing.is_set():
-                self.update(row['project'], row['last'], settings)
+                with self._one_project('a summary'):
+                    self.update(row['project'], row['last'], settings)
         self.looked = self.store.clock()  # The models can take longer than the wait above allows.
+
+    @contextlib.contextmanager
+    def _one_project(self, what: str):
+        """A problem with one project does not stop the others."""
+        try:
+            yield
+        except Exception as error:
+            LOG.error('%s failed: %s', what, getattr(error, 'code', type(error).__name__))
 
     def update(self, project: str, after: int, settings: Plan) -> None:
         found = news(self.store, project, after)
         next_at = self.store.clock() + settings.hours * HOUR
+        # Before the model is asked, because each question costs money. When this cannot be saved, for example on a full
+        # disk, nothing is asked. When only the result cannot be saved, the next question is not at once.
+        with self.store.tx() as db:
+            db.execute('UPDATE schedule SET update_at=? WHERE project=?',
+                       (next_at if found is None else self.store.clock() + RETRY_SECONDS, project))
         if found is None:
-            with self.store.tx() as db:
-                db.execute('UPDATE schedule SET update_at=? WHERE project=?', (next_at, project))
             return
         try:
             content = read_answer(self.model.ask(settings.program or 'pi', settings.model, found.text, settings.path), found.exchanges)
-        except HubError as error:
+        except Exception as error:
             if self.closing.is_set():
                 return  # The hub stopped the model.
-            if error.code not in _REASONS:
-                raise
-            LOG.warning('no update for a project: %s', error.code)
-            _save(self.store, project, next_at=self.store.clock() + RETRY_SECONDS, found=found, error=error.code)
+            code = getattr(error, 'code', None)
+            LOG.warning('no update for a project: %s', code or type(error).__name__)
+            _save(self.store, project, next_at=self.store.clock() + RETRY_SECONDS, found=found,
+                  error=code if code in _REASONS else 'unexpected')
         else:
             _save(self.store, project, next_at=next_at, found=found, content=content)
 
