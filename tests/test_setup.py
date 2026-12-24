@@ -504,7 +504,7 @@ def test_codex_config_approves_only_push_tools(tmp_path):
     result = prepare(tmp_path)
     entry = tomllib.loads(Path(result['config_file']).read_text(encoding='utf-8'))['mcp_servers']['telegram']
     assert entry['tools'] == {name: {'approval_mode': 'approve'} for name in CODEX_APPROVED_TOOLS}
-    assert set(CODEX_APPROVED_TOOLS) == {'messages_poll', 'message_send', 'message_react', 'messages_ack'}
+    assert set(CODEX_APPROVED_TOOLS) == {'messages_poll', 'message_send', 'message_react', 'messages_ack', 'agent_send'}
 
 
 def test_older_codex_config_gains_approvals_and_custom_tools_stay(tmp_path):
@@ -521,6 +521,28 @@ def test_older_codex_config_gains_approvals_and_custom_tools_stay(tmp_path):
     path.write_text(custom, encoding='utf-8', newline='\n')
     prepare(tmp_path)
     assert path.read_text(encoding='utf-8') == custom
+
+
+def test_approvals_of_an_older_setup_gain_the_hub_and_changed_ones_stay(tmp_path):
+    path = Path(prepare(tmp_path)['config_file'])
+    full = path.read_text(encoding='utf-8')
+    new = '\n[mcp_servers.telegram.tools.agent_send]\napproval_mode = "approve"\n'
+    assert full.endswith(new)
+    older = full.removesuffix(new)
+    for text in (older, older.rstrip('\n'), older + '\n[other]\nkey = 1'):
+        path.write_text(text, encoding='utf-8', newline='\n')
+        prepare(tmp_path)
+        upgraded = path.read_text(encoding='utf-8')
+        assert upgraded.startswith(text) and tomllib.loads(upgraded) == {**tomllib.loads(text), 'mcp_servers': tomllib.loads(full)['mcp_servers']}
+        prepare(tmp_path)
+        assert path.read_text(encoding='utf-8') == upgraded
+    ack = '\n[mcp_servers.telegram.tools.messages_ack]\napproval_mode = "approve"\n'
+    assert ack in older
+    for text in (full.replace(new, new.replace('approve"', 'prompt"')), older.replace(ack, ''), older.replace(ack, ack.replace('approve"', 'prompt"')),
+                 older + '\n[mcp_servers.telegram.tools.agent_list]\napproval_mode = "prompt"\n'):
+        path.write_text(text, encoding='utf-8', newline='\n')
+        prepare(tmp_path)
+        assert path.read_text(encoding='utf-8') == text
 
 
 def test_relay_accepts_codex_config_with_or_without_approvals(tmp_path):
