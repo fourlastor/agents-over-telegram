@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 
 from ..credentials import CredentialError, read_private_json, validate_token, write_private_json
 from ..transport import TransportError, UnknownSend
-from . import HubError, dashboard, people
+from . import HubError, dashboard, people, updates
 from .store import SETTINGS, Store
 
 LOG = logging.getLogger(__name__)
@@ -29,6 +29,7 @@ COMMANDS = {
     'agents': 'Your agents, and requests that wait for you',
     'exchanges': 'Pause or resume an exchange between agents',
     'coordinators': 'Choose coordinators and their backups',
+    'updates': 'Choose how often a summary comes',
     'dashboard': 'Open the dashboard in a browser',
     'invite': 'Invite a person (operators only)',
     'help': 'What this bot can do',
@@ -401,6 +402,13 @@ class Bot:
         return Screen(f"{value['names']}: paused. New messages between them are refused.", 'exchange', {},
                       [('Resume', {**value, 'resume': True})])
 
+    def _on_stuck(self, user, details, value):
+        """Like the button in /exchanges, but the summary stays readable, with the other buttons."""
+        self.store.pause(*value['agents'], by=user['id'])
+        text = f"{details['text']}\n\n{value['names']}: paused. /exchanges can resume it."
+        return Screen(text, 'stuck', {'text': text}, [(f"Pause {other['names']}", other) for other in details['values']
+                                                      if other != value])
+
     # --- Coordinators ---
 
     def _do_coordinators(self, user, _rest):
@@ -456,6 +464,28 @@ class Bot:
         self.store.set_role(details['role'], details['holder']['id'], backup['id'] if backup else None, by=user['id'])
         return (f"{details['title']} in {details['project']}: {details['holder']['name']}, backup: "
                 f"{backup['name'] if backup else 'none'}.")
+
+    # --- Updates ---
+
+    def _do_updates(self, user, _rest):
+        lines, buttons = [], []
+        for project in people.projects_of(self.store, user['id']):
+            with self.store.tx() as db:
+                plan = updates.plan(db, project['id'])
+            lines.append(f"{project['name']}: {_every(plan.hours)}"
+                         + ('' if plan.model else '. It does not work yet, because the operator has not chosen a model'))
+            if project['lead']:
+                buttons.append((f"Change: {project['name']}", {'project': project['id'], 'name': project['name']}))
+        return [Screen('A summary of what your agents wrote to each other. Nothing comes when they wrote nothing.\n\n'
+                       + _short(lines), 'plan', {}, buttons)] if lines else ['You are not in a project yet.']
+
+    def _on_plan(self, _user, _details, project):
+        return Screen(f"How often should the summary of {project['name']} come? This applies to every member of the project.", 'hours',
+                      project, [(_every(hours).capitalize(), hours) for hours in updates.EVERY])
+
+    def _on_hours(self, user, details, hours):
+        updates.change_plan(self.store, details['project'], hours=hours, by=user['id'])
+        return f"{details['name']}: {_every(hours)}."
 
     # --- Dashboard ---
 
@@ -537,6 +567,40 @@ class Bot:
         if failure is not None:
             raise failure
 
+    def _tell_update(self, notice):
+        chat, found = self._telegram_of(notice['user']), people.update_for(self.store, notice['user'], notice['update'])
+        if chat is None or found is None:
+            return
+        content, parts, buttons = found['content'], [f"{found['project']}: {found['messages']} new "
+                                                     f"message{'' if found['messages'] == 1 else 's'} between agents"], []
+        for name, title in (('done', 'Done'), ('decided', 'Decided'), ('for_owner', 'For you')):
+            if content[name]:
+                parts.append('\n'.join([title, *(f'• {text}' for text in content[name])]))
+        if content['stuck']:
+            lines = []
+            known = people.names(self.store, [agent for stuck in content['stuck'] for agent in stuck['pair'].split('|')])
+            for stuck in content['stuck']:
+                agents = stuck['pair'].split('|')
+                both = _both(known, agents)
+                lines.append(f"• {both}: {stuck['why']}")
+                if stuck['pair'] not in found['paused'] and any(known.get(agent, {}).get('user') == notice['user'] for agent in agents):
+                    buttons.append((f'Pause {both}', {'agents': agents, 'names': both}))
+            parts.append('\n'.join(['Maybe stuck', *lines]))
+        text = '\n\n'.join([*parts, 'An AI model wrote this summary, and it can be wrong. /dashboard shows the messages.'])
+        self.show(chat, Screen(text, 'stuck', {'text': text}, buttons))
+
+    def _tell_updates_failed(self, notice):
+        self._tell_about(notice, 'there is no summary now, because ' + updates.reason(notice['reason']) + '. The messages between the '
+                                 'agents still arrive. The hub tries again every 15 minutes, and tells you when it works.')
+
+    def _tell_updates_work(self, notice):
+        self._tell_about(notice, 'summaries work again.')
+
+    def _tell_about(self, notice, text):
+        chat, name = self._telegram_of(notice['user']), people.project_name(self.store, notice['project'])
+        if chat is not None and name is not None:
+            self.show(chat, f'{name}: {text}')
+
     def _tell_role_ended(self, notice):
         chat = self._telegram_of(notice['user'])
         if chat is not None:
@@ -547,6 +611,10 @@ class Bot:
 def _is_final(error: TransportError) -> bool:
     """Telegram refused the message itself, for example because the owner blocked the bot."""
     return not isinstance(error, UnknownSend) and error.code in (400, 403, '400', '403')
+
+
+def _every(hours: int) -> str:
+    return {0: 'never', 1: 'every hour', 24: 'once a day'}.get(hours, f'every {hours} hours')
 
 
 def _without(details: dict) -> dict:

@@ -39,7 +39,13 @@ def add_parser(sub):
     invite.add_argument('--project', required=True, help='The name of the project')
     invite.add_argument('--operator', action='store_true',
                         help='This person runs the hub and confirms other people. A new project is created')
-    for command in (init, serve, action.choices['bot'], invite):
+    updates = action.add_parser('updates', help='Show or change the summaries that owners get about their agents')
+    updates.add_argument('--project', help='The project to change. Without it, the change applies to all that have no own setting')
+    updates.add_argument('--every', type=int, metavar='HOURS', help='How often a summary comes. 0 means never')
+    updates.add_argument('--model', help='The model that writes it, as Pi names it, for example PROVIDER/MODEL. Pi must be signed in. '
+                                         'The model is tested first, and this can cost a small amount')
+    updates.add_argument('--pi', metavar='PATH', help='The Pi program, when it is not in PATH')
+    for command in (init, serve, action.choices['bot'], invite, updates):
         # Every aot command builds this parser, also where no home folder is known. So the default is found later.
         command.add_argument('--directory', type=Path,
                              help='The private folder of the hub (default: ~/.local/share/agents-over-telegram-hub)')
@@ -62,6 +68,8 @@ def run(args) -> dict | None:
             store.close()
     if args.action in ('bot', 'invite'):
         return _with_bot(args, directory)
+    if args.action == 'updates':
+        return _updates(args, Store(directory))
     if not 1 <= args.port <= 65535:
         raise HubError('invalid_port')
     from .server import serve
@@ -75,6 +83,32 @@ def run(args) -> dict | None:
     finally:
         store.close()
     return None
+
+
+def _updates(args, store) -> dict:
+    from . import updates
+    try:
+        with store.tx() as db:
+            projects = {row['name']: row['id'] for row in db.execute('SELECT id, name FROM projects ORDER BY name')}
+            current = updates.plan(db, projects.get(args.project, ''))
+        if args.project is not None and args.project not in projects:
+            raise HubError('unknown_project')
+        result = {}
+        if args.model is not None or args.pi is not None:
+            if args.model is None and current.model is None:
+                raise HubError('model_needed')
+            program = updates.find_program(args.pi or current.program)
+            result['test'] = updates.test_model(program, args.model or current.model)
+            updates.change_plan(store, projects.get(args.project, ''), model=args.model, program=program)
+        if args.every is not None:
+            updates.change_plan(store, projects.get(args.project, ''), hours=args.every)
+        with store.tx() as db:
+            for name, project in {'(default)': '', **projects}.items():
+                plan = updates.plan(db, project)
+                result.setdefault('projects', {})[name] = {'every_hours': plan.hours, 'model': plan.model}
+        return result
+    finally:
+        store.close()
 
 
 def _transport(token):

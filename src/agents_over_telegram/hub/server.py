@@ -270,16 +270,20 @@ def config(app, *, host: str = '127.0.0.1', port: int = 8790):
 
 
 def serve(store: Store, *, port: int, bot=None) -> None:
-    """Run until the process is told to stop. The bot starts only when this process has the port."""
+    """Run until the process is told to stop. The bot and the watcher start only when this process has the port."""
     import uvicorn
 
+    from .updates import Watcher
+
     hub = Hub(store)
+    helpers = [Watcher(store, can_tell=bot is not None), *([bot] if bot is not None else [])]
 
     class Server(uvicorn.Server):
         async def startup(self, sockets=None):
             await super().startup(sockets=sockets)
-            if self.started and bot is not None:
-                bot.start()
+            if self.started:
+                for helper in helpers:
+                    helper.start()
 
         def handle_exit(self, sig, frame):
             hub.stop_waiting()
@@ -288,5 +292,5 @@ def serve(store: Store, *, port: int, bot=None) -> None:
     try:
         Server(config(hub, port=port)).run()
     finally:
-        if bot is not None:
-            bot.stop()
+        for helper in helpers:
+            helper.stop()

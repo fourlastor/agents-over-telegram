@@ -12,12 +12,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import json
 import logging
 import secrets
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qsl, urlencode
 
-from . import HubError
+from . import HubError, updates
 from .identity import is_id
 from .mail import DAY, HOUR
 from .pages import POLICY, Markup, ago, count, form, link, moment, page, row, size, table, tag
@@ -151,7 +153,8 @@ def exchanges(db, known: dict, now: float) -> list[dict]:
     answer = []
     for both in [*paused, *(both for both in recent if both not in paused)]:
         members = both.split('|')
-        if all(agent in known for agent in members):
+        # Nobody can resume an exchange with a removed agent, so it is not a problem to solve.
+        if all(agent in known for agent in members) and (both not in paused or not any(known[agent]['removed'] for agent in members)):
             answer.append({'agents': sorted(members, key=lambda agent: known[agent]['name']), 'messages': recent.get(both, 0), 'paused': both in paused,
                            'reason': paused[both]['reason'] if both in paused else None})
     return answer
@@ -176,7 +179,7 @@ def sessions(db, user: str, project: str) -> list[tuple[int, dict]]:
 
 def _words(search: str) -> str:
     """Every word must be there, or a word that starts with it. Quoted, so that nothing is an operator."""
-    return ' '.join('"' + word.replace('"', '""') + '"*' for word in search.split() if any(c.isalnum() for c in word))
+    return ' '.join('"' + word.replace('"', '""') + '"*' for word in search.replace('\0', ' ').split() if any(c.isalnum() for c in word))
 
 
 def messages(db, user: str, project: str, *, search: str = '', agent: str = '', conversation: str = '',
@@ -237,6 +240,9 @@ def problems(db, user: str, known: dict, now: float) -> list[tuple[str, Markup]]
             role = f"the coordinator of {current['owner']}" if found['user'] else 'the project coordinator'
             answer.append((found['project'], tag('span', tag('b', current['name']), f" is {role}, but it is offline. " + (
                                                  f"The hub saw it {ago(current['seen'], now)}." if current['seen'] else 'It was never online.'))))
+    for found in db.execute('SELECT p.name, (SELECT error FROM updates WHERE project=p.id ORDER BY id DESC LIMIT 1) AS error FROM '
+                            f'schedule s JOIN projects p ON p.id=s.project WHERE s.failing AND {_MINE.format("p.id")}', {'user': user}):
+        answer.append((found['name'], tag('span', tag('b', 'The summary does not work'), f": {updates.reason(found['error'])}.")))
     for status, since, words in (('queued', None, 'waiting for more than one hour'),
                                  ('expired', now - RECENT_DAYS * DAY, f'expired in the last {RECENT_DAYS} days')):
         for found in db.execute(
@@ -292,7 +298,7 @@ class _Visit:
     def _tabs(self, project: dict, here: str):
         base = f"{ROOT}/project/{project['id']}"
         return tag('p', [[link(base + path, name, aria_current='page' if here == name else None), ' \u2002 ']
-                         for path, name in (('', 'Agents'), ('/sessions', 'Sessions'), ('/messages', 'Messages'))])
+                         for path, name in (('', 'Agents'), ('/sessions', 'Sessions'), ('/messages', 'Messages'), ('/updates', 'Summaries'))])
 
     def project(self, project: str) -> bytes:
         found = one_project(self.db, self.user['id'], project)
@@ -306,12 +312,16 @@ class _Visit:
                     f"backup {title}" + (' (in charge now)' if role['current'] == role['backup'] else ''))
         running = {row['agent']: row['n'] for row in self.db.execute(
             'SELECT agent, count(*) AS n FROM sessions WHERE ended IS NULL GROUP BY agent')}
+        waiting = {row['receiver']: row['oldest'] for row in self.db.execute(
+            "SELECT d.receiver, min(m.arrived) AS oldest FROM deliveries d JOIN messages m ON m.seq=d.seq WHERE d.status IN "
+            "('queued', 'received') GROUP BY d.receiver")}
         limit = self.store.setting(self.db, 'pair_day')
         agent_rows = [row(
             [tag('b', agent['name']), tag('div', ', '.join(roles[agent['id']]), class_='soft small') if agent['id'] in roles else None],
             tag('span', 'online', class_='good') if agent['online'] else tag('span', 'offline, ' + (f"seen {ago(agent['seen'], self.now)}" if agent['seen'] else 'never seen'),
                                                                           class_='soft'),
             agent['owner'], str(running.get(agent['id'], 0)),
+            ago(waiting[agent['id']], self.now) if agent['id'] in waiting else '–',
             tag('td', link(f"{ROOT}/remove/{agent['id']}", 'Remove', aria_label=f"Remove {agent['name']}")
                 if agent['user'] == self.user['id'] else None, class_='end'))
             for agent in known.values() if agent['removed'] is None]
@@ -326,7 +336,7 @@ class _Visit:
                     if mine and not exchange['paused'] else None, class_='end')))
         return self.page(
             found['name'], self._tabs(found, 'Agents'),
-            table(('Agent', 'State', 'Owner', 'Sessions', ''), agent_rows) if agent_rows else tag('p', 'No agents yet.'),
+            table(('Agent', 'State', 'Owner', 'Sessions', 'Oldest open message', ''), agent_rows) if agent_rows else tag('p', 'No agents yet.'),
             tag('h2', 'Exchanges in the last 24 hours'),
             table(('Agents', 'Messages', 'State', ''), exchange_rows) if exchange_rows else tag('p', 'None.', class_='soft'),
             tag('p', f'The hub pauses an exchange after {count(limit, "message")} in 24 hours.', class_='soft small'))
@@ -381,6 +391,28 @@ class _Visit:
             [self._message(message) for message in shown[:PAGE]] or
             tag('p', 'No messages found.' if search or agent or before else 'No messages yet.'), older,
             tag('p', f'The hub keeps messages for {count(days, "day")}.', class_='soft small'))
+
+    def updates(self, project: str) -> bytes:
+        found = one_project(self.db, self.user['id'], project)
+        plan, parts = updates.plan(self.db, project), []
+        for one in self.db.execute('SELECT * FROM updates WHERE project=? ORDER BY id DESC LIMIT ?', (project, PAGE)):
+            content = json.loads(one['content']) if one['content'] else {}
+            lines = [[tag('h3', title), tag('ul', [tag('li', text) for text in content[name]])] for name, title in (
+                ('done', 'Done'), ('decided', 'Decided'), ('for_owner', 'For the owners')) if content.get(name)]
+            if content.get('stuck'):
+                known = agents(self.db, self.user['id'], self.now, project)
+                lines.append([tag('h3', 'Maybe stuck'), tag('ul', [tag('li', ' and '.join(
+                    known[agent]['name'] for agent in stuck['pair'].split('|') if agent in known), ': ', stuck['why'])
+                    for stuck in content['stuck']])])
+            parts.append(tag('article', tag('header', tag('b', count(one['messages'], 'message')),
+                                            tag('span', moment(one['at']), class_='time small soft')),
+                             tag('p', f"No summary, because {updates.reason(one['error'])}.", class_='bad') if one['error'] else
+                             lines or tag('p', 'Nothing important.', class_='soft')))
+        return self.page(f"{found['name']}: summaries", self._tabs(found, 'Summaries'),
+                         tag('p', 'An AI model writes the summaries, and they can be wrong. ', {0: 'They are turned off.'}.get(
+                             plan.hours, f"They come every {count(plan.hours, 'hour')}, when there are new messages.")
+                             if plan.model else 'The operator has not chosen a model yet.', class_='soft'),
+                         parts or tag('p', 'No summaries yet.'))
 
     def message(self, name: str) -> bytes:
         found = one_message(self.db, self.user['id'], name)
@@ -438,8 +470,8 @@ class Dashboard:
     def __init__(self, store: Store, *, origin: str | None = None):
         self.store = store
         self.origin = origin or f'https://{store.host}'
-        # The rest of the threads stays free for the agents.
-        self._free = asyncio.Semaphore(MAX_AT_ONCE)
+        # Its own threads: a small computer has only a few others, and the agents need those.
+        self._threads = ThreadPoolExecutor(MAX_AT_ONCE, 'aot-hub-dashboard')
 
     @staticmethod
     def owns(scope) -> bool:
@@ -490,8 +522,7 @@ class Dashboard:
             work = self._change, path, self._fields(sent), secret
         else:
             raise HubError('wrong_method')
-        async with self._free:
-            return await asyncio.to_thread(*work)
+        return await asyncio.get_running_loop().run_in_executor(self._threads, *work)
 
     @staticmethod
     def _fields(raw: bytes) -> dict[str, str]:
@@ -523,6 +554,8 @@ class Dashboard:
                     content = visit.sessions(project)
                 case ['project', project, 'messages']:
                     content = visit.messages(project)
+                case ['project', project, 'updates']:
+                    content = visit.updates(project)
                 case ['message', message]:
                     content = visit.message(message)
                 case ['remove', agent]:

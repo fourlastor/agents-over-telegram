@@ -362,3 +362,19 @@ def test_tag_escapes_what_is_not_html():
     assert [pages.size(n) for n in (0, 999, 1000, 123_456, 5_000_000_000)] == ['0 bytes', '999 bytes', '1.0 KB', '123 KB', '5.0 GB']
     assert [pages.ago(at, 100_000) for at in (None, 99_990, 99_940, 92_000, 0)] == [
         'never', 'just now', '1 minute ago', '2 hours ago', '1 day ago']
+
+
+def test_a_paused_exchange_of_a_removed_agent_is_no_problem(web):
+    hub = web.world
+    hub.store.pause(hub.a1.id, hub.a2.id, by=hub.anna)
+    browser = Browser(web, hub.anna)
+    assert '/exchanges' in browser.get('/dashboard/problems')
+    hub.store.remove_agent(hub.a1.id, by=hub.anna)
+    hub.store.remove_agent(hub.a2.id, by=hub.anna)
+    assert '/exchanges' not in browser.get('/dashboard/problems')
+
+
+def test_a_search_with_a_nul_character(web):
+    hub = web.world
+    send(hub.store, hub.a1, hub.a2, 'red apple')
+    assert 'red apple' in Browser(web, hub.anna).get(f'/dashboard/project/{hub.project}/messages?q=red%00apple')
