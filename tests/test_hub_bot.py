@@ -181,6 +181,15 @@ def test_strangers_and_groups_get_nothing(chat):
     assert chat.write(OPERATOR, '/agent', id=-100, type='supergroup') == []
 
 
+def test_a_hub_on_localhost_gives_addresses_that_work_there(chat):
+    chat.store.host = 'localhost'
+    chat.store.use_port(8790)
+    [message] = chat.write(OPERATOR, '/agent')
+    assert ' --url http://localhost:8790 --hub ' in message['text']
+    [message] = chat.write(OPERATOR, '/dashboard')
+    assert '<code>http://localhost:8790/dashboard/sign-in?code=' in message['text'] and message['parse_mode'] == 'HTML'
+
+
 def new_agent(chat, person, name='new'):
     [answer] = chat.write(person, '/agent')
     found = re.search(r'<code>(aot hub join .*? --code (\S+))</code>', answer['text'])

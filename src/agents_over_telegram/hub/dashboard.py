@@ -72,7 +72,7 @@ def create_link(store: Store, user: str) -> str:
         db.execute('DELETE FROM dashboard_links WHERE user=?', (user,))
         db.execute('INSERT INTO dashboard_links(hash, user, expires) VALUES(?, ?, ?)',
                    (_hash(code), user, store.clock() + LINK_SECONDS))
-    return f'https://{store.host}{ROOT}/sign-in?code={code}'
+    return f'{store.url}{ROOT}/sign-in?code={code}'
 
 
 def linked_name(store: Store, code: str) -> str:
@@ -467,9 +467,9 @@ class _Visit:
 class Dashboard:
     """Answers every request under /dashboard."""
 
-    def __init__(self, store: Store, *, origin: str | None = None):
+    def __init__(self, store: Store):
         self.store = store
-        self.origin = origin or f'https://{store.host}'
+        self._cookie_name = COOKIE if store.url.startswith('https:') else COOKIE.removeprefix('__Host-')
         # Its own threads: a small computer has only a few others, and the agents need those.
         self._threads = ThreadPoolExecutor(MAX_AT_ONCE, 'aot-hub-dashboard')
 
@@ -505,13 +505,13 @@ class Dashboard:
             headers.setdefault(name.decode('latin-1'), []).append(value.decode('latin-1'))
         path = scope['raw_path'].decode('latin-1')[len(ROOT):]
         cookies = [part.strip().partition('=') for value in headers.get('cookie', ()) for part in value.split(';')]
-        secret = next((value for name, _, value in cookies if name == COOKIE), '')
+        secret = next((value for name, _, value in cookies if name == self._cookie_name), '')
         if scope['method'] in ('GET', 'HEAD'):
             query = self._fields(scope['query_string'])
             work = self._show, path, query, secret
         elif scope['method'] == 'POST':
             # Before the body. A page of another site cannot send this header with our name.
-            if headers.get('origin') != [self.origin]:
+            if headers.get('origin') != [self.store.url]:
                 raise HubError('wrong_form')
             try:
                 sent = await body(MAX_FORM)
@@ -594,6 +594,7 @@ class Dashboard:
     def _go(target: str, *headers):
         return 303, b'', [(b'location', (ROOT + target).encode()), *headers]
 
-    @staticmethod
-    def _cookie(value: str, seconds: int):
-        return b'set-cookie', f'{COOKIE}={value}; Path=/; Max-Age={seconds}; Secure; HttpOnly; SameSite=Strict'.encode()
+    def _cookie(self, value: str, seconds: int):
+        # Safari takes a Secure cookie only over https. A hub on localhost has none.
+        secure = 'Secure; ' if self.store.url.startswith('https:') else ''
+        return b'set-cookie', f'{self._cookie_name}={value}; Path=/; Max-Age={seconds}; {secure}HttpOnly; SameSite=Strict'.encode()

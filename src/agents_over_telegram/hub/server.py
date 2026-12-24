@@ -299,6 +299,7 @@ def serve(store: Store, *, port: int, bot=None) -> None:
 
     from .updates import Watcher
 
+    store.use_port(port)
     hub = Hub(store)
     helpers = [Watcher(store, can_tell=bot is not None), *([bot] if bot is not None else [])]
 

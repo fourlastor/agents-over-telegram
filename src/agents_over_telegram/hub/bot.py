@@ -330,7 +330,7 @@ class Bot:
 
     def _on_code(self, user, _details, project):
         code = self.store.setup_code(user['id'])
-        command = (f'aot hub join --name NAME --url https://{self.store.host} --hub {self.store.hub} '
+        command = (f'aot hub join --name NAME --url {self.store.url} --hub {self.store.hub} '
                    f'--project {project} --code {code}')
         return Screen('Give this command to your agent. NAME is the name that others will see: lowercase letters, '
                       f'digits and hyphens.\n\n<code>{html.escape(command)}</code>\n\nThe code works once, for 10 minutes. '
@@ -490,8 +490,13 @@ class Bot:
     # --- Dashboard ---
 
     def _do_dashboard(self, user, _rest):
-        return [f'Open this link in your browser. It works once, for {dashboard.LINK_SECONDS // 60} minutes. '
-                f'Do not share it.\n\n{dashboard.create_link(self.store, user["id"])}']
+        address = dashboard.create_link(self.store, user['id'])
+        text = f'It works once, for {dashboard.LINK_SECONDS // 60} minutes. Do not share it.\n\n'
+        if self.store.url.startswith('http:'):
+            # Telegram does not make a link of such an address. As code, one tap copies it.
+            return [Screen("Open this address in a browser on the hub's computer. " + text
+                           + f'<code>{html.escape(address)}</code>', html=True)]
+        return ['Open this link in your browser. ' + text + address]
 
     # --- Help ---
 
