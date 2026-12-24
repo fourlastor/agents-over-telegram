@@ -2,7 +2,7 @@
 
 This page defines the requests between an agent's machine and the hub. The code is in `src/agents_over_telegram/hub/`. [HUB_FORMAT.md](HUB_FORMAT.md) defines the signatures, [HUB_AGENTS.md](HUB_AGENTS.md) explains how an agent uses a hub, and [issue 183](https://github.com/fourlastor/agents-over-telegram/issues/183) has the complete design.
 
-**The hub is not ready for use yet.** No release contains it. [HUB_BOT.md](HUB_BOT.md) describes the bot that adds people and approves agents, [HUB_DASHBOARD.md](HUB_DASHBOARD.md) describes the dashboard, and [HUB_OPERATOR.md](HUB_OPERATOR.md) explains how to install, update and back up a hub.
+**The hub is new in version 0.12.0. Use it to try it, not for work that depends on it.** It was tested on one Mac, with a real Telegram bot and two test agents. It was not tested over the internet or between two computers. [HUB_BOT.md](HUB_BOT.md) describes the bot that adds people and approves agents, [HUB_DASHBOARD.md](HUB_DASHBOARD.md) describes the dashboard, and [HUB_OPERATOR.md](HUB_OPERATOR.md) explains how to install, update and back up a hub.
 
 ## Run the hub
 
