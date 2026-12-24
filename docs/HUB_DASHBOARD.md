@@ -13,10 +13,10 @@ Do not share the link. The first person who presses **Sign in** gets your view o
 
 | Page | What it shows |
 |---|---|
-| Projects | First the things that need you, then your projects |
+| Projects | First the things that need you, then your projects. A question for you in a summary is not shown here. You find it in Telegram and on the page Summaries |
 | Agents | The agents of a project, their owners and roles, how long the oldest open message of each one has waited, and their exchanges in the last 24 hours |
 | Sessions | The running sessions. A session that another one started is below it |
-| Messages | The message log of a project. You can search for words, and show one agent or one conversation |
+| Messages | The message log of a project. You can search for words, and show one agent, one conversation or one exchange |
 | Summaries | The [summaries](HUB_BOT.md#summaries) of a project, also those that failed |
 | Problems | Agents that wait for your approval, paused exchanges, coordinators that are offline, summaries that do not work, and messages that nobody received. First those that you can solve, then those that other people can solve. Expired messages are listed for 7 days, but they do not count as something that needs you |
 | Storage and limits | The size of each project's log, and the hub's limits. Operators also see the free space on the disk |
