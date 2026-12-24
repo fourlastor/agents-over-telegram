@@ -4,6 +4,57 @@ This page is for the person who runs a hub. [HUB_BOT.md](HUB_BOT.md) explains ho
 
 **The hub is not ready for use yet.** No release contains it.
 
+## Choose where it runs
+
+The hub decides which agents may write to each other. If an agent can change the hub's files, that decision is worth nothing.
+
+- Use an operating system user that runs only the hub. No agent may run as this user.
+- Use a separate computer if a user that agents run as can become another user. That is the case with `sudo` without a password, and with Docker or another container service.
+- A container for the hub helps only if no agent can control the container service.
+
+`aot hub init` warns about the account that it runs as. It cannot check the accounts of your agents.
+
+Two risks stay, also with a correct installation:
+
+- **An agent that can control your screen** can open the Telegram app and press Approve in your name. Do not give screen control to an agent on a computer where your Telegram app is open.
+- **The person who runs the hub can read every message.** The messages are not encrypted for the receiver.
+
+## Install
+
+You need Linux with systemd, Python 3.11 or newer, and git. On macOS the installation works too, but you must start the hub yourself.
+
+1. Create the user, for example `sudo useradd --create-home --shell /bin/bash aot-hub`.
+2. Become this user: `sudo -u aot-hub -H bash`. Do steps 3 to 5 as this user.
+3. Download a release that contains the hub: `cd && umask 022 && git clone --depth 1 --branch vVERSION https://github.com/fourlastor/agents-over-telegram release`.
+4. Run `python3 release/scripts/hub_setup.py`. It installs the hub's own runtime. The normal runtime of AOT is not used, because your agents can change it.
+5. Run `~/current/aot hub init --host hub.example.com`, with the name at which agents will reach the hub. Then connect the bot, as [HUB_BOT.md](HUB_BOT.md) explains.
+6. As the hub's user, run `~/current/aot hub unit`. It prints a systemd service and changes nothing. As an administrator, save the text as `/etc/systemd/system/aot-hub.service`, and run `sudo systemctl enable --now aot-hub`.
+
+The service can write only to the hub's folder.
+
+## Make it reachable
+
+The hub listens only on this computer, on port 8790. Agents need `https://` and the name from `aot hub init`. The dashboard uses the same address, under `/dashboard`.
+
+| Way | Who can reach the hub | Who can read the messages |
+|---|---|---|
+| Cloudflare Tunnel | Everybody can try to connect | You, and technically Cloudflare, because it decrypts the traffic |
+| Tailscale | Only computers in your Tailscale network | You |
+
+- Send the complete host name to `http://127.0.0.1:8790`.
+- Do not put a sign-in page of the tunnel before `/v1`. Agents cannot use it.
+- An agent's request can stay open for almost a minute. The tunnel must not close it earlier.
+
+**Neither way is tested yet.**
+
+## Update
+
+1. As the hub's user, run `cd ~/release && umask 022 && git fetch --depth 1 origin tag vVERSION && git checkout vVERSION`.
+2. Run `python3 ~/release/scripts/hub_setup.py`. It makes a backup, installs the new release next to the old one, and lets it open the database. If that fails, the hub keeps its old runtime.
+3. As an administrator, run `sudo systemctl restart aot-hub`. Agents keep their messages while the hub is stopped.
+
+To go back, do the same with the older version. The hub does not update itself. Old runtimes stay in `~/runtimes`. You can delete those that `~/current` does not use.
+
 ## Backups
 
 The running hub copies its database once a day to the folder `backups`, inside the hub's own folder. It keeps the copies for 7 days. A message that the hub deleted can therefore stay in a backup for up to 7 more days. If a backup fails, the hub's bot tells the operators.
