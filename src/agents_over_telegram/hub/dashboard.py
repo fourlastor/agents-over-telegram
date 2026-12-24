@@ -16,6 +16,7 @@ import json
 import logging
 import secrets
 import shutil
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qsl, urlencode
 
@@ -337,14 +338,17 @@ class _Visit:
         return form(ROOT + target, label, {'token': self.token, **fields}, **kwargs)
 
     def _signs(self, shown: list[dict], *, class_: str = 'signs') -> Markup:
-        parts = []
+        parts, keys = [], Counter()
         for problem in shown:
+            key = f"{problem['icon']} {problem['project']} {problem['title']}"
+            keys[key] += 1  # One agent can have the same problem twice, for example as two kinds of coordinator.
             project = self.projects.get(problem['project'])
             title = tag('b', problem['title'])
             if project and problem['target'] is not None:
                 title = link(f"{ROOT}/project/{project['id']}{problem['target']}", title)
             parts.append(tag('li', mark(problem['icon']), tag('div', title, tag('p', problem['text']),
-                                                              tag('p', 'Project: ', project['name'], class_='where') if project else None)))
+                                                              tag('p', 'Project: ', project['name'], class_='where') if project else None),
+                             data_key=f'{key} {keys[key]}'))
         return tag('ul', parts, class_=class_)
 
     def _line(self, project: dict, paused: set, first: dict) -> Markup:
@@ -380,7 +384,7 @@ class _Visit:
             class_='name'), self._line(project, paused, first),
             tag('div', tag('b', f"{written.get(project['id'], 0):,}"), tag(
                 'span', 'message' if written.get(project['id']) == 1 else 'messages', ' in 24 hours', class_='soft small'), class_='total number'),
-            class_=line(project['number'])) for project in self.projects.values()]
+            class_=line(project['number']), data_key=project['id']) for project in self.projects.values()]
         return self.page(
             f"{count(number, 'thing needs', 'things need')} you" if number else 'Nothing needs you',
             self._signs(self.mine[:most]) if number else
@@ -424,7 +428,7 @@ class _Visit:
                 f", oldest open message {ago(waiting[agent['id']], self.now)}" if agent['id'] in waiting else None, class_='soft open'),
             tag('div', link(f"{ROOT}/remove/{agent['id']}", 'Remove', aria_label=f"Remove {agent['name']}", class_='button')
                 if agent['user'] == self.user['id'] else None, class_='end'),
-            class_='stop' + ('' if agent['online'] else ' off'))
+            class_='stop' + ('' if agent['online'] else ' off'), data_key=agent['id'])
             for agent in sorted(self.known.values(), key=lambda agent: agent['id'] not in roles)
             if agent['project'] == project and agent['removed'] is None]
         pairs = []
@@ -439,7 +443,8 @@ class _Visit:
                     tag('span', 'paused', class_='warn') if exchange['paused'] else 'open', class_='soft number'),
                 tag('div', self.form('/pause', 'Pause', {'first': first['id'], 'second': second['id']})
                     if mine and not exchange['paused'] else None, class_='end'),
-                tag('p', _RESUME, class_='soft small') if mine and exchange['paused'] else None, class_='pair'))
+                tag('p', _RESUME, class_='soft small') if mine and exchange['paused'] else None, class_='pair',
+                data_key='|'.join(sorted(exchange['agents']))))
         return self.page(
             found['name'], tag('h2', 'Agents'),
             tag('ul', stops, class_='panel') if stops else tag('p', 'No agents yet.', class_='panel empty'),
@@ -455,7 +460,7 @@ class _Visit:
             parts.append('<ul>' if level > depth and depth >= 0 else '</li>' + '</ul></li>' * (depth - level) if depth >= 0 else '')
             depth = level
             online = self.known[session['agent']]['online']
-            parts.append('<li>' + tag(
+            parts.append(f'<li data-key="{session["id"]}">' + tag(
                 'div', tag('div', tag('b', session['name']), ' ', tag('span', session['agent_name'], None if online else ', offline', class_='soft')),
                 tag('span', 'active ', ago(session['seen'], self.now)),
                 tag('span', 'since ', moment(session['created']), class_='soft small'), class_='row' if online else 'row off'))
@@ -481,7 +486,7 @@ class _Visit:
                                   tag('span', name, class_=style or None)),
                        tag('p', text, class_='text', dir='auto'),
                        tag('p', link(target, f"Show all {len(message['text']):,} characters"), class_='more-text')
-                       if len(text) < len(message['text']) else None))
+                       if len(text) < len(message['text']) else None), data_key=message['id'])
 
     def messages(self, project: str) -> bytes:
         found = one_project(self.db, self.user['id'], project)
@@ -528,7 +533,7 @@ class _Visit:
                     for stuck in content['stuck']])])
             parts.append(tag('article', tag('div', tag('div', moment(one['at'])), count(one['messages'], 'message'), class_='time number soft'), tag(
                 'div', tag('p', f"No summary, because {updates.reason(one['error'])}.", class_='bad') if one['error'] else
-                lines or tag('p', 'Nothing important.', class_='soft'))))
+                lines or tag('p', 'Nothing important.', class_='soft')), data_key=one['id']))
         return self.page(f"{found['name']}: summaries", tag('h2', 'Summaries'), tag('div', parts, class_='panel log') if parts else
                          tag('p', 'No summaries yet.', class_='panel empty'),
                          tag('p', 'An AI model writes the summaries, and they can be wrong. ', {0: 'They are turned off.'}.get(

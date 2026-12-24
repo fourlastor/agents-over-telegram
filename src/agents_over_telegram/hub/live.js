@@ -6,7 +6,8 @@
 
   function say(text) {
     const note = document.querySelector('.stale');
-    text += ` This page is from ${new Date(last).toISOString().slice(11, 16)} UTC.`;
+    const time = new Date(last).toUTCString();
+    text += ` This page is from ${time.slice(5, 16)}, ${time.slice(17, 22)} UTC.`;
     if (note && note.textContent !== text) note.textContent = text;
     if (note) note.hidden = false;
   }
@@ -18,14 +19,30 @@
       || [...document.querySelectorAll('input:not([type=hidden])')].some(field => field.value !== field.defaultValue);
   }
 
+  // The rows of a list have a key. A row must never become the row of something else, because it can have a button.
+  const key = node => node.dataset?.key;
+
+  function changeRows(list, rows) {
+    const known = new Map([...list.children].map(row => [key(row), row])), wanted = new Set(rows.map(key));
+    for (const row of [...list.childNodes]) if (!wanted.has(key(row)) || known.get(key(row)) !== row) row.remove();
+    let place = list.firstChild;
+    for (const next of rows) {
+      const old = known.get(key(next));
+      if (old && old === place) place = place.nextSibling;
+      else list.insertBefore(old || next, place);
+      if (old) change(old, next);
+    }
+  }
+
   function change(old, next) {
     if (old.isEqualNode(next)) return;
-    if (old.nodeType !== next.nodeType || old.nodeName !== next.nodeName) return old.replaceWith(next);
+    if (old.nodeType !== next.nodeType || old.nodeName !== next.nodeName || key(old) !== key(next)) return old.replaceWith(next);
     if (old.nodeType !== Node.ELEMENT_NODE) return void (old.data = next.data);
     for (const {name} of [...old.attributes]) if (!next.hasAttribute(name)) old.removeAttribute(name);
     for (const {name, value} of next.attributes) if (old.getAttribute(name) !== value) old.setAttribute(name, value);
-    // What is the same at the start and at the end stays, so a new row does not touch the other rows.
     const before = [...old.childNodes], after = [...next.childNodes];
+    if (after.length && after.every(key)) return changeRows(old, after);
+    // What is the same at the start and at the end stays.
     while (before.length && after.length && before[0].isEqualNode(after[0])) before.shift(), after.shift();
     let end = null;
     while (before.length && after.length && before.at(-1).isEqualNode(after.at(-1))) end = before.pop(), after.pop();
@@ -41,14 +58,17 @@
   function show(next) {
     const focused = document.activeElement, focus = focused && focused !== document.body && name(focused);
     const top = element => element.getBoundingClientRect().top;
-    const seen = scrollY > 0 ? [...document.querySelectorAll('main li,main article,main tr,main h2')].filter(one => top(one) >= 0) : [];
-    const places = seen.slice(0, 20).map(one => [one, top(one)]);
+    const places = (scrollY > 0 ? [...document.querySelectorAll('main li,main article,main tr,main h2')] : [])
+      .map(one => [one, top(one)]).filter(([, place]) => place >= 0 && place < innerHeight);
     document.title = next.title;
     change(document.body, next.body);
-    const kept = places.find(([one]) => one.isConnected);
-    if (kept) scrollBy({top: top(kept[0]) - kept[1], behavior: 'instant'});
-    if (focus && !focused.isConnected)
-      [...document.querySelectorAll('a,button')].find(one => name(one) === focus)?.focus({preventScroll: true});
+    // The smallest move is the move of the page. A single row can go further, when the order of a list changes.
+    const moves = places.filter(([one]) => one.isConnected).map(([one, place]) => top(one) - place);
+    if (moves.length) scrollBy({top: moves.reduce((a, b) => Math.abs(b) < Math.abs(a) ? b : a), behavior: 'instant'});
+    if (focus && document.activeElement !== focused) {  // A row that moves loses the focus too.
+      const same = focused.isConnected ? focused : [...document.querySelectorAll('a,button')].find(one => name(one) === focus);
+      same?.focus({preventScroll: true});
+    }
   }
 
   async function ask() {
@@ -99,9 +119,9 @@
     history.replaceState(null, '', here);
   }
   for (const kind of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'keydown'])
-    addEventListener(kind, () => {
+    addEventListener(kind, event => {
       used = Date.now();
-      if (kind !== 'pointermove' && kind !== 'keydown') down = kind === 'pointerdown';
+      down = event.buttons > 0;  // From every event, because a menu can take the pointerup.
     }, {passive: true, capture: true});
   document.addEventListener('visibilitychange', () => document.hidden ? clearTimeout(timer) : update());
   addEventListener('online', update);
