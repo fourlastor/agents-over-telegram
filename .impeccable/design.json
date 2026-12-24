@@ -1,0 +1,917 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-24T11:43:07Z",
+  "title": "Design System: AOT hub dashboard",
+  "extensions": {
+    "colorMeta": {
+      "page": {
+        "role": "neutral",
+        "displayName": "Page",
+        "canonical": "#f1f4f7",
+        "tonalRamp": [
+          "oklch(15% 0.002 248)",
+          "oklch(27% 0.004 248)",
+          "oklch(38% 0.005 248)",
+          "oklch(50% 0.005 248)",
+          "oklch(61% 0.005 248)",
+          "oklch(73% 0.004 248)",
+          "oklch(84% 0.002 248)",
+          "oklch(95% 0.001 248)"
+        ]
+      },
+      "page-dark": {
+        "role": "neutral",
+        "displayName": "Page (dark)",
+        "canonical": "#0e1116",
+        "tonalRamp": [
+          "oklch(15% 0.005 261)",
+          "oklch(27% 0.008 261)",
+          "oklch(38% 0.010 261)",
+          "oklch(50% 0.011 261)",
+          "oklch(61% 0.011 261)",
+          "oklch(73% 0.009 261)",
+          "oklch(84% 0.005 261)",
+          "oklch(95% 0.002 261)"
+        ]
+      },
+      "card": {
+        "role": "neutral",
+        "displayName": "Card",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(15% 0.000 147)",
+          "oklch(27% 0.000 147)",
+          "oklch(38% 0.000 147)",
+          "oklch(50% 0.000 147)",
+          "oklch(61% 0.000 147)",
+          "oklch(73% 0.000 147)",
+          "oklch(84% 0.000 147)",
+          "oklch(95% 0.000 147)"
+        ]
+      },
+      "card-dark": {
+        "role": "neutral",
+        "displayName": "Card (dark)",
+        "canonical": "#191e26",
+        "tonalRamp": [
+          "oklch(15% 0.008 260)",
+          "oklch(27% 0.012 260)",
+          "oklch(38% 0.015 260)",
+          "oklch(50% 0.017 260)",
+          "oklch(61% 0.017 260)",
+          "oklch(73% 0.013 260)",
+          "oklch(84% 0.008 260)",
+          "oklch(95% 0.003 260)"
+        ]
+      },
+      "text": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#14181f",
+        "tonalRamp": [
+          "oklch(15% 0.007 262)",
+          "oklch(27% 0.011 262)",
+          "oklch(38% 0.014 262)",
+          "oklch(50% 0.015 262)",
+          "oklch(61% 0.015 262)",
+          "oklch(73% 0.011 262)",
+          "oklch(84% 0.007 262)",
+          "oklch(95% 0.003 262)"
+        ]
+      },
+      "text-dark": {
+        "role": "neutral",
+        "displayName": "Ink (dark)",
+        "canonical": "#eceff3",
+        "tonalRamp": [
+          "oklch(15% 0.003 255)",
+          "oklch(27% 0.004 255)",
+          "oklch(38% 0.006 255)",
+          "oklch(50% 0.006 255)",
+          "oklch(61% 0.006 255)",
+          "oklch(73% 0.005 255)",
+          "oklch(84% 0.003 255)",
+          "oklch(95% 0.001 255)"
+        ]
+      },
+      "soft": {
+        "role": "neutral",
+        "displayName": "Soft Ink",
+        "canonical": "#525c6a",
+        "tonalRamp": [
+          "oklch(15% 0.012 257)",
+          "oklch(27% 0.018 257)",
+          "oklch(38% 0.023 257)",
+          "oklch(50% 0.026 257)",
+          "oklch(61% 0.026 257)",
+          "oklch(73% 0.019 257)",
+          "oklch(84% 0.012 257)",
+          "oklch(95% 0.005 257)"
+        ]
+      },
+      "soft-dark": {
+        "role": "neutral",
+        "displayName": "Soft Ink (dark)",
+        "canonical": "#a4aebc",
+        "tonalRamp": [
+          "oklch(15% 0.010 257)",
+          "oklch(27% 0.016 257)",
+          "oklch(38% 0.021 257)",
+          "oklch(50% 0.023 257)",
+          "oklch(61% 0.023 257)",
+          "oklch(73% 0.017 257)",
+          "oklch(84% 0.010 257)",
+          "oklch(95% 0.005 257)"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Hairline",
+        "canonical": "#dbe1e8",
+        "tonalRamp": [
+          "oklch(15% 0.005 252)",
+          "oklch(27% 0.008 252)",
+          "oklch(38% 0.010 252)",
+          "oklch(50% 0.012 252)",
+          "oklch(61% 0.012 252)",
+          "oklch(73% 0.009 252)",
+          "oklch(84% 0.005 252)",
+          "oklch(95% 0.002 252)"
+        ]
+      },
+      "line-dark": {
+        "role": "neutral",
+        "displayName": "Hairline (dark)",
+        "canonical": "#2d3541",
+        "tonalRamp": [
+          "oklch(15% 0.011 258)",
+          "oklch(27% 0.017 258)",
+          "oklch(38% 0.022 258)",
+          "oklch(50% 0.024 258)",
+          "oklch(61% 0.024 258)",
+          "oklch(73% 0.018 258)",
+          "oklch(84% 0.011 258)",
+          "oklch(95% 0.005 258)"
+        ]
+      },
+      "field": {
+        "role": "neutral",
+        "displayName": "Field Grey",
+        "canonical": "#7d8897",
+        "tonalRamp": [
+          "oklch(15% 0.012 256)",
+          "oklch(27% 0.018 256)",
+          "oklch(38% 0.023 256)",
+          "oklch(50% 0.026 256)",
+          "oklch(61% 0.026 256)",
+          "oklch(73% 0.020 256)",
+          "oklch(84% 0.012 256)",
+          "oklch(95% 0.005 256)"
+        ]
+      },
+      "field-dark": {
+        "role": "neutral",
+        "displayName": "Field Grey (dark)",
+        "canonical": "#6d7889",
+        "tonalRamp": [
+          "oklch(15% 0.013 259)",
+          "oklch(27% 0.021 259)",
+          "oklch(38% 0.026 259)",
+          "oklch(50% 0.029 259)",
+          "oklch(61% 0.029 259)",
+          "oklch(73% 0.022 259)",
+          "oklch(84% 0.013 259)",
+          "oklch(95% 0.006 259)"
+        ]
+      },
+      "hover": {
+        "role": "neutral",
+        "displayName": "Hover",
+        "canonical": "#f7f9fb",
+        "tonalRamp": [
+          "oklch(15% 0.002 248)",
+          "oklch(27% 0.002 248)",
+          "oklch(38% 0.003 248)",
+          "oklch(50% 0.003 248)",
+          "oklch(61% 0.003 248)",
+          "oklch(73% 0.003 248)",
+          "oklch(84% 0.002 248)",
+          "oklch(95% 0.001 248)"
+        ]
+      },
+      "hover-dark": {
+        "role": "neutral",
+        "displayName": "Hover (dark)",
+        "canonical": "#1f252f",
+        "tonalRamp": [
+          "oklch(15% 0.009 261)",
+          "oklch(27% 0.015 261)",
+          "oklch(38% 0.019 261)",
+          "oklch(50% 0.021 261)",
+          "oklch(61% 0.021 261)",
+          "oklch(73% 0.016 261)",
+          "oklch(84% 0.009 261)",
+          "oklch(95% 0.004 261)"
+        ]
+      },
+      "bar": {
+        "role": "neutral",
+        "displayName": "Bar",
+        "canonical": "#14181f",
+        "tonalRamp": [
+          "oklch(15% 0.007 262)",
+          "oklch(27% 0.011 262)",
+          "oklch(38% 0.014 262)",
+          "oklch(50% 0.015 262)",
+          "oklch(61% 0.015 262)",
+          "oklch(73% 0.011 262)",
+          "oklch(84% 0.007 262)",
+          "oklch(95% 0.003 262)"
+        ]
+      },
+      "bar-dark": {
+        "role": "neutral",
+        "displayName": "Bar (dark)",
+        "canonical": "#191e26",
+        "tonalRamp": [
+          "oklch(15% 0.008 260)",
+          "oklch(27% 0.012 260)",
+          "oklch(38% 0.015 260)",
+          "oklch(50% 0.017 260)",
+          "oklch(61% 0.017 260)",
+          "oklch(73% 0.013 260)",
+          "oklch(84% 0.008 260)",
+          "oklch(95% 0.003 260)"
+        ]
+      },
+      "bar-text": {
+        "role": "neutral",
+        "displayName": "Bar Text",
+        "canonical": "#d3d9e2",
+        "tonalRamp": [
+          "oklch(15% 0.006 258)",
+          "oklch(27% 0.010 258)",
+          "oklch(38% 0.013 258)",
+          "oklch(50% 0.014 258)",
+          "oklch(61% 0.014 258)",
+          "oklch(73% 0.010 258)",
+          "oklch(84% 0.006 258)",
+          "oklch(95% 0.003 258)"
+        ]
+      },
+      "link": {
+        "role": "tertiary",
+        "displayName": "Link Blue",
+        "canonical": "#0b57b0",
+        "tonalRamp": [
+          "oklch(15% 0.071 257)",
+          "oklch(27% 0.110 257)",
+          "oklch(38% 0.142 257)",
+          "oklch(50% 0.157 257)",
+          "oklch(61% 0.157 257)",
+          "oklch(73% 0.118 257)",
+          "oklch(84% 0.071 257)",
+          "oklch(95% 0.031 257)"
+        ]
+      },
+      "link-dark": {
+        "role": "tertiary",
+        "displayName": "Link Blue (dark)",
+        "canonical": "#8cbcff",
+        "tonalRamp": [
+          "oklch(15% 0.049 257)",
+          "oklch(27% 0.076 257)",
+          "oklch(38% 0.098 257)",
+          "oklch(50% 0.109 257)",
+          "oklch(61% 0.109 257)",
+          "oklch(73% 0.082 257)",
+          "oklch(84% 0.049 257)",
+          "oklch(95% 0.022 257)"
+        ]
+      },
+      "good": {
+        "role": "tertiary",
+        "displayName": "Good Green",
+        "canonical": "#0d6b45",
+        "tonalRamp": [
+          "oklch(15% 0.046 159)",
+          "oklch(27% 0.072 159)",
+          "oklch(38% 0.092 159)",
+          "oklch(50% 0.102 159)",
+          "oklch(61% 0.102 159)",
+          "oklch(73% 0.077 159)",
+          "oklch(84% 0.046 159)",
+          "oklch(95% 0.020 159)"
+        ]
+      },
+      "good-dark": {
+        "role": "tertiary",
+        "displayName": "Good Green (dark)",
+        "canonical": "#6fd3a5",
+        "tonalRamp": [
+          "oklch(15% 0.052 162)",
+          "oklch(27% 0.081 162)",
+          "oklch(38% 0.105 162)",
+          "oklch(50% 0.116 162)",
+          "oklch(61% 0.116 162)",
+          "oklch(73% 0.087 162)",
+          "oklch(84% 0.052 162)",
+          "oklch(95% 0.023 162)"
+        ]
+      },
+      "bad": {
+        "role": "tertiary",
+        "displayName": "Bad Red",
+        "canonical": "#b3231c",
+        "tonalRamp": [
+          "oklch(15% 0.081 29)",
+          "oklch(27% 0.126 29)",
+          "oklch(38% 0.163 29)",
+          "oklch(50% 0.181 29)",
+          "oklch(61% 0.181 29)",
+          "oklch(73% 0.135 29)",
+          "oklch(84% 0.081 29)",
+          "oklch(95% 0.036 29)"
+        ]
+      },
+      "bad-dark": {
+        "role": "tertiary",
+        "displayName": "Bad Red (dark)",
+        "canonical": "#ff9a92",
+        "tonalRamp": [
+          "oklch(15% 0.055 25)",
+          "oklch(27% 0.086 25)",
+          "oklch(38% 0.110 25)",
+          "oklch(50% 0.122 25)",
+          "oklch(61% 0.122 25)",
+          "oklch(73% 0.092 25)",
+          "oklch(84% 0.055 25)",
+          "oklch(95% 0.024 25)"
+        ]
+      },
+      "danger-hover": {
+        "role": "tertiary",
+        "displayName": "Danger Hover",
+        "canonical": "#96190f",
+        "tonalRamp": [
+          "oklch(15% 0.072 30)",
+          "oklch(27% 0.113 30)",
+          "oklch(38% 0.145 30)",
+          "oklch(50% 0.161 30)",
+          "oklch(61% 0.161 30)",
+          "oklch(73% 0.121 30)",
+          "oklch(84% 0.072 30)",
+          "oklch(95% 0.032 30)"
+        ]
+      },
+      "warn": {
+        "role": "tertiary",
+        "displayName": "Warn Brown",
+        "canonical": "#7d4e00",
+        "tonalRamp": [
+          "oklch(15% 0.045 70)",
+          "oklch(27% 0.071 70)",
+          "oklch(38% 0.091 70)",
+          "oklch(50% 0.101 70)",
+          "oklch(61% 0.101 70)",
+          "oklch(73% 0.076 70)",
+          "oklch(84% 0.045 70)",
+          "oklch(95% 0.020 70)"
+        ]
+      },
+      "warn-dark": {
+        "role": "tertiary",
+        "displayName": "Warn Brown (dark)",
+        "canonical": "#f3c25b",
+        "tonalRamp": [
+          "oklch(15% 0.060 84)",
+          "oklch(27% 0.093 84)",
+          "oklch(38% 0.119 84)",
+          "oklch(50% 0.132 84)",
+          "oklch(61% 0.132 84)",
+          "oklch(73% 0.099 84)",
+          "oklch(84% 0.060 84)",
+          "oklch(95% 0.026 84)"
+        ]
+      },
+      "sign": {
+        "role": "secondary",
+        "displayName": "Sign Yellow",
+        "canonical": "#ffe28a",
+        "tonalRamp": [
+          "oklch(15% 0.051 92)",
+          "oklch(27% 0.079 92)",
+          "oklch(38% 0.101 92)",
+          "oklch(50% 0.112 92)",
+          "oklch(61% 0.112 92)",
+          "oklch(73% 0.084 92)",
+          "oklch(84% 0.051 92)",
+          "oklch(95% 0.022 92)"
+        ]
+      },
+      "sign-dark": {
+        "role": "secondary",
+        "displayName": "Sign Yellow (dark)",
+        "canonical": "#3d3210",
+        "tonalRamp": [
+          "oklch(15% 0.023 91)",
+          "oklch(27% 0.037 91)",
+          "oklch(38% 0.047 91)",
+          "oklch(50% 0.052 91)",
+          "oklch(61% 0.052 91)",
+          "oklch(73% 0.039 91)",
+          "oklch(84% 0.023 91)",
+          "oklch(95% 0.010 91)"
+        ]
+      },
+      "sign-text": {
+        "role": "secondary",
+        "displayName": "Sign Text",
+        "canonical": "#14181f",
+        "tonalRamp": [
+          "oklch(15% 0.007 262)",
+          "oklch(27% 0.011 262)",
+          "oklch(38% 0.014 262)",
+          "oklch(50% 0.015 262)",
+          "oklch(61% 0.015 262)",
+          "oklch(73% 0.011 262)",
+          "oklch(84% 0.007 262)",
+          "oklch(95% 0.003 262)"
+        ]
+      },
+      "sign-text-dark": {
+        "role": "secondary",
+        "displayName": "Sign Text (dark)",
+        "canonical": "#fff1c2",
+        "tonalRamp": [
+          "oklch(15% 0.028 93)",
+          "oklch(27% 0.044 93)",
+          "oklch(38% 0.056 93)",
+          "oklch(50% 0.062 93)",
+          "oklch(61% 0.062 93)",
+          "oklch(73% 0.047 93)",
+          "oklch(84% 0.028 93)",
+          "oklch(95% 0.012 93)"
+        ]
+      },
+      "sign-line": {
+        "role": "secondary",
+        "displayName": "Sign Line",
+        "canonical": "#e3c15c",
+        "tonalRamp": [
+          "oklch(15% 0.057 91)",
+          "oklch(27% 0.088 91)",
+          "oklch(38% 0.113 91)",
+          "oklch(50% 0.126 91)",
+          "oklch(61% 0.126 91)",
+          "oklch(73% 0.094 91)",
+          "oklch(84% 0.057 91)",
+          "oklch(95% 0.025 91)"
+        ]
+      },
+      "sign-line-dark": {
+        "role": "secondary",
+        "displayName": "Sign Line (dark)",
+        "canonical": "#66551f",
+        "tonalRamp": [
+          "oklch(15% 0.034 92)",
+          "oklch(27% 0.053 92)",
+          "oklch(38% 0.068 92)",
+          "oklch(50% 0.075 92)",
+          "oklch(61% 0.075 92)",
+          "oklch(73% 0.056 92)",
+          "oklch(84% 0.034 92)",
+          "oklch(95% 0.015 92)"
+        ]
+      },
+      "sign-mark": {
+        "role": "secondary",
+        "displayName": "Mark Yellow",
+        "canonical": "#f7cd4b",
+        "tonalRamp": [
+          "oklch(15% 0.068 91)",
+          "oklch(27% 0.105 91)",
+          "oklch(38% 0.135 91)",
+          "oklch(50% 0.150 91)",
+          "oklch(61% 0.150 91)",
+          "oklch(73% 0.113 91)",
+          "oklch(84% 0.068 91)",
+          "oklch(95% 0.030 91)"
+        ]
+      },
+      "line-0": {
+        "role": "primary",
+        "displayName": "Line Red",
+        "canonical": "#cf222b",
+        "tonalRamp": [
+          "oklch(15% 0.092 25)",
+          "oklch(27% 0.144 25)",
+          "oklch(38% 0.185 25)",
+          "oklch(50% 0.205 25)",
+          "oklch(61% 0.205 25)",
+          "oklch(73% 0.154 25)",
+          "oklch(84% 0.092 25)",
+          "oklch(95% 0.041 25)"
+        ]
+      },
+      "line-0-dark": {
+        "role": "primary",
+        "displayName": "Line Red (dark)",
+        "canonical": "#ff6a6a",
+        "tonalRamp": [
+          "oklch(15% 0.082 23)",
+          "oklch(27% 0.128 23)",
+          "oklch(38% 0.164 23)",
+          "oklch(50% 0.182 23)",
+          "oklch(61% 0.182 23)",
+          "oklch(73% 0.137 23)",
+          "oklch(84% 0.082 23)",
+          "oklch(95% 0.036 23)"
+        ]
+      },
+      "line-1": {
+        "role": "primary",
+        "displayName": "Line Green",
+        "canonical": "#00774f",
+        "tonalRamp": [
+          "oklch(15% 0.050 161)",
+          "oklch(27% 0.078 161)",
+          "oklch(38% 0.100 161)",
+          "oklch(50% 0.111 161)",
+          "oklch(61% 0.111 161)",
+          "oklch(73% 0.084 161)",
+          "oklch(84% 0.050 161)",
+          "oklch(95% 0.022 161)"
+        ]
+      },
+      "line-1-dark": {
+        "role": "primary",
+        "displayName": "Line Green (dark)",
+        "canonical": "#38c78e",
+        "tonalRamp": [
+          "oklch(15% 0.066 162)",
+          "oklch(27% 0.102 162)",
+          "oklch(38% 0.132 162)",
+          "oklch(50% 0.146 162)",
+          "oklch(61% 0.146 162)",
+          "oklch(73% 0.110 162)",
+          "oklch(84% 0.066 162)",
+          "oklch(95% 0.029 162)"
+        ]
+      },
+      "line-2": {
+        "role": "primary",
+        "displayName": "Line Blue",
+        "canonical": "#0b62b8",
+        "tonalRamp": [
+          "oklch(15% 0.070 254)",
+          "oklch(27% 0.108 254)",
+          "oklch(38% 0.139 254)",
+          "oklch(50% 0.155 254)",
+          "oklch(61% 0.155 254)",
+          "oklch(73% 0.116 254)",
+          "oklch(84% 0.070 254)",
+          "oklch(95% 0.031 254)"
+        ]
+      },
+      "line-2-dark": {
+        "role": "primary",
+        "displayName": "Line Blue (dark)",
+        "canonical": "#5caaff",
+        "tonalRamp": [
+          "oklch(15% 0.066 252)",
+          "oklch(27% 0.103 252)",
+          "oklch(38% 0.132 252)",
+          "oklch(50% 0.147 252)",
+          "oklch(61% 0.147 252)",
+          "oklch(73% 0.110 252)",
+          "oklch(84% 0.066 252)",
+          "oklch(95% 0.029 252)"
+        ]
+      },
+      "line-3": {
+        "role": "primary",
+        "displayName": "Line Purple",
+        "canonical": "#7a3cb4",
+        "tonalRamp": [
+          "oklch(15% 0.082 304)",
+          "oklch(27% 0.128 304)",
+          "oklch(38% 0.165 304)",
+          "oklch(50% 0.183 304)",
+          "oklch(61% 0.183 304)",
+          "oklch(73% 0.137 304)",
+          "oklch(84% 0.082 304)",
+          "oklch(95% 0.037 304)"
+        ]
+      },
+      "line-3-dark": {
+        "role": "primary",
+        "displayName": "Line Purple (dark)",
+        "canonical": "#bb90ff",
+        "tonalRamp": [
+          "oklch(15% 0.072 300)",
+          "oklch(27% 0.112 300)",
+          "oklch(38% 0.144 300)",
+          "oklch(50% 0.160 300)",
+          "oklch(61% 0.160 300)",
+          "oklch(73% 0.120 300)",
+          "oklch(84% 0.072 300)",
+          "oklch(95% 0.032 300)"
+        ]
+      },
+      "line-4": {
+        "role": "primary",
+        "displayName": "Line Orange",
+        "canonical": "#b04f07",
+        "tonalRamp": [
+          "oklch(15% 0.065 48)",
+          "oklch(27% 0.101 48)",
+          "oklch(38% 0.130 48)",
+          "oklch(50% 0.145 48)",
+          "oklch(61% 0.145 48)",
+          "oklch(73% 0.109 48)",
+          "oklch(84% 0.065 48)",
+          "oklch(95% 0.029 48)"
+        ]
+      },
+      "line-4-dark": {
+        "role": "primary",
+        "displayName": "Line Orange (dark)",
+        "canonical": "#f79a50",
+        "tonalRamp": [
+          "oklch(15% 0.064 57)",
+          "oklch(27% 0.100 57)",
+          "oklch(38% 0.128 57)",
+          "oklch(50% 0.142 57)",
+          "oklch(61% 0.142 57)",
+          "oklch(73% 0.107 57)",
+          "oklch(84% 0.064 57)",
+          "oklch(95% 0.028 57)"
+        ]
+      },
+      "line-5": {
+        "role": "primary",
+        "displayName": "Line Teal",
+        "canonical": "#00717c",
+        "tonalRamp": [
+          "oklch(15% 0.039 207)",
+          "oklch(27% 0.060 207)",
+          "oklch(38% 0.077 207)",
+          "oklch(50% 0.086 207)",
+          "oklch(61% 0.086 207)",
+          "oklch(73% 0.064 207)",
+          "oklch(84% 0.039 207)",
+          "oklch(95% 0.017 207)"
+        ]
+      },
+      "line-5-dark": {
+        "role": "primary",
+        "displayName": "Line Teal (dark)",
+        "canonical": "#40c4d0",
+        "tonalRamp": [
+          "oklch(15% 0.051 204)",
+          "oklch(27% 0.079 204)",
+          "oklch(38% 0.101 204)",
+          "oklch(50% 0.112 204)",
+          "oklch(61% 0.112 204)",
+          "oklch(73% 0.084 204)",
+          "oklch(84% 0.051 204)",
+          "oklch(95% 0.022 204)"
+        ]
+      },
+      "line-6": {
+        "role": "primary",
+        "displayName": "Line Pink",
+        "canonical": "#b32774",
+        "tonalRamp": [
+          "oklch(15% 0.084 352)",
+          "oklch(27% 0.131 352)",
+          "oklch(38% 0.169 352)",
+          "oklch(50% 0.187 352)",
+          "oklch(61% 0.187 352)",
+          "oklch(73% 0.141 352)",
+          "oklch(84% 0.084 352)",
+          "oklch(95% 0.037 352)"
+        ]
+      },
+      "line-6-dark": {
+        "role": "primary",
+        "displayName": "Line Pink (dark)",
+        "canonical": "#ff80bd",
+        "tonalRamp": [
+          "oklch(15% 0.075 352)",
+          "oklch(27% 0.117 352)",
+          "oklch(38% 0.151 352)",
+          "oklch(50% 0.167 352)",
+          "oklch(61% 0.167 352)",
+          "oklch(73% 0.126 352)",
+          "oklch(84% 0.075 352)",
+          "oklch(95% 0.033 352)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Page heading and project name in the band. 2rem on a phone."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Section heading and the letter in a bullet."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Name of a problem or an agent."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "All other text. A paragraph is 70ch wide at most."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Labels of fields and heads of columns."
+      }
+    },
+    "shadows": [
+      {
+        "name": "problem-line",
+        "value": "0 0 0 1px #e3c15c",
+        "purpose": "The line between two problems. It is a line, not a shadow. Dark: #66551f. In the panel for other people: #dbe1e8, dark #2d3541."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease",
+        "value": "cubic-bezier(.23,1,.32,1)",
+        "purpose": "The size of a pressed button, 0.16s."
+      },
+      {
+        "name": "press",
+        "value": "scale(.97)",
+        "purpose": "Every pressed button. Not with reduced motion."
+      },
+      {
+        "name": "colour-change",
+        "value": "0.12s ease",
+        "purpose": "Ground and border of a button."
+      },
+      {
+        "name": "page-fade",
+        "value": "0.14s",
+        "purpose": "From one page to the next, with a view transition and without a script. The bar stays in place. Not with reduced motion."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "tablet",
+        "value": "64rem"
+      },
+      {
+        "name": "phone",
+        "value": "44rem"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Plain Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "For an action in a list, and for Cancel.",
+      "html": "<button class=\"ds-btn\">Pause</button>",
+      "css": ".ds-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;font-family:\"Hanken Grotesk\",system-ui,sans-serif;font-size:1rem;line-height:1.5;font-weight:600;min-height:2.75rem;border-radius:.625rem;cursor:pointer;user-select:none;touch-action:manipulation;transition:transform .16s cubic-bezier(.23,1,.32,1),background-color .12s ease,border-color .12s ease;background:var(--card,#fff);color:var(--text,#14181f);border:1px solid var(--field,#7d8897);padding:.375rem .875rem}.ds-btn:focus-visible{outline:3px solid var(--link,#0b57b0);outline-offset:2px}.ds-btn:active{transform:scale(.97)}@media(hover:hover) and (pointer:fine){.ds-btn:hover{background:var(--hover,#f7f9fb);border-color:var(--text,#14181f)}}@media(prefers-reduced-motion:reduce){.ds-btn:active{transform:none}}"
+    },
+    {
+      "name": "Main Button",
+      "kind": "button",
+      "refersTo": "button-main",
+      "description": "For the one main action of a form.",
+      "html": "<button class=\"ds-btn-main\">Search</button>",
+      "css": ".ds-btn-main{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;font-family:\"Hanken Grotesk\",system-ui,sans-serif;font-size:1rem;line-height:1.5;font-weight:600;min-height:2.75rem;border-radius:.625rem;cursor:pointer;user-select:none;touch-action:manipulation;transition:transform .16s cubic-bezier(.23,1,.32,1),background-color .12s ease,border-color .12s ease;background:var(--text,#14181f);color:var(--page,#f1f4f7);border:1px solid var(--text,#14181f);padding:.375rem 1.5rem}.ds-btn-main:focus-visible{outline:3px solid var(--link,#0b57b0);outline-offset:2px}.ds-btn-main:active{transform:scale(.97)}@media(hover:hover) and (pointer:fine){.ds-btn-main:hover{opacity:.88}}@media(prefers-reduced-motion:reduce){.ds-btn-main:active{transform:none}}"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "Only on the page that asks again before an agent is removed.",
+      "html": "<button class=\"ds-btn-danger\">Remove planner</button>",
+      "css": ".ds-btn-danger{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;font-family:\"Hanken Grotesk\",system-ui,sans-serif;font-size:1rem;line-height:1.5;font-weight:600;min-height:2.75rem;border-radius:.625rem;cursor:pointer;user-select:none;touch-action:manipulation;transition:transform .16s cubic-bezier(.23,1,.32,1),background-color .12s ease,border-color .12s ease;background:#b3231c;color:#fff;border:1px solid #b3231c;padding:.375rem 1.5rem}.ds-btn-danger:focus-visible{outline:3px solid var(--link,#0b57b0);outline-offset:2px}.ds-btn-danger:active{transform:scale(.97)}@media(hover:hover) and (pointer:fine){.ds-btn-danger:hover{background:#96190f}}@media(prefers-reduced-motion:reduce){.ds-btn-danger:active{transform:none}}"
+    },
+    {
+      "name": "Search Field",
+      "kind": "input",
+      "refersTo": "input",
+      "description": "A field with its label above it.",
+      "html": "<label class=\"ds-field\">Words in the message<input type=\"search\"></label>",
+      "css": ".ds-field{display:grid;gap:.375rem;font-family:\"Hanken Grotesk\",system-ui,sans-serif;font-size:.875rem;font-weight:600;color:var(--text,#14181f)}.ds-field input{box-sizing:border-box;width:100%;min-height:2.75rem;padding:.375rem .875rem;font:inherit;font-size:1rem;font-weight:400;color:inherit;background:var(--card,#fff);border:1px solid var(--field,#7d8897);border-radius:.625rem;caret-color:var(--link,#0b57b0)}.ds-field input:focus-visible{outline:3px solid var(--link,#0b57b0);outline-offset:2px}"
+    },
+    {
+      "name": "Bar",
+      "kind": "nav",
+      "refersTo": "nav-item",
+      "description": "The top of every page. The yellow number counts what this person can solve.",
+      "html": "<nav class=\"ds-bar\" aria-label=\"Hub\"><b>AOT hub</b><a href=\"#\" aria-current=\"page\">Projects</a><a href=\"#\">Problems <span class=\"ds-badge\">2</span></a><a href=\"#\">Storage and limits</a></nav>",
+      "css": ".ds-bar{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem;min-height:4rem;padding-inline:1.5rem;background:var(--bar,#14181f);color:#fff;font-family:\"Hanken Grotesk\",system-ui,sans-serif;font-size:1rem;line-height:1.5}.ds-bar b{font-size:1.25rem;font-weight:800;margin-right:1.5rem;white-space:nowrap}.ds-bar a{display:flex;align-items:center;gap:.5rem;box-sizing:border-box;min-height:2.5rem;padding:.25rem 1rem;border-radius:2rem;color:#d3d9e2;font-weight:600;text-decoration:none;white-space:nowrap}.ds-bar a[aria-current]{background:#fff;color:#14181f}.ds-bar a:focus-visible{outline:3px solid #fff;outline-offset:2px}@media(hover:hover) and (pointer:fine){.ds-bar a:not([aria-current]):hover{background:rgb(255 255 255/.16);color:#fff}}.ds-badge{box-sizing:border-box;min-width:1.5rem;padding:0 .5rem;border-radius:1rem;background:#f7cd4b;color:#14181f;font-size:.875rem;font-weight:700;text-align:center;font-variant-numeric:tabular-nums}"
+    },
+    {
+      "name": "Project Band",
+      "kind": "nav",
+      "refersTo": "bullet",
+      "description": "The top of each page of a project, in the colour of its line.",
+      "html": "<div class=\"ds-line ds-band\"><div class=\"ds-band-name\"><span class=\"ds-bullet\" aria-hidden=\"true\">W</span><strong>website</strong></div><nav class=\"ds-tabs\" aria-label=\"Project\"><a href=\"#\" aria-current=\"page\">Agents</a><a href=\"#\">Sessions</a><a href=\"#\">Messages</a><a href=\"#\">Summaries</a></nav></div>",
+      "css": ".ds-line{--ds-band:#00774f;--ds-track:#00774f}@media(prefers-color-scheme:dark){.ds-line{--ds-track:#38c78e}}.ds-band{background:var(--ds-band);color:#fff;padding:1.75rem 1.5rem 1rem;font-family:\"Hanken Grotesk\",system-ui,sans-serif;font-size:1rem;line-height:1.5}.ds-band-name{display:flex;align-items:center;gap:1rem}.ds-band-name strong{font-size:2.75rem;font-weight:800;line-height:1.1;letter-spacing:-.025em}.ds-bullet{flex:none;display:grid;place-items:center;width:2.75rem;height:2.75rem;border-radius:.625rem;background:#fff;color:var(--ds-band);font-size:1.375rem;font-weight:800;line-height:1}.ds-tabs{display:flex;flex-wrap:wrap;gap:.25rem;margin:1.25rem 0 0 -1rem}.ds-tabs a{display:flex;align-items:center;gap:.5rem;box-sizing:border-box;min-height:2.5rem;padding:.25rem 1rem;border-radius:2rem;color:#fff;font-weight:600;text-decoration:none;white-space:nowrap}.ds-tabs a[aria-current]{background:#fff;color:#14181f}.ds-tabs a:focus-visible{outline:3px solid #fff;outline-offset:2px}@media(hover:hover) and (pointer:fine){.ds-tabs a:not([aria-current]):hover{background:rgb(255 255 255/.16);color:#fff}}"
+    },
+    {
+      "name": "Yellow Problem Panel",
+      "kind": "card",
+      "refersTo": "sign-panel",
+      "description": "Problems that this person can solve, each with its next step.",
+      "html": "<ul class=\"ds-signs\"><li><span class=\"ds-mark\"><svg viewBox=\"0 0 14 14\" width=\"14\" height=\"14\" aria-hidden=\"true\"><path d=\"M7 2.5v5M7 11v.01\"/></svg></span><div><b>translator waits for your approval</b><p>Write /agents to the hub bot in Telegram.</p><p class=\"ds-where\">Project: documentation</p></div></li><li><span class=\"ds-mark\"><svg viewBox=\"0 0 14 14\" width=\"14\" height=\"14\" aria-hidden=\"true\"><path d=\"M5 3v8M9 3v8\"/></svg></span><div><a href=\"#\"><b>builder and tester are paused</b></a><p>An owner paused this exchange. To resume it, write /exchanges to the hub bot in Telegram.</p><p class=\"ds-where\">Project: website</p></div></li></ul>",
+      "css": ".ds-signs{list-style:none;margin:0;padding:0;border-radius:.875rem;overflow:hidden;background:var(--sign,#ffe28a);color:var(--sign-text,#14181f);font-family:\"Hanken Grotesk\",system-ui,sans-serif;font-size:1rem;line-height:1.5}.ds-signs li{display:flex;gap:1rem;padding:1.125rem 1.5rem;box-shadow:0 0 0 1px var(--sign-line,#e3c15c)}.ds-signs p{margin:0;max-width:70ch}.ds-signs b{display:block;font-size:1.125rem;font-weight:700;line-height:1.35}.ds-signs a{color:inherit;text-underline-offset:.18em;text-decoration-thickness:1px}.ds-signs a:focus-visible{outline:3px solid var(--link,#0b57b0);outline-offset:2px}.ds-signs .ds-where{font-size:.875rem;margin-top:.25rem}.ds-signs .ds-mark{flex:none;display:grid;place-items:center;width:1.625rem;height:1.625rem;border-radius:.4375rem;background:var(--sign-icon,#14181f);color:var(--sign,#ffe28a)}svg{display:block;flex:none;fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}"
+    },
+    {
+      "name": "Other People Panel",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "Problems that other people can solve. The same layout, without yellow.",
+      "html": "<ul class=\"ds-others\"><li><span class=\"ds-mark\"><svg viewBox=\"0 0 14 14\" width=\"14\" height=\"14\" aria-hidden=\"true\"><path d=\"M3 3l8 8M11 3l-8 8\"/></svg></span><div><a href=\"#\"><b>android is offline</b></a><p>It is the coordinator of Example. The hub saw it 2 hours ago. Example can start it.</p><p class=\"ds-where\">Project: mobile-app</p></div></li></ul>",
+      "css": ".ds-others{list-style:none;margin:0;padding:0;border-radius:.875rem;overflow:hidden;background:var(--card,#fff);color:var(--text,#14181f);font-family:\"Hanken Grotesk\",system-ui,sans-serif;font-size:1rem;line-height:1.5}.ds-others li{display:flex;gap:1rem;padding:1.125rem 1.5rem;box-shadow:0 0 0 1px var(--line,#dbe1e8)}.ds-others p{margin:0;max-width:70ch}.ds-others b{display:block;font-size:1.125rem;font-weight:700;line-height:1.35}.ds-others a{color:inherit;text-underline-offset:.18em;text-decoration-thickness:1px}.ds-others a:focus-visible{outline:3px solid var(--link,#0b57b0);outline-offset:2px}.ds-others .ds-where{font-size:.875rem;margin-top:.25rem}.ds-others .ds-mark{flex:none;display:grid;place-items:center;width:1.625rem;height:1.625rem;border-radius:.4375rem;background:var(--soft,#525c6a);color:var(--card,#fff)}svg{display:block;flex:none;fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}"
+    },
+    {
+      "name": "Project Line",
+      "kind": "custom",
+      "refersTo": "pause-mark",
+      "description": "The signature component: agents as stations, a dashed ring for offline, a gap for a paused exchange.",
+      "html": "<ol class=\"ds-line ds-stations\"><li>planner <small>coordinator</small></li><li class=\"ds-cut\">builder<span class=\"ds-pause\" role=\"img\" aria-label=\"The exchange with the next agent is paused.\"><svg viewBox=\"0 0 14 14\" width=\"14\" height=\"14\" aria-hidden=\"true\"><path d=\"M5 3v8M9 3v8\"/></svg></span></li><li>tester</li><li class=\"ds-off\">writer <small>offline</small></li><li class=\"ds-more\">4 more</li></ol>",
+      "css": ".ds-line{--ds-band:#00774f;--ds-track:#00774f}@media(prefers-color-scheme:dark){.ds-line{--ds-track:#38c78e}}.ds-stations{list-style:none;margin:0;padding:1.375rem 1.5rem;border-radius:.875rem;background:var(--card,#fff);color:var(--text,#14181f);display:grid;grid-template-columns:repeat(5,minmax(0,1fr));font-family:\"Hanken Grotesk\",system-ui,sans-serif;}.ds-stations li{position:relative;padding:2.25rem .25rem 0;text-align:center;font-weight:600;font-size:.9375rem;line-height:1.3;overflow-wrap:anywhere}.ds-stations small{display:block;font-size:.8125rem;font-weight:400;color:var(--soft,#525c6a)}.ds-stations li::before{content:\"\";position:absolute;left:50%;top:.625rem;width:100%;height:.5rem;background:var(--ds-track)}.ds-stations li:last-child::before{display:none}.ds-stations .ds-cut::before{background:linear-gradient(90deg,var(--ds-track) 32%,transparent 32% 68%,var(--ds-track) 68%)}.ds-stations li::after{content:\"\";box-sizing:border-box;position:absolute;z-index:1;left:50%;top:0;width:1.75rem;height:1.75rem;margin-left:-.875rem;border:.375rem solid var(--ds-track);border-radius:50%;background:var(--card,#fff)}.ds-stations .ds-off::after{border:.1875rem dashed var(--field,#7d8897)}.ds-stations .ds-more::after{border-radius:.5rem;border-width:.25rem}.ds-pause{position:absolute;z-index:2;left:100%;top:.0625rem;margin-left:-.8125rem;display:grid;place-items:center;width:1.625rem;height:1.625rem;border-radius:.4375rem;background:#f7cd4b;color:#14181f}svg{display:block;flex:none;fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Metro Map",
+    "overview": "The dashboard is a metro map. Each project is a line with its own colour. The agents of the project are the stations on that line. A solid ring is an agent that is online, and a dashed ring is an agent that is offline. A gap with a pause sign is a paused exchange between the two agents beside it.\n\nThe first page answers one question: \"Does something need me?\". The heading gives the answer, for example \"2 things need you\" or \"Nothing needs you\". A yellow panel below it shows each problem and the next step. The projects come after that.\n\nThe pages are flat, with strong colours on a pale or dark ground. They contain no scripts, no pictures and nothing from other sites. The same HTML works on a phone and on a computer, in light and in dark colours.",
+    "keyCharacteristics": [
+      "One colour for each project, on its letter, its line and the top of its pages.",
+      "Yellow panels only for what this person can solve.",
+      "Lines 0.5rem thick, with ring stations.",
+      "One typeface in heavy weights, served by the hub.",
+      "White panels without shadows."
+    ],
+    "rules": [
+      {
+        "name": "The Yellow Rule",
+        "body": "A yellow panel and the yellow number show only problems that this person can solve. Problems that other people can solve are in a card-coloured panel with grey marks. The pause sign on a line is yellow for every paused exchange, also when another person must resume it.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two Colours Rule",
+        "body": "Each line has two CSS variables. Use `--band` behind white text: it stays the same in dark. Use `--track` for lines, rings and arrows on a panel: it is brighter in dark.",
+        "section": "colors"
+      },
+      {
+        "name": "The Word Rule",
+        "body": "Colour never shows a state alone. Each state also has a word, and most have a shape: \"offline\" and a dashed ring, \"paused\" and a gap with a sign. This matters most for red, because a project can have a red line without a problem.",
+        "section": "colors"
+      },
+      {
+        "name": "The One Typeface Rule",
+        "body": "Show importance with weight and size, not with another typeface. Numbers in tables, times and totals use `tabular-nums`, so that digits have equal width.",
+        "section": "typography"
+      },
+      {
+        "name": "The Same Functions Rule",
+        "body": "A phone shows the same content and the same buttons as a computer. Only the arrangement changes.",
+        "section": "layout"
+      },
+      {
+        "name": "The Flat Rule",
+        "body": "Do not lift a panel or a button with a shadow. Use Card on Page, or a 1px line.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** say first if something needs this person, then show everything else.",
+      "**Do** give each problem a sentence with the next step, in plain words.",
+      "**Do** use a class for every colour and size. The content security policy blocks a `style` attribute.",
+      "**Do** build HTML with `tag()`, `link()` and `join()`. They escape all text that is not already `Markup`.",
+      "**Do** add a light and a dark value for each new colour, and check the contrast of both: 4.5:1 for text, 3:1 for borders of fields.",
+      "**Do** use the class from `line()` on a parent, then `--band` or `--track` inside it.",
+      "**Do** put a word beside every sign, ring and colour that shows a state. Use `hidden()` when only a screen reader needs the word.",
+      "**Do** test long names, a project with no agents, one agent and more than six agents, and a width of 320px."
+    ],
+    "donts": [
+      "**Don't** use a yellow panel for success, for decoration, or for a problem that another person must solve.",
+      "**Don't** put white text on `--track`. In dark it is too bright. Use `--band`.",
+      "**Don't** add a script, a picture, a typeface or a style sheet from another site.",
+      "**Don't** make a page that needs a script to work.",
+      "**Don't** draw a gap in a line for anything except a paused exchange.",
+      "**Don't** add shadows, gradients as decoration, or glass effects. The gradients in the code only cut the gap into a line.",
+      "**Don't** put text from an agent into `Markup()`.",
+      "**Don't** put a danger button in a list. A list has a plain button that opens a page to confirm."
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "b30580ba94f8ff2b7d20db85aa1887126ceebe629f6a585596f69ae6c777da73"
+  }
+}

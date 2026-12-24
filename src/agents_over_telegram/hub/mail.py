@@ -21,9 +21,9 @@ MAX_IDS = 100
 # A fetch stops before this many characters of messages, but always returns at least one.
 FETCH_SIZE = 1_000_000
 
-_NOT_PAUSED = 'NOT EXISTS (SELECT 1 FROM exchanges e WHERE e.pair=m.pair AND e.paused IS NOT NULL)'
+NOT_PAUSED = 'NOT EXISTS (SELECT 1 FROM exchanges e WHERE e.pair=m.pair AND e.paused IS NOT NULL)'
 _WAITING = ("FROM deliveries d JOIN messages m ON m.seq=d.seq WHERE d.receiver=? AND d.status='queued' "
-            f'AND d.created>=? AND d.lease_until<=? AND {_NOT_PAUSED}')
+            f'AND d.created>=? AND d.lease_until<=? AND {NOT_PAUSED}')
 
 
 def expire(db, now: float) -> None:

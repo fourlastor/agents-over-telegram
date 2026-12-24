@@ -21,8 +21,9 @@ from urllib.parse import parse_qsl, urlencode
 
 from . import HubError, updates
 from .identity import is_id
-from .mail import DAY, HOUR
-from .pages import POLICY, Markup, ago, count, form, link, moment, page, row, size, table, tag
+from .mail import DAY, HOUR, NOT_PAUSED
+from .pages import (FONT, FONT_PATH, POLICY, Markup, ago, bullet, count, form, hidden, icon, join, line, link, mark, moment,
+                    page, size, table, tag)
 from .store import ONLINE_SECONDS, SETTINGS, Store
 
 LOG = logging.getLogger(__name__)
@@ -37,11 +38,13 @@ PREVIEW = 600
 LATE_SECONDS = HOUR
 RECENT_DAYS = 7
 LOW_SPACE = 1_000_000_000
+STATIONS = 6
 
 _MINE = '{} IN (SELECT project FROM members WHERE user=:user)'
-_STATUS = {'queued': ('waiting', 'warn'), 'received': ('received', ''), 'handled': ('handled', 'good'),
+_STATUS = {'queued': ('waiting', 'soft'), 'received': ('received', ''), 'handled': ('handled', 'good'),
            'expired': ('expired', 'bad'), 'withdrawn': ('withdrawn', 'soft')}
-_DONE = {'paused': 'The exchange is paused. To resume it, write /exchanges to the hub bot in Telegram.',
+_RESUME = 'To resume it, write /exchanges to the hub bot in Telegram.'
+_DONE = {'paused': f'The exchange is paused. {_RESUME}',
          'removed': 'The agent was removed.'}
 _PROBLEMS = {
     'not_found': (404, 'Not found', 'This page does not exist, or you cannot see it.'),
@@ -120,7 +123,7 @@ def form_token(secret: str) -> str:
 
 def projects(db, user: str, now: float) -> list[dict]:
     return [dict(found) for found in db.execute(
-        'SELECT p.id, p.name, l.name AS lead, '
+        'SELECT p.id, p.name, p.rowid AS number, l.name AS lead, '
         '(SELECT count(*) FROM agents WHERE project=p.id AND removed IS NULL) AS agents, '
         '(SELECT count(*) FROM agents WHERE project=p.id AND removed IS NULL AND seen>=:online) AS online, '
         '(SELECT count(*) FROM messages WHERE project=p.id AND arrived>:day) AS messages '
@@ -129,7 +132,7 @@ def projects(db, user: str, now: float) -> list[dict]:
 
 
 def one_project(db, user: str, project: str) -> dict:
-    found = db.execute(f'SELECT p.id, p.name FROM projects p WHERE p.id=:id AND {_MINE.format("p.id")}',
+    found = db.execute(f'SELECT p.id, p.name, p.rowid AS number FROM projects p WHERE p.id=:id AND {_MINE.format("p.id")}',
                        {'user': user, 'id': project}).fetchone()
     if found is None:
         raise HubError('not_found')
@@ -145,10 +148,13 @@ def agents(db, user: str, now: float, project: str | None = None) -> dict[str, d
                 'ORDER BY a.name', {'user': user, 'project': project})}
 
 
-def exchanges(db, known: dict, now: float) -> list[dict]:
-    """Paused exchanges first, then those of the last 24 hours. ``known`` are the agents that the owner may see."""
+def exchanges(db, known: dict, now: float, *, only_paused: bool = False) -> list[dict]:
+    """Paused exchanges first, then those of the last 24 hours. ``known`` are the agents that the owner may see.
+
+    To count the messages of a day is slow, so a page that needs only the paused exchanges must say so.
+    """
     paused = {found['pair']: found for found in db.execute('SELECT * FROM exchanges WHERE paused IS NOT NULL')}
-    recent = {found['pair']: found['n'] for found in db.execute(
+    recent = {} if only_paused else {found['pair']: found['n'] for found in db.execute(
         'SELECT pair, count(*) AS n FROM messages WHERE arrived>? GROUP BY pair ORDER BY n DESC', (now - DAY,))}
     answer = []
     for both in [*paused, *(both for both in recent if both not in paused)]:
@@ -219,42 +225,79 @@ def one_message(db, user: str, message: str) -> dict:
     return dict(found)
 
 
-def problems(db, user: str, known: dict, now: float) -> list[tuple[str, Markup]]:
-    """What needs a person, with the project."""
+def problems(db, user: dict, known: dict, now: float) -> list[dict]:
+    """What is wrong, first what this owner can solve (``mine``). ``target`` is the place in the project that shows more.
+
+    ``past`` is what nobody can solve any more, so it does not count as something that needs a person.
+    """
     answer = []
-    for found in db.execute("SELECT r.name, p.name AS project FROM requests r JOIN projects p ON p.id=r.project WHERE "
-                            "r.user=? AND r.status='waiting' AND r.expires>? ORDER BY r.created", (user, now)):
-        answer.append((found['project'], tag('span', tag('b', found['name']), ' waits for your approval. Write /agents to the '
-                                             'hub bot in Telegram.')))
-    for exchange in exchanges(db, known, now):
-        if exchange['paused']:
-            first, second = (known[agent] for agent in exchange['agents'])
-            why = 'reached the daily limit' if exchange['reason'] == 'daily_limit' else 'was paused by an owner'
-            answer.append((first['project_name'], tag('span', tag('b', f"{first['name']} and {second['name']}"), f': the exchange {why}. '
-                                                      'To resume it, write /exchanges to the hub bot in Telegram.')))
-    for found in db.execute(
-            'SELECT r.name, r.current, r.holder, r.user, p.name AS project FROM roles r JOIN projects p ON p.id=r.project '
-            f'WHERE {_MINE.format("r.project")} ORDER BY p.name, r.name', {'user': user}):
+
+    def add(icon: str, project: str, title: str, text: str, target: str | None = '', *, mine: bool = True, past: bool = False):
+        answer.append({'icon': icon, 'project': project, 'title': title, 'text': text, 'target': target, 'mine': mine, 'past': past})
+
+    for found in db.execute("SELECT name, project FROM requests WHERE user=? AND status='waiting' AND expires>? ORDER BY created",
+                            (user['id'], now)):
+        add('alert', found['project'], f"{found['name']} waits for your approval", 'Write /agents to the hub bot in Telegram.', None)
+    for exchange in exchanges(db, known, now, only_paused=True):
+        first, second = (known[agent] for agent in exchange['agents'])
+        mine = user['id'] in (first['user'], second['user'])
+        why = 'They reached the daily limit.' if exchange['reason'] == 'daily_limit' else 'An owner paused this exchange.'
+        add('pause', first['project'], f"{first['name']} and {second['name']} are paused" if first['id'] != second['id'] else
+            f"The sessions of {first['name']} are paused", f'{why} ' + (_RESUME if mine else ' or '.join(
+                sorted({first['owner'], second['owner']})) + ' can resume it.'), '#exchanges', mine=mine)
+    for found in db.execute(f'SELECT r.current, r.user, r.project, p.lead FROM roles r JOIN projects p ON p.id=r.project WHERE '
+                            f'{_MINE.format("r.project")} ORDER BY p.name, r.name', {'user': user['id']}):
         current = known.get(found['current'])
         if current and not current['online']:
+            starts, chooses = current['user'] == user['id'], (found['user'] or found['lead']) == user['id']
+            step = ('Start it on its computer' + (', or choose another one with /coordinators in Telegram.' if chooses else '.')
+                    if starts else f"Ask {current['owner']} to start it, or choose another one with /coordinators in Telegram."
+                    if chooses else f"{current['owner']} can start it.")
             role = f"the coordinator of {current['owner']}" if found['user'] else 'the project coordinator'
-            answer.append((found['project'], tag('span', tag('b', current['name']), f" is {role}, but it is offline. " + (
-                                                 f"The hub saw it {ago(current['seen'], now)}." if current['seen'] else 'It was never online.'))))
-    for found in db.execute('SELECT p.name, (SELECT error FROM updates WHERE project=p.id ORDER BY id DESC LIMIT 1) AS error FROM '
-                            f'schedule s JOIN projects p ON p.id=s.project WHERE s.failing AND {_MINE.format("p.id")}', {'user': user}):
-        answer.append((found['name'], tag('span', tag('b', 'The summary does not work'), f": {updates.reason(found['error'])}.")))
-    for status, since, words in (('queued', None, 'waiting for more than one hour'),
-                                 ('expired', now - RECENT_DAYS * DAY, f'expired in the last {RECENT_DAYS} days')):
+            seen = f"The hub saw it {ago(current['seen'], now)}." if current['seen'] else 'It was never online.'
+            add('away', found['project'], f"{current['name']} is offline", f'It is {role}. {seen} {step}', mine=starts or chooses)
+    for found in db.execute('SELECT s.project, (SELECT error FROM updates WHERE project=s.project ORDER BY id DESC LIMIT 1) AS error '
+                            f'FROM schedule s WHERE s.failing AND {_MINE.format("s.project")}', {'user': user['id']}):
+        reason = updates.reason(found['error'])
+        add('alert', found['project'], 'The summary does not work', f'{reason[:1].upper()}{reason[1:]}. ' + (
+            'To test a model, run aot hub updates --model PROVIDER/MODEL on the computer of the hub.' if user['operator'] else
+            'The operator of the hub can repair it.'), '/updates', mine=bool(user['operator']))
+    for status, since, one, many, step in (
+            ('queued', None, 'It has waited for more than one hour.', 'They have waited for more than one hour.',
+             'Check that the agent is running.'),
+            ('expired', now - RECENT_DAYS * DAY, f'It expired in the last {RECENT_DAYS} days.',
+             f'They expired in the last {RECENT_DAYS} days.', 'If this is still important, ask the sender to send it again.')):
         for found in db.execute(
                 'SELECT d.receiver, count(*) AS n FROM deliveries d JOIN messages m ON m.seq=d.seq WHERE d.status=:status '
                 f'AND {_MINE.format("m.project")} AND (:since IS NULL OR d.changed>:since) AND (:since IS NOT NULL OR '
-                'm.arrived<:late) GROUP BY d.receiver ORDER BY n DESC',
-                {'user': user, 'status': status, 'since': since, 'late': now - LATE_SECONDS}):
+                f'm.arrived<:late AND {NOT_PAUSED}) GROUP BY d.receiver ORDER BY n DESC',
+                {'user': user['id'], 'status': status, 'since': since, 'late': now - LATE_SECONDS}):
             receiver = known.get(found['receiver'])
             if receiver:
-                answer.append((receiver['project_name'], tag('span', tag('b', receiver['name']), ': '
-                                                             f"{count(found['n'], 'message')} {words}.")))
-    return answer
+                mine, past = receiver['user'] == user['id'], status == 'expired'
+                add('clock', receiver['project'], f"{receiver['name']} did not get {count(found['n'], 'message')}",
+                    f"{one if found['n'] == 1 else many} {step if mine or past else receiver['owner'] + ' can check the agent.'}",
+                    '/messages?' + urlencode({'agent': receiver['id']}), mine=mine and not past, past=past)
+    return sorted(answer, key=lambda problem: not problem['mine'])
+
+
+def stations(members: list[dict], first: set, paused: set) -> tuple[list[tuple[dict, bool]], int, int]:
+    """The agents of a project in the order of its line, how many there is no room for, and how many pauses the line cannot show.
+
+    Agents with a paused exchange are neighbours when that is possible, and ``True`` means a gap after the agent.
+    """
+    line: list[dict] = []
+    waiting = sorted(members, key=lambda agent: (agent['id'] not in first, agent['name']))
+    while waiting:
+        after = next((agent for agent in waiting if line and frozenset((line[-1]['id'], agent['id'])) in paused), waiting[0])
+        waiting.remove(after)
+        line.append(after)
+    if len(line) > STATIONS:
+        stopped = set().union(*paused)
+        kept = {agent['id'] for agent in sorted(line, key=lambda agent: (agent['id'] not in stopped, agent['id'] not in first))[:STATIONS - 1]}
+        line = [agent for agent in line if agent['id'] in kept]
+    shown = [(agent, bool(after) and frozenset((agent['id'], after['id'])) in paused) for agent, after in zip(line, [*line[1:], None])]
+    return shown, len(members) - len(line), len(paused) - sum(gap for _, gap in shown)
 
 
 # --- Pages --------------------------------------------------------------------
@@ -265,44 +308,98 @@ class _Visit:
     def __init__(self, store: Store, db, user: dict, secret: str, query: dict):
         self.store, self.db, self.user, self.query = store, db, user, query
         self.token, self.now = form_token(secret), store.clock()
+        self.known = agents(db, user['id'], self.now)
+        self.projects = {project['id']: project for project in projects(db, user['id'], self.now)}
+        self.problems = problems(db, user, self.known, self.now)
+        if user['operator'] and shutil.disk_usage(store.path.parent).free < LOW_SPACE:
+            self.problems.insert(0, {'icon': 'alert', 'project': None, 'title': 'The disk of the hub is almost full', 'target': None,
+                                     'text': f'Less than {size(LOW_SPACE)} is left. Make some space on its computer.', 'mine': True, 'past': False})
+        self.mine = [problem for problem in self.problems if problem['mine']]
 
-    def page(self, title: str, *content, here: str = '') -> bytes:
-        menu = tag('header', [link(ROOT + path, name, aria_current='page' if here == name else None)
-                              for path, name in (('', 'Projects'), ('/problems', 'Problems'), ('/storage', 'Storage and limits'))],
-                   self.form('/sign-out', f"Sign out {self.user['name']}", {}))
+    def page(self, title: str, *content, here: str = '', project: dict | None = None, tab: str = '') -> bytes:
+        """``title`` is also the heading, except on a page of a project, which has its name and its tabs on top."""
+        number = len(self.mine)
+        places = [link(ROOT + path, name, tag('span', number, class_='badge number') if name == 'Problems' and number else None,
+                       aria_current='page' if here == name else None)
+                  for path, name in (('', 'Projects'), ('/problems', 'Problems'), ('/storage', 'Storage and limits'))]
+        top = [tag('header', tag('b', 'AOT hub'), tag('nav', places, aria_label='Hub'),
+                   self.form('/sign-out', f"Sign out {self.user['name']}", {}), class_='bar')]
+        if project:
+            base = f"{ROOT}/project/{project['id']}"
+            tabs = [link(base + path, name, aria_current='page' if tab == name else None)
+                    for path, name in (('', 'Agents'), ('/sessions', 'Sessions'), ('/messages', 'Messages'), ('/updates', 'Summaries'))]
+            top.append(tag('div', tag('div', bullet(project['name']), tag('h1', project['name'])),
+                           tag('nav', tabs, class_='tabs', aria_label='Project'), class_=f"band {line(project['number'])}"))
+            content = [tag('div', *content, class_=line(project['number']))]
         done = _DONE.get(self.query.get('done', ''))
-        return page(title, tag('p', done, class_='notice', role='status') if done else None, *content, menu=menu)
+        return page(title, tag('p', icon('check', 20), done, class_='notice', role='status') if done else None,
+                    None if project else tag('h1', title), *content, top=join(*top))
 
     def form(self, target: str, label: str, fields: dict, **kwargs):
         return form(ROOT + target, label, {'token': self.token, **fields}, **kwargs)
 
+    def _signs(self, shown: list[dict], *, class_: str = 'signs') -> Markup:
+        parts = []
+        for problem in shown:
+            project = self.projects.get(problem['project'])
+            title = tag('b', problem['title'])
+            if project and problem['target'] is not None:
+                title = link(f"{ROOT}/project/{project['id']}{problem['target']}", title)
+            parts.append(tag('li', mark(problem['icon']), tag('div', title, tag('p', problem['text']),
+                                                              tag('p', 'Project: ', project['name'], class_='where') if project else None)))
+        return tag('ul', parts, class_=class_)
+
+    def _line(self, project: dict, paused: set, first: dict) -> Markup:
+        members = [agent for agent in self.known.values() if agent['project'] == project['id'] and agent['removed'] is None]
+        if not members:
+            return tag('p', 'No agents yet.', class_='soft nobody')
+        shown, more, unseen = stations(members, set(first), {pair for pair in paused if pair <= {agent['id'] for agent in members}})
+        parts = []
+        for agent, gap in shown:
+            words = [first.get(agent['id']), None if agent['online'] else 'offline']
+            parts.append(tag('li', tag('span', agent['name']), ' ', tag('small', ', '.join(word for word in words if word)),
+                             [mark('pause'), tag('span', 'paused', class_='cause', aria_hidden='true'),
+                              hidden(' The exchange with the next agent is paused.')] if gap else None,
+                             class_=' '.join(name for name, on in (('off', not agent['online']), ('cut', gap)) if on) or None))
+        if more:
+            parts.append(tag('li', f'{more} more', class_='more'))
+        cuts = sum(gap for _, gap in shown)
+        return tag('div', tag('ol', parts, class_='stations'), tag(
+            'p', mark('pause'), f"{unseen} {'more ' if cuts else ''}paused exchange{'' if unseen == 1 else 's'}", class_='unseen')
+            if unseen else None, class_='track')
+
     def home(self) -> bytes:
-        found = projects(self.db, self.user['id'], self.now)
-        open_problems = len(problems(self.db, self.user['id'], agents(self.db, self.user['id'], self.now), self.now))
+        number, most = len(self.mine), 4
+        others = sum(not problem['mine'] and not problem['past'] for problem in self.problems)
+        paused = {frozenset(exchange['agents']) for exchange in exchanges(self.db, self.known, self.now, only_paused=True)}
+        first = {role['current']: 'coordinator' if role['user'] else 'project coordinator'
+                 for role in self.db.execute('SELECT current, user FROM roles ORDER BY user DESC')}
+        rows = [tag('li', tag('div', bullet(project['name']), tag(
+            'div', link(f"{ROOT}/project/{project['id']}", project['name']), tag('span', 'Lead: ', project['lead'], class_='soft small')),
+            class_='name'), self._line(project, paused, first),
+            tag('div', tag('b', f"{project['messages']:,}"), tag(
+                'span', 'message' if project['messages'] == 1 else 'messages', ' in 24 hours', class_='soft small'), class_='total number'),
+            class_=line(project['number'])) for project in self.projects.values()]
         return self.page(
-            'Projects',
-            tag('p', link(ROOT + '/problems', count(open_problems, 'problem')), ' to look at.') if open_problems else
-            tag('p', 'No problems.', class_='good'),
-            table(('Project', 'Agents', 'Messages in 24 hours', 'Lead'), [
-                row(link(f"{ROOT}/project/{project['id']}", project['name']),
-                    f"{project['online']} of {project['agents']} online", f"{project['messages']:,}", project['lead'])
-                for project in found]) if found else tag('p', 'You are not in a project yet.'), here='Projects')
+            f"{count(number, 'thing needs', 'things need')} you" if number else 'Nothing needs you',
+            self._signs(self.mine[:most]) if number else
+            None if others else tag('p', 'No problems in your projects.', class_='lead'),
+            tag('p', link(ROOT + '/problems', f'Show all {len(self.problems)} problems' if number > most else
+                          f"{count(others, 'problem')} that other people can solve"), class_='note') if number > most or others else None,
+            tag('h2', 'Projects'), tag('ul', rows, class_='projects') if rows else tag('p', 'You are not in a project yet.', class_='panel empty'),
+            here='Projects')
 
-    def problems(self) -> bytes:
-        found = problems(self.db, self.user['id'], agents(self.db, self.user['id'], self.now), self.now)
-        if self.user['operator'] and shutil.disk_usage(self.store.path.parent).free < LOW_SPACE:
-            found.insert(0, ('all', tag('span', tag('b', 'The disk of the hub is almost full.'))))
-        return self.page('Problems', table(('Project', 'Problem'), [row(*problem) for problem in found]) if found else
-                         tag('p', 'There are no problems.', class_='good'), here='Problems')
-
-    def _tabs(self, project: dict, here: str):
-        base = f"{ROOT}/project/{project['id']}"
-        return tag('p', [[link(base + path, name, aria_current='page' if here == name else None), ' \u2002 ']
-                         for path, name in (('', 'Agents'), ('/sessions', 'Sessions'), ('/messages', 'Messages'), ('/updates', 'Summaries'))])
+    def all_problems(self) -> bytes:
+        others = [problem for problem in self.problems if not problem['mine'] and not problem['past']]
+        past = [problem for problem in self.problems if problem['past']]
+        return self.page('Problems', self._signs(self.mine) if self.mine else
+                         tag('p', 'Nothing needs you.' if self.problems else 'There are no problems.', class_='lead'),
+                         [tag('h2', 'Other people can solve these'), self._signs(others, class_='signs others')] if others else None,
+                         [tag('h2', 'Messages that expired'), self._signs(past, class_='signs others')] if past else None,
+                         here='Problems')
 
     def project(self, project: str) -> bytes:
         found = one_project(self.db, self.user['id'], project)
-        known = agents(self.db, self.user['id'], self.now, project)
         roles: dict = {}
         for role in self.db.execute('SELECT * FROM roles WHERE project=?', (project,)):
             title = 'coordinator' if role['user'] else 'project coordinator'  # A coordinator belongs to the agent's owner.
@@ -316,55 +413,78 @@ class _Visit:
             "SELECT d.receiver, min(m.arrived) AS oldest FROM deliveries d JOIN messages m ON m.seq=d.seq WHERE d.status IN "
             "('queued', 'received') GROUP BY d.receiver")}
         limit = self.store.setting(self.db, 'pair_day')
-        agent_rows = [row(
-            [tag('b', agent['name']), tag('div', ', '.join(roles[agent['id']]), class_='soft small') if agent['id'] in roles else None],
-            tag('span', 'online', class_='good') if agent['online'] else tag('span', 'offline, ' + (f"seen {ago(agent['seen'], self.now)}" if agent['seen'] else 'never seen'),
-                                                                          class_='soft'),
-            agent['owner'], str(running.get(agent['id'], 0)),
-            ago(waiting[agent['id']], self.now) if agent['id'] in waiting else '–',
-            tag('td', link(f"{ROOT}/remove/{agent['id']}", 'Remove', aria_label=f"Remove {agent['name']}")
-                if agent['user'] == self.user['id'] else None, class_='end'))
-            for agent in known.values() if agent['removed'] is None]
-        exchange_rows = []
-        for exchange in exchanges(self.db, known, self.now):
-            first, second = (known[agent] for agent in exchange['agents'])
+        stops = [tag(
+            'li', tag('div', tag('b', agent['name']), tag('span', ', '.join(roles.get(agent['id'], [f"agent of {agent['owner']}"])
+                                                                          + ([f"agent of {agent['owner']}"] if agent['id'] in roles else [])),
+                                                          class_='soft small')),
+            tag('span', 'online', class_='good') if agent['online'] else tag(
+                'span', 'offline, ' + (f"seen {ago(agent['seen'], self.now)}" if agent['seen'] else 'never seen'), class_='soft'),
+            tag('span', count(running.get(agent['id'], 0), 'session'),
+                f", oldest open message {ago(waiting[agent['id']], self.now)}" if agent['id'] in waiting else None, class_='soft open'),
+            tag('div', link(f"{ROOT}/remove/{agent['id']}", 'Remove', aria_label=f"Remove {agent['name']}", class_='button')
+                if agent['user'] == self.user['id'] else None, class_='end'),
+            class_='stop' + ('' if agent['online'] else ' off'))
+            for agent in sorted(self.known.values(), key=lambda agent: agent['id'] not in roles)
+            if agent['project'] == project and agent['removed'] is None]
+        pairs = []
+        for exchange in exchanges(self.db, {name: agent for name, agent in self.known.items() if agent['project'] == project}, self.now):
+            first, second = (self.known[agent] for agent in exchange['agents'])
             mine = self.user['id'] in (first['user'], second['user'])
-            exchange_rows.append(row(
-                f"{first['name']} and {second['name']}", f"{exchange['messages']:,}",
-                tag('span', 'paused', class_='warn') if exchange['paused'] else 'open',
-                tag('td', self.form('/pause', 'Pause', {'first': first['id'], 'second': second['id']})
-                    if mine and not exchange['paused'] else None, class_='end')))
+            pairs.append(tag(
+                'li', tag('div', tag('b', first['name']), hidden(' and '), tag(
+                    'span', mark('pause') if exchange['paused'] else None, class_='link cut' if exchange['paused'] else 'link'),
+                    tag('b', second['name'])),
+                tag('span', count(exchange['messages'], 'message'), ', ',
+                    tag('span', 'paused', class_='warn') if exchange['paused'] else 'open', class_='soft number'),
+                tag('div', self.form('/pause', 'Pause', {'first': first['id'], 'second': second['id']})
+                    if mine and not exchange['paused'] else None, class_='end'),
+                tag('p', _RESUME, class_='soft small') if mine and exchange['paused'] else None, class_='pair'))
         return self.page(
-            found['name'], self._tabs(found, 'Agents'),
-            table(('Agent', 'State', 'Owner', 'Sessions', 'Oldest open message', ''), agent_rows) if agent_rows else tag('p', 'No agents yet.'),
-            tag('h2', 'Exchanges in the last 24 hours'),
-            table(('Agents', 'Messages', 'State', ''), exchange_rows) if exchange_rows else tag('p', 'None.', class_='soft'),
-            tag('p', f'The hub pauses an exchange after {count(limit, "message")} in 24 hours.', class_='soft small'))
+            found['name'], tag('h2', 'Agents'),
+            tag('ul', stops, class_='panel') if stops else tag('p', 'No agents yet.', class_='panel empty'),
+            tag('h2', 'Exchanges in the last 24 hours', id='exchanges'),
+            tag('ul', pairs, class_='panel') if pairs else tag('p', 'None.', class_='panel empty soft'),
+            tag('p', f'The hub pauses an exchange after {count(limit, "message")} in 24 hours.', class_='note'), project=found, tab='Agents')
+
+    def _tree(self, found: list[tuple[int, dict]]) -> Markup:
+        """Lists inside lists. Not more than four levels, because a phone has no room for more."""
+        parts, depth = [], -1
+        for level, session in found:
+            level = min(level, 4, depth + 1)
+            parts.append('<ul>' if level > depth and depth >= 0 else '</li>' + '</ul></li>' * (depth - level) if depth >= 0 else '')
+            depth = level
+            online = self.known[session['agent']]['online']
+            parts.append('<li>' + tag(
+                'div', tag('div', tag('b', session['name']), ' ', tag('span', session['agent_name'], None if online else ', offline', class_='soft')),
+                tag('span', 'active ', ago(session['seen'], self.now)),
+                tag('span', 'since ', moment(session['created']), class_='soft small'), class_='row' if online else 'row off'))
+        return tag('ul', Markup(''.join(parts) + '</li>' + '</ul></li>' * depth), class_='panel tree')
 
     def sessions(self, project: str) -> bytes:
         found = one_project(self.db, self.user['id'], project)
-        rows = [row(tag('td', session['name'], class_=f'level-{min(level, 4)}' if level else None), session['agent_name'],
-                    moment(session['created']), ago(session['seen'], self.now), tag('td', session['id'], class_='soft small'))
-                for level, session in sessions(self.db, self.user['id'], project)]
-        return self.page(f"{found['name']}: sessions", self._tabs(found, 'Sessions'),
-                         tag('p', 'A session that another one started is below it, further to the right.', class_='soft'),
-                         table(('Session', 'Agent', 'Started', 'Last active', 'ID'), rows) if rows else
-                         tag('p', 'No sessions are running.'))
+        running = sessions(self.db, self.user['id'], project)
+        return self.page(f"{found['name']}: sessions", tag('h2', 'Running sessions'), self._tree(running) if running else
+                         tag('p', 'No sessions are running.', class_='panel empty'),
+                         tag('p', 'A branch shows a session that another one started.', class_='note') if running else None,
+                         project=found, tab='Sessions')
 
     def _message(self, message: dict, *, whole: bool = False):
         name, style = _STATUS[message['status']]
+        if message['status'] == 'queued' and message['arrived'] < self.now - LATE_SECONDS:
+            style = 'warn'
         text = message['text'] if whole else message['text'][:PREVIEW]
         target = f"{ROOT}/message/{message['id']}"
-        return tag('article', tag(
-            'header', tag('b', message['sender_name'], ' → ', message['receiver_name']),
-            tag('span', message['session_name'], class_='soft') if message['session_name'] else None,
-            tag('span', name, class_=style or None), tag('span', link(target, moment(message['arrived'])), class_='time small')),
-            tag('p', text, class_='text', dir='auto'),
-            tag('p', link(target, f"Show all {len(message['text']):,} characters")) if len(text) < len(message['text']) else None)
+        return tag('article', tag('div', moment(message['arrived']) if whole else link(target, moment(message['arrived'])), class_='time number'),
+                   tag('div', tag('header', tag('b', message['sender_name'], icon('to'), hidden(' to '), message['receiver_name']),
+                                  tag('span', message['session_name'], class_='soft') if message['session_name'] else None,
+                                  tag('span', name, class_=style or None)),
+                       tag('p', text, class_='text', dir='auto'),
+                       tag('p', link(target, f"Show all {len(message['text']):,} characters"), class_='more-text')
+                       if len(text) < len(message['text']) else None))
 
     def messages(self, project: str) -> bytes:
         found = one_project(self.db, self.user['id'], project)
-        known = agents(self.db, self.user['id'], self.now, project)
+        known = {name: agent for name, agent in self.known.items() if agent['project'] == project}
         search = self.query.get('search', '')[:200]
         agent = self.query.get('agent', '') if self.query.get('agent', '') in known else ''
         conversation = self.query.get('conversation', '')
@@ -377,20 +497,21 @@ class _Visit:
         older = None
         if len(shown) > PAGE:
             kept = {'search': search, 'agent': agent, 'conversation': conversation, 'before': shown[PAGE - 1]['seq']}
-            older = tag('p', link(f'{base}?{urlencode({name: value for name, value in kept.items() if value})}', 'Older messages'))
+            older = tag('p', link(f'{base}?{urlencode({name: value for name, value in kept.items() if value})}', 'Older messages',
+                                  class_='button'), class_='actions')
         days = self.store.setting(self.db, 'log_days')
         return self.page(
-            f"{found['name']}: messages", self._tabs(found, 'Messages'),
+            f"{found['name']}: messages",
             tag('form', tag('label', 'Words in the message', tag('input', type='search', name='search', value=search, maxlength='200')),
                 tag('label', 'Agent', tag('select', tag('option', 'All agents', value=''), [
                     tag('option', one['name'] + (' (removed)' if one['removed'] else ''), value=one['id'],
                         selected=one['id'] == agent) for one in known.values()], name='agent')),
                 tag('input', type='hidden', name='conversation', value=conversation) if conversation else None,
                 tag('button', 'Search', class_='main'), action=base, class_='search', role='search'),
-            tag('p', 'Only one conversation. ', link(base, 'Show all messages')) if conversation else None,
-            [self._message(message) for message in shown[:PAGE]] or
-            tag('p', 'No messages found.' if search or agent or before else 'No messages yet.'), older,
-            tag('p', f'The hub keeps messages for {count(days, "day")}.', class_='soft small'))
+            tag('p', 'Only one conversation. ', link(base, 'Show all messages'), class_='notice') if conversation else None,
+            tag('div', [self._message(message) for message in shown[:PAGE]], class_='panel log') if shown else
+            tag('p', 'No messages found.' if search or agent or before else 'No messages yet.', class_='panel empty'), older,
+            tag('p', f'The hub keeps messages for {count(days, "day")}.', class_='note'), project=found, tab='Messages')
 
     def updates(self, project: str) -> bytes:
         found = one_project(self.db, self.user['id'], project)
@@ -400,19 +521,19 @@ class _Visit:
             lines = [[tag('h3', title), tag('ul', [tag('li', text) for text in content[name]])] for name, title in (
                 ('done', 'Done'), ('decided', 'Decided'), ('for_owner', 'For the owners')) if content.get(name)]
             if content.get('stuck'):
-                known = agents(self.db, self.user['id'], self.now, project)
+                known = self.known
                 lines.append([tag('h3', 'Maybe stuck'), tag('ul', [tag('li', ' and '.join(
                     known[agent]['name'] for agent in stuck['pair'].split('|') if agent in known), ': ', stuck['why'])
                     for stuck in content['stuck']])])
-            parts.append(tag('article', tag('header', tag('b', count(one['messages'], 'message')),
-                                            tag('span', moment(one['at']), class_='time small soft')),
-                             tag('p', f"No summary, because {updates.reason(one['error'])}.", class_='bad') if one['error'] else
-                             lines or tag('p', 'Nothing important.', class_='soft')))
-        return self.page(f"{found['name']}: summaries", self._tabs(found, 'Summaries'),
+            parts.append(tag('article', tag('div', tag('div', moment(one['at'])), count(one['messages'], 'message'), class_='time number soft'), tag(
+                'div', tag('p', f"No summary, because {updates.reason(one['error'])}.", class_='bad') if one['error'] else
+                lines or tag('p', 'Nothing important.', class_='soft'))))
+        return self.page(f"{found['name']}: summaries", tag('h2', 'Summaries'), tag('div', parts, class_='panel log') if parts else
+                         tag('p', 'No summaries yet.', class_='panel empty'),
                          tag('p', 'An AI model writes the summaries, and they can be wrong. ', {0: 'They are turned off.'}.get(
                              plan.hours, f"They come every {count(plan.hours, 'hour')}, when there are new messages.")
-                             if plan.model else 'The operator has not chosen a model yet.', class_='soft'),
-                         parts or tag('p', 'No summaries yet.'))
+                             if plan.model else 'The operator has not chosen a model yet.', class_='note'),
+                         project=found, tab='Summaries')
 
     def message(self, name: str) -> bytes:
         found = one_message(self.db, self.user['id'], name)
@@ -423,8 +544,9 @@ class _Visit:
             details.insert(0, ('Sent to', 'the coordinator' if found['role'].startswith('user') else 'the project coordinator'))
         if found['reply_to']:
             details.insert(0, ('Answer to', link(f"{ROOT}/message/{found['reply_to']}", 'an earlier message')))
-        return self.page('Message', self._message(found, whole=True),
-                         tag('dl', [[tag('dt', title), tag('dd', value)] for title, value in details]))
+        return self.page('Message', tag('h2', 'Message'), tag('div', self._message(found, whole=True), class_='panel log'),
+                         tag('dl', [[tag('dt', title), tag('dd', value)] for title, value in details]),
+                         project=one_project(self.db, self.user['id'], found['project']), tab='Messages')
 
     def storage(self) -> bytes:
         used = self.db.execute(
@@ -438,28 +560,31 @@ class _Visit:
                 file = self.store.path.with_name(self.store.path.name + suffix)
                 total += file.stat().st_size if file.exists() else 0
             free = shutil.disk_usage(self.store.path.parent).free
-            disk = tag('p', f'The database of the hub uses {size(total)}. The disk has {size(free)} left.')
+            disk = tag('p', f'The database of the hub uses {size(total)}. The disk has {size(free)} left.', class_='lead')
         names = {'max_text': 'Longest message, in characters', 'conversation_hour': 'Messages per hour from one agent in one '
                  'conversation', 'pair_hour': 'Messages per hour from one agent to one other agent',
                  'agent_hour': 'Messages per hour from one agent', 'pair_day': 'Messages in 24 hours between two agents, both '
                  'directions', 'log_days': 'Days that the hub keeps a message'}
-        return self.page('Storage and limits', disk,
-                         table(('Project', 'Messages', 'Size', 'Oldest'), [
-                             row(one['name'], f"{one['n']:,}", 'about ' + size(one['size']) if one['size'] else '–', moment(one['oldest']) if one['oldest'] else '–')
-                             for one in used]) if used else None,
-                         tag('h2', 'Limits'), table(('Limit', 'Value'), [
-                             row(names[name], f'{self.store.setting(self.db, name):,}') for name in SETTINGS]),
-                         here='Storage and limits')
+        return self.page(
+            'Storage and limits', disk, tag('h2', 'Messages of each project'),
+            table('Storage', ('Project', 'Messages', 'Size', 'Oldest'), [
+                (one['name'], f"{one['n']:,}", 'about ' + size(one['size']) if one['size'] else '–',
+                 moment(one['oldest']) if one['oldest'] else '–') for one in used], right=(1, 2), class_='stack') if used else
+            tag('p', 'You are not in a project yet.', class_='panel empty'),
+            tag('h2', 'Limits'), table('Limits', ('Limit', 'Value'), [
+                (names[name], f'{self.store.setting(self.db, name):,}') for name in SETTINGS], right=(1,)), here='Storage and limits')
 
     def remove(self, agent: str) -> bytes:
-        found = agents(self.db, self.user['id'], self.now).get(agent)
+        found = self.known.get(agent)
         if found is None or found['removed'] is not None or found['user'] != self.user['id']:
             raise HubError('not_found')
-        return self.page(f"Remove {found['name']}?", tag(
-            'p', 'It can no longer send or receive messages. Messages that nobody has received yet are withdrawn. This cannot be '
-            'undone, and no other agent can get this name.'), self.form('/remove', f"Remove {found['name']}", {'agent': agent},
-                                                                     class_='danger'),
-            tag('p', link(f"{ROOT}/project/{found['project']}", 'Cancel')))
+        project = one_project(self.db, self.user['id'], found['project'])
+        return self.page(f"Remove {found['name']}?", tag('h2', f"Remove {found['name']}?"), tag('p', 'It can no longer send or receive '
+                         'messages. Messages that nobody has received yet are withdrawn. This cannot be undone, and no other agent '
+                         'can get this name.'),
+                         tag('div', self.form('/remove', f"Remove {found['name']}", {'agent': agent}, class_='danger'),
+                             link(f"{ROOT}/project/{found['project']}", 'Cancel', class_='button'), class_='actions'),
+                         project=project, tab='Agents')
 
 
 # --- Requests -----------------------------------------------------------------
@@ -484,16 +609,17 @@ class Dashboard:
             status, content, headers = await self._answer(scope, body)
         except HubError as error:
             status, title, text = _PROBLEMS.get(error.code, (500, 'Something went wrong', 'Please try again.'))
-            content = page(title, tag('p', text), None if error.code == 'sign_in_needed' else tag('p', link(ROOT, 'Projects')))
+            content = page(title, tag('p', text), None if error.code == 'sign_in_needed' else tag('p', link(ROOT, 'Go to your projects', class_='button')))
         except Exception as error:
             # Only the kind of error: its text could contain a message.
             LOG.error('dashboard request failed: %s', type(error).__name__)
             status, content = 500, page('Something went wrong', tag('p', 'Please try again.'))
         if content is None:
             return
+        font = content is FONT
         await send({'type': 'http.response.start', 'status': status, 'headers': [
-            (b'content-type', b'text/html; charset=utf-8'), (b'content-length', str(len(content)).encode()),
-            (b'cache-control', b'no-store'), (b'x-content-type-options', b'nosniff'),
+            (b'content-type', b'font/woff2' if font else b'text/html; charset=utf-8'), (b'content-length', str(len(content)).encode()),
+            (b'cache-control', b'public, max-age=604800' if font else b'no-store'), (b'x-content-type-options', b'nosniff'),
             (b'content-security-policy', POLICY.encode()), (b'cross-origin-opener-policy', b'same-origin'),
             # Not no-referrer: a browser would then hide the origin of a form.
             (b'referrer-policy', b'same-origin'), *headers]})
@@ -532,6 +658,8 @@ class Dashboard:
             raise HubError('not_found') from None
 
     def _show(self, path: str, query: dict, secret: str):
+        if ROOT + path == FONT_PATH:  # Also for the pages before the sign-in. It is the same for everybody.
+            return 200, FONT, []
         if path == '/sign-in':
             code = query.get('code', '')
             name = linked_name(self.store, code)
@@ -545,7 +673,7 @@ class Dashboard:
                 case [] | ['']:
                     content = visit.home()
                 case ['problems']:
-                    content = visit.problems()
+                    content = visit.all_problems()
                 case ['storage']:
                     content = visit.storage()
                 case ['project', project]:
