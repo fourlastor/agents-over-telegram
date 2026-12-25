@@ -138,12 +138,17 @@ class SignIn:
             with self._changed:
                 self._text = (self._text + part.decode('utf-8', 'replace'))[-4 * MAX_SHOWN:]
                 self._changed.notify_all()
-        code = self._process.wait()
+        while True:
+            # Under the lock, so that stop() never uses the process number after the system may give it away.
+            with self._changed:
+                code = self._process.poll()
+                if code is not None:
+                    os.close(self._main)
+                    self._main, self.ended = -1, code
+                    self._changed.notify_all()
+                    break
+            time.sleep(0.02)
         self._timer.cancel()
-        with self._changed:
-            os.close(self._main)
-            self._main, self.ended = -1, code
-            self._changed.notify_all()
 
     @property
     def shown(self) -> str:
@@ -152,6 +157,9 @@ class SignIn:
             text = _ESCAPES.sub('', self._text).replace('\r\n', '\n').replace('\r', '\n')
             for secret in self._secrets:
                 text = text.replace(secret, '…')
+                # Pi can write it in pieces.
+                begun = next((size for size in range(len(secret) - 1, 0, -1) if text.endswith(secret[:size])), 0)
+                text = text[:-begun] + '…' if begun else text
         return ''.join(c for c in text if c == '\n' or c.isprintable())[-MAX_SHOWN:].strip()
 
     def settle(self, seconds: float = 6.0, quiet: float = 0.7) -> None:
@@ -179,10 +187,12 @@ class SignIn:
 
     def stop(self) -> None:
         self._timer.cancel()
-        try:
-            os.killpg(self._process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+        with self._changed:
+            if self.ended is None:
+                try:
+                    os.killpg(self._process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
 
 
 class Pi:

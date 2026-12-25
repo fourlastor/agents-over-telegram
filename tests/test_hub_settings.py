@@ -5,6 +5,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import tarfile
 import time
@@ -15,7 +16,7 @@ from agents_over_telegram.hub import people, pi, updates
 from test_hub_bot import KIM, OPERATOR, chat, labels, new  # noqa: F401
 from test_hub_dashboard import Browser, web  # noqa: F401
 from test_hub_store import close_stores, code, confirm, coordinators, hub, join, send  # noqa: F401
-from test_hub_updates import EMPTY, FakeModel
+from test_hub_updates import FakeModel
 
 needs_scripts = pytest.mark.skipif(os.name == 'nt', reason='a script with #! does not start on Windows')
 FAKE = f'''#!{sys.executable}
@@ -272,4 +273,42 @@ def test_install_pi_and_sign_in_on_the_dashboard(operator, hub, release):
     assert chooser.pi.signed_in() == {'google': 'key'}
     assert post('/pi-sign-out', provider='google').status == 303 and chooser.pi.signed_in() == {}
     assert json.loads((chooser.pi.root / 'agent' / 'auth.json').read_text()) == {}
-    assert EMPTY  # The model itself is tested above.
+
+
+@needs_scripts
+def test_a_sign_in_that_ended_is_never_killed_and_a_key_in_pieces_stays_hidden(tmp_path, monkeypatch):
+    program = tmp_path / 'pi'
+    program.write_text(f'''#!{sys.executable}
+import sys, time
+key = input('Key: ')
+for character in key:
+    print(character, end='', flush=True)
+    time.sleep(0.02)
+print(' saved')
+''')
+    program.chmod(0o755)
+    one = pi.SignIn(str(program), 'google', key=True)
+    one.settle()
+    seen = set()
+    one.answer('sk-secret-0123456789')
+    while one.ended is None:
+        seen.add(one.shown)
+        time.sleep(0.005)
+    assert 'saved' in one.shown and not any('sk' in text for text in {*seen, one.shown})
+    monkeypatch.setattr(pi.os, 'killpg', lambda *_: pytest.fail('the number can belong to another program'))
+    one.stop()
+
+
+def test_an_empty_list_of_models_is_kept_until_somebody_signs_in(hub, tmp_path, monkeypatch):
+    chooser, runs = updates.Chooser(hub.store, FakeModel()), []
+    chooser._program = lambda project='': (sys.executable, None)
+
+    def run(command, **_):
+        runs.append(command)
+        return subprocess.CompletedProcess(command, 0, b'No models available.', b'')
+    monkeypatch.setattr(updates.subprocess, 'run', run)
+    assert [chooser.models() for _ in range(3)] == [[], [], []] and len(runs) == 1
+    (chooser.pi.root / 'agent').mkdir(parents=True)
+    (chooser.pi.root / 'agent' / 'auth.json').write_text('{"google": {"type": "api_key"}}')
+    chooser.models()
+    assert len(runs) == 2

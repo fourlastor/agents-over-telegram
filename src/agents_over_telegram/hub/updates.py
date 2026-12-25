@@ -435,7 +435,7 @@ class Chooser:
             now = self.store.clock()
             program, path = self._program()
             source = program, self.pi.state().get('sha256'), tuple(self.pi.signed_in())
-            if self._models and 0 <= now - self._models[0] < self.KEEP_SECONDS and self._models[1] == source and self._models[2]:
+            if self._models and 0 <= now - self._models[0] < self.KEEP_SECONDS and self._models[1] == source:
                 return self._models[2]
             try:
                 answer = subprocess.run([program, '--no-extensions', '--list-models'], stdin=subprocess.DEVNULL,
