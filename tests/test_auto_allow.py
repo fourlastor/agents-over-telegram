@@ -26,6 +26,72 @@ def test_off_by_default_strangers_stay_refused(env):
     assert [s['sender_id'] for s in core.connection_status(client)['allowed_senders']] == [101]
 
 
+def private(core, transport, sender=101):
+    """A new connection to a group without a public username. Returns the client and a way to post there."""
+    client = core.create_client('Private')['client_id']
+    chat = {'id': -900, 'type': 'supergroup', 'title': 'Private group'}
+
+    def post(text, sender=202, **fields):
+        append(transport, text, sender=sender, chat=-900, **{'chat_': None, **fields})
+        transport.updates[-1]['message'].pop('chat_')
+        transport.updates[-1]['message']['chat'] = {**chat, **fields.get('group', {})}
+        transport.updates[-1]['message'].pop('group', None)
+        core.collect()
+    post(core.connection_begin(client)['command'], sender=sender)
+    return client, post
+
+
+def test_a_new_connection_to_a_private_group_accepts_everyone(env):
+    core, transport, clock = env
+    client, post = private(core, transport)
+    assert core.delivery_settings(client)['auto_allow'] is True
+    assert core.connection_status(client)['routing']['auto_allow'] is True
+    post('from a person')
+    post('from a bot', sender=303, bot=True)
+    assert texts(core, client) == ['from a person', 'from a bot']
+
+
+def test_the_owner_can_restrict_a_private_group(env):
+    core, transport, clock = env
+    client, post = private(core, transport)
+    assert core.delivery_settings(client, auto_allow=False)['auto_allow'] is False
+    post('hello')
+    assert texts(core, client) == []
+    # Another setting does not turn it on again.
+    assert core.delivery_settings(client, wake_interval=60)['auto_allow'] is False
+
+
+@pytest.mark.parametrize('public', [{'username': 'everybody'}, {'active_usernames': ['everybody']}])
+def test_the_default_ends_when_the_group_becomes_public(env, public):
+    core, transport, clock = env
+    client, post = private(core, transport)
+    post('before')
+    post('a stranger', sender=404, group=public)
+    assert texts(core, client) == ['before'] and core.delivery_settings(client)['auto_allow'] is False
+    post('still allowed', group=public)
+    assert texts(core, client) == ['still allowed']
+
+
+def test_the_owners_own_choice_also_holds_in_a_public_group(env):
+    core, transport, clock = env
+    client, post = private(core, transport)
+    core.delivery_settings(client, auto_allow=True)
+    post('a stranger', sender=404, group={'username': 'everybody'})
+    assert texts(core, client) == ['a stranger'] and core.delivery_settings(client)['auto_allow'] is True
+
+
+def test_a_pairing_from_before_this_version_stays_closed(env):
+    core, transport, clock = env
+    client = core.create_client('Old')['client_id']
+    pairing = core.connection_begin(client)
+    with sqlite3.connect(core.database) as db:
+        db.execute('ALTER TABLE pairings DROP COLUMN private')
+        db.execute("UPDATE pairings SET sender_id=101, chat_id=-901, thread_id=0, title='Old', observed=1")
+    core = Core(core.state_dir, transport, clock=clock)
+    core.confirm_pairing(pairing['pairing_id'])
+    assert core.delivery_settings(client)['auto_allow'] is False
+
+
 def test_people_and_bots_who_post_are_added_once(env):
     core, transport, clock = env
     client, _ = bind(core, transport)

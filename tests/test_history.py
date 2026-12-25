@@ -31,7 +31,7 @@ def env(tmp_path):
 
 def incoming(transport, text, chat=-100, sender=101, **fields):
     number = max((u['update_id'] for u in transport.updates), default=0) + 1
-    message = {'message_id': number, 'chat': {'id': chat, 'type': 'supergroup', 'title': 'History test'},
+    message = {'message_id': number, 'chat': {'id': chat, 'type': 'supergroup', 'title': 'History test', 'username': 'test_group'},
                'from': {'id': sender, 'is_bot': False}, 'text': text}
     message.update(fields)
     update = {'update_id': number, 'message': message}

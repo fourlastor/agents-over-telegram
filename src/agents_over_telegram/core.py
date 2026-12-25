@@ -128,6 +128,11 @@ def _telegram_message_keys(payload):
     return chat_id, message_id
 
 
+def _private_group(chat):
+    """A group without a public username: nobody finds it, and somebody lets each member in."""
+    return not chat.get('username') and not chat.get('active_usernames')
+
+
 def _mapping(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
 
@@ -994,10 +999,14 @@ class Core:
             # until the owner turns it on, because it sends group text to a model.
             if 'model_judge' not in binding_columns:
                 db.execute('ALTER TABLE bindings ADD COLUMN model_judge INTEGER NOT NULL DEFAULT 0')
-            # Everyone who posts in the destination becomes an allowed sender; off
-            # until the owner turns it on for a group of trusted people.
+            # Everyone who posts in the destination becomes an allowed sender: 0 is
+            # off, 1 the owner turned it on, and PRIVATE_DEFAULT is what a new
+            # connection to a private group starts with. Older connections stay off.
             if 'auto_allow' not in binding_columns:
                 db.execute('ALTER TABLE bindings ADD COLUMN auto_allow INTEGER NOT NULL DEFAULT 0')
+            # Whether the group had no public username when the owner posted the code.
+            if 'private' not in {row['name'] for row in db.execute('PRAGMA table_info(pairings)')}:
+                db.execute('ALTER TABLE pairings ADD COLUMN private INTEGER NOT NULL DEFAULT 0')
             # Claude Code's idle-session waiter wakes the session once when its
             # time limit ends; off until the owner accepts that daily turn.
             # Development builds kept one settings panel per connection; a panel is
@@ -1252,8 +1261,9 @@ class Core:
         if db.execute('SELECT 1 FROM bindings WHERE connected=1 AND (client_id=? OR (chat_id=? AND thread_id=?))', (row['client_id'], row['chat_id'], row['thread_id'])).fetchone():
             raise CoreError('destination_already_bound')
         # New connections accept media (a refused photo is easy to miss) and may
-        # send owner notices (owners often mute agent groups).
-        db.execute('INSERT INTO bindings(client_id,chat_id,thread_id,owner_id,title,created,accept_media,owner_notify) VALUES(?,?,?,?,?,?,1,1)', (row['client_id'], row['chat_id'], row['thread_id'], row['sender_id'], row['title'], now))
+        # send owner notices (owners often mute agent groups). In a private group
+        # somebody let everyone in, so all of them may write to the agent.
+        db.execute('INSERT INTO bindings(client_id,chat_id,thread_id,owner_id,title,created,accept_media,owner_notify,auto_allow) VALUES(?,?,?,?,?,?,1,1,?)', (row['client_id'], row['chat_id'], row['thread_id'], row['sender_id'], row['title'], now, self.PRIVATE_DEFAULT if row['private'] else 0))
         db.execute('INSERT INTO allowed_senders(client_id,sender_id,is_bot) VALUES(?,?,0)', (row['client_id'], row['sender_id']))
         db.execute('UPDATE pairings SET consumed=1 WHERE id=?', (row['id'],))
 
@@ -1304,9 +1314,16 @@ class Core:
     # posts, anonymous admins), so they never become senders automatically.
     SERVICE_SENDERS = frozenset({777000, 1087968824, 136817688})
 
-    def _auto_allow(self, db, binding, sender, now):
+    # The value of ``auto_allow`` that the owner did not choose. It stops when the
+    # group gets a public username, because then anybody can join and post.
+    PRIVATE_DEFAULT = 2
+
+    def _auto_allow(self, db, binding, sender, chat, now):
         """Add a sender who posted in an auto-allow destination; True when allowed now."""
         sender_id = sender['id']
+        if binding['auto_allow'] == self.PRIVATE_DEFAULT and not _private_group(chat):
+            db.execute('UPDATE bindings SET auto_allow=0 WHERE client_id=?', (binding['client_id'],))
+            return False
         if (not binding['auto_allow'] or sender_id in self.SERVICE_SENDERS
                 or db.execute('SELECT 1 FROM blocked_senders WHERE client_id=? AND sender_id=?',
                               (binding['client_id'], sender_id)).fetchone()):
@@ -1404,8 +1421,8 @@ class Core:
         (``aot judge-config set``), applies only with the addressed filter, and
         is off until the owner turns it on. ``auto_allow`` adds every person and
         bot who posts in the destination to the allowed senders the first time
-        AOT sees them, for groups where everyone is trusted; it is off until the
-        owner turns it on, and turning it off keeps the senders added so far.
+        AOT sees them; it is on for a new connection to a private group, and turning
+        it off keeps the senders added so far.
         ``keep_alive`` lets Claude Code's idle-session waiter wake the session
         once when its time limit ends, so a new waiter starts; it costs one short
         turn per idle day and is off until the owner turns it on.
@@ -2026,7 +2043,7 @@ class Core:
         if command and command.group(1).lower() == account['username'].lower():
             if not sender['is_bot'] and kind == 'message':
                 code = _digest(command.group(2))
-                observed = db.execute('UPDATE pairings SET sender_id=?,chat_id=?,thread_id=?,title=?,observed=? WHERE code_hash=? AND consumed=0 AND expires>? AND sender_id IS NULL', (sender_id, chat_id, thread_id, _bounded(chat.get('title', ''), 128), now, code, now)).rowcount
+                observed = db.execute('UPDATE pairings SET sender_id=?,chat_id=?,thread_id=?,title=?,observed=?,private=? WHERE code_hash=? AND consumed=0 AND expires>? AND sender_id IS NULL', (sender_id, chat_id, thread_id, _bounded(chat.get('title', ''), 128), now, int(_private_group(chat)), code, now)).rowcount
                 if observed and self._pairing_trusted(db, sender_id):
                     row = db.execute('SELECT * FROM pairings WHERE code_hash=? AND consumed=0', (code,)).fetchone()
                     try:
@@ -2042,7 +2059,7 @@ class Core:
             return
         allowed = db.execute('SELECT 1 FROM allowed_senders WHERE client_id=? AND sender_id=? AND is_bot=?', (binding['client_id'], sender_id, int(sender['is_bot']))).fetchone()
         if not allowed:
-            allowed = self._auto_allow(db, binding, sender, now)
+            allowed = self._auto_allow(db, binding, sender, chat, now)
         media_refused = []
         if attachments and not binding['accept_media']:
             if not allowed:

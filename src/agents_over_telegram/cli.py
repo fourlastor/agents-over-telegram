@@ -282,8 +282,8 @@ def parser():
                                       "group messages to the model; needs judge-config set (off by default)")
             command.add_argument("--auto-allow", dest="auto_allow", choices=["on", "off"],
                                  help="on: add every person and bot who posts in this group or topic to the allowed "
-                                      "senders, for groups where everyone is trusted (off by default; off keeps the "
-                                      "senders added so far)")
+                                      "senders (default: on for a new connection to a private group, off in a public "
+                                      "one; off keeps the senders added so far)")
             command.add_argument("--keep-alive", dest="keep_alive", choices=["on", "off"],
                                  help="on: Claude Code only; when an idle session's background listener reaches its "
                                       "23-hour limit, wake the session for one short turn so a new listener starts "

@@ -707,7 +707,8 @@ def human_status(value):
         return str(row['sender_id']) + (f" ({', '.join(tags)})" if tags else '')
     lines.append('Allowed senders: ' + (', '.join(sender(row) for row in senders) or 'none'))
     if (value.get('routing') or {}).get('auto_allow'):
-        lines.append('Auto-allow: on; everyone who posts here becomes an allowed sender.')
+        lines.append('Auto-allow: on; everyone who posts here becomes an allowed sender. The owner can turn it off: '
+                     'aot delivery-settings --auto-allow off, or the settings panel.')
     lines.append(f"Pending: {value.get('pending_messages', 0)} | outgoing: " + json.dumps(value.get('outbox', {}), sort_keys=True))
     reactions = value.get('reactions') or {}
     receive = reactions.get('receive') or {}

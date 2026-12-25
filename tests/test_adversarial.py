@@ -233,7 +233,7 @@ def _incoming(update_id, chat_id, sender_id, text, *, is_bot=False):
     return {
         "update_id": update_id,
         "message": {
-            "message_id": update_id, "chat": {"id": chat_id, "type": "supergroup", "title": "Offline"},
+            "message_id": update_id, "chat": {"id": chat_id, "type": "supergroup", "username": "test_group", "title": "Offline"},
             "from": {"id": sender_id, "is_bot": is_bot, "username": "forged_label"},
             "text": text,
         },
