@@ -387,12 +387,26 @@ class Store:
             if not db.execute('SELECT 1 FROM members WHERE project=? AND user=?', (project, user)).fetchone():
                 raise HubError('unknown_user')
             # An invitation that already waits for an operator must not bring the person back.
-            db.execute("UPDATE invitations SET status='refused' WHERE status='opened' AND project=? AND "
-                       'telegram_id=(SELECT telegram_id FROM users WHERE id=?)', (row['name'], user))
+            self._leave_out(db, row['name'], "status='opened' AND telegram_id=(SELECT telegram_id FROM users WHERE id=?)", (user,))
             # An open question must not remove the person again after a new invitation.
             db.execute("DELETE FROM questions WHERE kind='remove_person' AND json_extract(details, '$.project')=? AND "
                        "json_extract(details, '$.user')=?", (project, user))
+            # And a question must not bring the person back, also one that the bot has not sent yet.
+            for table, kind in (('questions', 'give'), ('notices', 'access_wanted')):
+                db.execute(f"DELETE FROM {table} WHERE kind=? AND json_extract(details, '$.user')=? AND EXISTS "
+                           "(SELECT 1 FROM json_each(details, '$.projects') WHERE value=?)", (kind, user, project))
             return self._remove_member(db, row, user, by)
+
+    @staticmethod
+    def _leave_out(db, project: str, where: str = '1', values=()) -> None:
+        """Take the project with this name out of invitations. One without any other project ends."""
+        for row in db.execute(f'SELECT hash, project FROM invitations WHERE {where}', values).fetchall():
+            names = row['project'].split(',')
+            if names == [project]:
+                db.execute('DELETE FROM invitations WHERE hash=?', (row['hash'],))
+            elif project in names:
+                db.execute('UPDATE invitations SET project=? WHERE hash=?',
+                           (','.join(name for name in names if name != project), row['hash']))
 
     def _remove_member(self, db, row, user: str, by: str) -> list[str]:
         project = row['id']
@@ -438,7 +452,7 @@ class Store:
                 db.execute(f'DELETE FROM {table} WHERE project=?', (project,))
             db.execute("DELETE FROM notices WHERE json_extract(details, '$.project')=?", (project,))
             # An invitation has only the name. It must not lead to a later project with the same one.
-            db.execute('DELETE FROM invitations WHERE project=?', (row['name'],))
+            self._leave_out(db, row['name'])
             # The same for a button that still offers this name.
             db.execute("DELETE FROM questions WHERE kind IN ('invite', 'code') AND EXISTS "
                        "(SELECT 1 FROM json_each(details, '$.values') WHERE value=?)", (row['name'],))

@@ -130,6 +130,12 @@ border-bottom-left-radius:.875rem}
 .search{display:flex;flex-wrap:wrap;gap:.75rem;align-items:end;margin-bottom:1.25rem}
 .search label:first-child{flex:1 1 16rem}.search label:nth-child(2){flex:0 1 14rem}
 .settings{display:flex;flex-wrap:wrap;gap:1rem;align-items:end}.settings label{flex:1 1 16rem}
+.boxes{flex:1 0 100%;display:flex;flex-wrap:wrap;gap:.5rem;min-width:0;margin:0;padding:0;border:0}
+.boxes legend{margin-bottom:.375rem;padding:0;font-size:.875rem;font-weight:600}
+.settings .boxes label{flex:none;display:flex;align-items:center;gap:.625rem;min-width:0;min-height:2.75rem;padding:.375rem 1rem .375rem .875rem;
+border:1px solid var(--field);border-radius:.625rem;font-size:1rem;cursor:pointer;overflow-wrap:anywhere}
+.settings .boxes label:has(:checked){border-color:var(--text);background:var(--hover)}.settings .boxes label:has(:disabled){color:var(--soft);cursor:default}
+.boxes input{flex:none;width:1.25rem;height:1.25rem;min-height:0;margin:0;padding:0}
 .person{display:flex;align-items:center;justify-content:space-between;gap:1rem}.person b{overflow-wrap:anywhere}
 label{display:grid;gap:.375rem;font-size:.875rem;font-weight:600}
 input,select,button,.button{font:inherit;font-size:1rem;color:inherit;background:var(--card);border:1px solid var(--field);border-radius:.625rem;

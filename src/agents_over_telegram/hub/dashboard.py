@@ -5,7 +5,7 @@ there without stopping the agents. Every query names the owner, and finds only
 the projects that this owner is a member of. Every page works without its script.
 
 It can only show things and take access away. Anything that gives access needs
-a button in Telegram.
+a button in Telegram, also when an operator starts it here.
 """
 from __future__ import annotations
 
@@ -35,6 +35,7 @@ COOKIE = '__Host-aot-hub'
 LINK_SECONDS = 300
 VISIT_SECONDS = 12 * HOUR
 MAX_FORM = 16384  # An answer to Pi can be a long address.
+MAX_FIELDS = 300  # One for each project of a person.
 MAX_AT_ONCE = 4
 PAGE = 50
 PREVIEW = 600
@@ -73,6 +74,10 @@ _PROBLEMS = {
     'unknown_provider': (404, 'Not found', 'Pi does not know this provider.'),
     'invalid_answer': (400, 'This answer does not work', 'It is empty or too long, or it starts with an exclamation mark. Go back and '
                                                          'change it.'),
+    'no_project': (400, 'Choose a project', 'Go back and choose at least one project.'),
+    'too_many_projects': (400, 'Too many projects', f'Go back and choose at most {people.MAX_PROJECTS} projects at once.'),
+    'request_closed': (409, 'Already over', 'This invitation was already answered or cancelled, or its time is over.'),
+    'invitation_opened': (409, 'Somebody opened this link', 'Go back to the people. There you can refuse the account.'),
     'sign_in_over': (409, 'This sign-in is over', 'Go back to the settings and start again.'),
     'unknown_agent': (404, 'Not found', 'This agent does not exist any more.'),
 }
@@ -360,7 +365,7 @@ class _Visit:
         places = [link(ROOT + path, name, tag('span', number, class_='badge number') if name == 'Problems' and number else None,
                        aria_current='page' if here == name else None)
                   for path, name in (('', 'Projects'), ('/problems', 'Problems'), ('/storage', 'Storage and limits'),
-                                     *([('/settings', 'Settings')] if self.runs_hub else []))]
+                                     *([('/people', 'People'), ('/settings', 'Settings')] if self.runs_hub else []))]
         top = [tag('header', tag('b', 'AOT hub'), tag('nav', places, aria_label='Hub'),
                    self.form('/sign-out', f"Sign out {self.user['name']}", {}), class_='bar')]
         if project:
@@ -374,6 +379,9 @@ class _Visit:
             content = [tag('div', *content, class_=line(project['number']))]
         done = {'removed': 'The agent was removed.', 'saved': 'Saved.', 'added': 'The project is ready, and you lead it.',
                 'person': 'The person was removed from the project.', 'project': 'The project was removed.',
+                'cancelled': 'The invitation was cancelled. Its link does not work any more.', 'refused': 'The account was refused.',
+                'access': 'The person was removed from these projects.', 'same': 'Nothing was changed.',
+                'asked': 'The hub bot asks you in Telegram now. The person is added when you press the button there.',
                 'out': 'The hub is signed out of this provider.',
                 'in': 'The hub is signed in. Next, choose a model under Summaries.',
                 'testing': 'The hub tests the model now, and saves it if it works.'}.get(self.query.get('done'))
@@ -794,6 +802,80 @@ class _Visit:
                                  'input', name='name', required=True, maxlength='63', pattern='[a-z0-9][a-z0-9\\-]*',
                                  autocomplete='off', spellcheck='false'))), here='Settings')
 
+    @staticmethod
+    def _boxes(projects: list[dict], chosen=()) -> Markup:
+        """One box for each project. The lead of a project cannot leave it."""
+        return tag('fieldset', tag('legend', 'Projects'), [tag('label', tag(
+            'input', type='checkbox', name=f"in:{project['id']}", value='1', checked=project['id'] in chosen or project.get('fixed'),
+            disabled=project.get('fixed')), tag('span', project['name'], ' (lead)' if project.get('fixed') else None))
+            for project in projects], class_='boxes')
+
+    def people(self) -> bytes:
+        rows, waiting, sent = [], [], []
+        for person in people.known_to(self.store, self.user['id']):
+            me = person['id'] == self.user['id']
+            rows.append(tag('li', tag('div', tag('b', person['name'], ' (you)' if me else None), tag('div', ', '.join(
+                project['name'] + (' (lead)' if project['lead'] else '') for project in person['projects']), class_='soft small')),
+                None if me else link(f"{ROOT}/people/{person['id']}", 'Change', class_='button', aria_label=f"Change {person['name']}"),
+                class_='person', data_key=person['id']))
+        for one in people.opened_invitations(self.store, by=self.user['id']):
+            waiting.append(tag('li', tag('div', tag('b', one['name']), tag('div', one['project'], class_='soft small'),
+                                         tag('p', one['account'], class_='text small'),
+                                         tag('p', 'To confirm this account, write /invite to ', self.bot, ' in Telegram. ',
+                                             left(one['expires'], self.now), ' left.', class_='small')),
+                               self.form('/invitation-refuse', 'Refuse', {'invitation': one['hash']}, name=f"Refuse {one['name']}"),
+                               class_='person', data_key=one['hash']))
+        for one in people.open_invitations(self.store, self.user['id']):
+            sent.append(tag('li', tag('div', tag('b', one['name']), tag(
+                'div', one['project'], ', as an operator' if one['operator'] else None, '. The link ends in ', left(one['expires'], self.now), '.',
+                class_='soft small')), self.form('/invitation-cancel', 'Cancel', {'invitation': one['hash']},
+                                                 name=f"Cancel the invitation of {one['name']}"), class_='person', data_key=one['hash']))
+        mine = people.managed(self.store, self.user['id'])
+        return self.page(
+            'People', [tag('h2', 'Waiting for you'), tag('ul', waiting, class_='panel')] if waiting else None,
+            tag('h2', 'In your projects'), tag('ul', rows, class_='panel') if rows else
+            tag('p', 'You are not in a project yet.', class_='panel empty'),
+            tag('h2', 'Open invitations'), tag('ul', sent, class_='panel') if sent else
+            tag('p', 'None. An invitation is here until somebody opens its link.', class_='panel empty soft'),
+            [tag('h2', 'Invite a person'), self._fields('/invite', 'Create link', {}, tag(
+                'label', 'Name of the person', tag('input', name='name', required=True, maxlength='64', autocomplete='off')),
+                self._boxes(mine, [project['id'] for project in mine] if len(mine) == 1 else ())), tag(
+                'p', 'Everybody in a project can read all of its messages, also the old ones.', class_='note')]
+            if self.bot_name and mine else None, here='People')
+
+    def _person(self, user: str) -> dict:
+        found = next((one for one in people.known_to(self.store, self.user['id']) if one['id'] == user != self.user['id']), None)
+        if found is None:
+            raise HubError('not_found')
+        return found
+
+    def person(self, user: str) -> bytes:
+        found = self._person(user)
+        there = {project['id']: project for project in found['projects']}
+        boxes = [{**project, 'fixed': project['id'] in there and there[project['id']]['lead']}
+                 for project in people.managed(self.store, self.user['id'])]
+        return self.page(found['name'], tag('p', f"Telegram ID: {found['telegram_id']}", class_='lead'), tag('h2', 'Access'), self._fields(
+            '/person', 'Save', {'user': user}, self._boxes(boxes, there)), tag(
+            'p', 'You see only the projects that you manage. To add a project, you also press a button in Telegram.', class_='note'),
+            tag('div', link(ROOT + '/people', 'Back to the people', class_='button'), class_='actions'), here='People')
+
+    def leaves(self, user: str, removed: list[str], added: list[str]) -> bytes:
+        """The second question, because the agents of the person are lost."""
+        found, names = self._person(user), {project['id']: project['name'] for project in people.managed(self.store, self.user['id'])}
+        gone = sorted(agent['name'] for agent in self.known.values()
+                      if agent['user'] == user and agent['project'] in removed and agent['removed'] is None)
+        both = ', '.join(names[project] for project in removed)
+        return self.page(f"Remove {found['name']} from {count(len(removed), 'project')}?", tag('dl', tag('dt', 'Projects'), tag('dd', both), tag(
+            'dt', 'Agents'), tag('dd', ', '.join(gone) or 'none')), tag(
+            'p', 'All these agents are removed at once, and the person can no longer read the projects. This cannot be undone, and no other '
+            'agent can get these names. The messages stay.', class_='text'),
+            tag('p', 'The person is then in none of your projects. To add them again, you need a new invitation.')
+            if len(removed) == len(found['projects']) and not added else None,
+            tag('p', 'The hub bot then asks you in Telegram to add: ', ', '.join(names[project] for project in added), '.') if added else None,
+            tag('div', self.form('/person', f"Remove {found['name']}", {
+                'user': user, 'sure': '1', **{f'out:{project}': '1' for project in removed}, **{f'add:{project}': '1' for project in added}},
+                class_='danger'), link(f'{ROOT}/people/{user}', 'Cancel', class_='button'), class_='actions'), here='People', live=False)
+
     def manage(self, project: str) -> bytes:
         found = self._managed(project)
         members = people.members_of(self.store, project)
@@ -809,7 +891,9 @@ class _Visit:
         return self.page(
             f"{found['name']}: manage", tag('h2', 'People'), tag('ul', rows, class_='panel'),
             [tag('h2', 'Invite a person'), self._fields('/invite', 'Create link', {'project': project}, tag(
-                'label', 'Name of the person', tag('input', name='name', required=True, maxlength='64', autocomplete='off')))]
+                'label', 'Name of the person', tag('input', name='name', required=True, maxlength='64', autocomplete='off'))),
+                tag('p', 'For several projects at once, and to cancel an invitation, use ', link(ROOT + '/people', 'People'), '.', class_='note')
+                if self.runs_hub else None]
             if self.bot_name else None,
             tag('h2', 'Summaries'), self._plan(project),
             [tag('h2', 'Remove this project'), tag('p', 'This also removes its agents and messages.'),
@@ -842,14 +926,15 @@ class _Visit:
                 link(f'{ROOT}/project/{project}/manage', 'Cancel', class_='button'), class_='actions'),
             project=found, tab='Manage', live=False)
 
-    def invited(self, project: str, name: str, code: str) -> bytes:
-        found, address = self._managed(project), f'https://t.me/{self.bot_name}?start={code}'
-        return self.page(f'Invitation for {name}', tag('h2', f'Invitation for {name}'), tag(
-            'p', f'Send this link to {name}. It works once, for 24 hours. It is shown only now.'),
+    def invited(self, project: str, name: str, code: str, projects: list[str]) -> bytes:
+        """``project`` is empty for an invitation from the page with all people."""
+        found, address = self._managed(project) if project else None, f'https://t.me/{self.bot_name}?start={code}'
+        return self.page(f'Invitation for {name}', tag('h2', f'Invitation for {name}') if project else None, tag(
+            'p', f"Send this link to {name}. It works once, for 24 hours. It is shown only now. Projects: {', '.join(projects)}."),
             tag('p', address, class_='panel empty text'), tag('p', 'When it is opened, you get a message in Telegram, and you confirm the '
                                                               'account there.'),
-            tag('div', link(f'{ROOT}/project/{project}/manage', 'Done', class_='button'), class_='actions'),
-            project=found, tab='Manage', live=False)
+            tag('div', link(f'{ROOT}/project/{project}/manage' if project else ROOT + '/people', 'Done', class_='button'), class_='actions'),
+            here='' if project else 'People', project=found, tab='Manage', live=False)
 
     def remove(self, agent: str) -> bytes:
         found = self.known.get(agent)
@@ -932,7 +1017,7 @@ class Dashboard:
     @staticmethod
     def _fields(raw: bytes) -> dict[str, str]:
         try:
-            return dict(parse_qsl(raw.decode('ascii', 'replace'), keep_blank_values=True, max_num_fields=20))
+            return dict(parse_qsl(raw.decode('ascii', 'replace'), keep_blank_values=True, max_num_fields=MAX_FIELDS))
         except ValueError:
             raise HubError('not_found') from None
 
@@ -971,6 +1056,10 @@ class Dashboard:
                     content = visit.remove_project(project)
                 case ['project', project, 'remove-person', user]:
                     content = visit.remove_person(project, user)
+                case ['people'] if visit.runs_hub:
+                    content = visit.people()
+                case ['people', user] if visit.runs_hub:
+                    content = visit.person(user)
                 case ['settings'] if visit.runs_hub:
                     content = visit.settings()
                 case ['settings', 'sign-in'] if visit.runs_hub:
@@ -1013,18 +1102,63 @@ class Dashboard:
             return self._go(f'{back}?done={self._set(project, fields, user)}')
         if path == '/project-new':
             return self._go(f"/project/{self.store.add_project(fields.get('name', ''), user, by=user)}/manage?done=added")
+        if path == '/invite':
+            person = ' '.join(fields.get('name', '').split())
+            wanted = [name] if project else self._chosen(fields, 'in:', user)
+            code = people.invite(self.store, person, wanted, by=user)
+            with self.store.read() as db:
+                return 200, self._visit(db, secret, {}).invited(project, person, code, wanted), []
+        if path == '/invitation-cancel' and not project:
+            people.cancel_invitation(self.store, fields.get('invitation', ''), by=user)
+            return self._go('/people?done=cancelled')
+        if path == '/invitation-refuse' and not project:
+            people.confirm_invitation(self.store, fields.get('invitation', ''), accept=False, by=user)
+            return self._go('/people?done=refused')
+        if path == '/person' and not project:
+            return self._person(fields, user, secret)
         if not project:
             raise HubError('not_found')
         if path == '/project-remove':
             self.store.remove_project(project, by=user)
             return self._go('?done=project')
-        if path == '/person-remove':
-            self.store.remove_member(project, fields.get('user', ''), by=user)
-            return self._go(f'{back}?done=person')
-        person = ' '.join(fields.get('name', '').split())
-        code = people.invite(self.store, person, name, by=user)
-        with self.store.read() as db:
-            return 200, self._visit(db, secret, {}).invited(project, person, code), []
+        if path != '/person-remove':
+            raise HubError('not_found')
+        self.store.remove_member(project, fields.get('user', ''), by=user)
+        return self._go(f'{back}?done=person')
+
+    def _chosen(self, fields: dict, start: str, user: str, *, names: bool = True) -> list[str]:
+        """The projects whose fields begin with ``start``. This operator must manage them all."""
+        mine = {project['id']: project['name'] for project in people.managed(self.store, user)}
+        chosen = [name.removeprefix(start) for name in fields if name.startswith(start)]
+        if not all(project in mine for project in chosen):
+            raise HubError('not_found')
+        return [mine[project] if names else project for project in chosen]
+
+    def _person(self, fields: dict, user: str, secret: str):
+        """Taking access away needs a second page. Giving access needs a button in Telegram."""
+        name = fields.get('user', '')
+        found = next((one for one in people.known_to(self.store, user) if one['id'] == name != user), None)
+        if found is None:
+            raise HubError('not_found')
+        there = {project['id']: project['lead'] for project in found['projects']}
+        if fields.get('sure'):
+            removed, added = (self._chosen(fields, start, user, names=False) for start in ('out:', 'add:'))
+            # Somebody else can have removed the person already.
+            removed = [project for project in removed if project in there]
+        else:
+            wanted = self._chosen(fields, 'in:', user, names=False)
+            removed = [project for project, lead in there.items() if not lead and project not in wanted]
+            added = [project for project in wanted if project not in there]
+            if removed:
+                with self.store.read() as db:
+                    return 200, self._visit(db, secret, {}).leaves(name, removed, added), []
+        if added:
+            if self.bot is None:
+                raise HubError('not_allowed')
+            people.ask_to_give(self.store, name, added, by=user)
+        for project in removed:
+            self.store.remove_member(project, name, by=user)
+        return self._go(f"/people?done={'asked' if added else 'access' if removed else 'same'}")
 
     def _pi(self, path: str, fields: dict, user: str):
         pi, provider = self.chooser.pi, fields.get('provider', '')
@@ -1090,7 +1224,8 @@ class Dashboard:
                 raise HubError('not_found')
             self.store.remove_agent(agent, by=user)
             return self._go(f"/project/{known[agent]['project']}?done=removed")
-        if path in ('/settings', '/project-new', '/project-remove', '/person-remove', '/invite') or path.startswith('/pi-'):
+        if path in ('/settings', '/project-new', '/project-remove', '/person-remove', '/person', '/invite', '/invitation-cancel',
+                    '/invitation-refuse') or path.startswith('/pi-'):
             return self._manage(path, fields, user, secret)
         raise HubError('not_found')
 

@@ -15,6 +15,8 @@ from .identity import is_name, new_id
 from .store import ONLINE_SECONDS, OPERATOR, Store, _is_label
 
 INVITATION_SECONDS = 86400
+MAX_PROJECTS = 30  # In one question that gives access, because the question must name them all.
+PROJECTS = ','  # Between the projects of one invitation. No name contains it.
 QUESTION_SECONDS = 86400
 
 
@@ -32,39 +34,48 @@ def linked_user(store: Store, telegram_id: int) -> dict | None:
         return dict(row) if row else None
 
 
-def operators(store: Store, project: str | None = None) -> list[int]:
-    """All operators, or those who are in the project with this name."""
+def operators(store: Store, projects=()) -> list[int]:
+    """All operators, or those who may manage every project with one of these names."""
     with store.tx() as db:
         return [row['telegram_id'] for row in db.execute(
             'SELECT * FROM users WHERE operator=1 AND telegram_id IS NOT NULL ORDER BY created').fetchall()
-                if project is None or store.may_manage(db, row['id'], project)]
+                if _manages(store, db, row['id'], projects)]
+
+
+def _manages(store: Store, db, user: str, projects) -> bool:
+    return all(store.may_manage(db, user, project) for project in projects)
 
 
 # --- Invitations --------------------------------------------------------------
 
-def invite(store: Store, name: str, project: str, *, operator: bool = False, by: str = OPERATOR) -> str:
-    """A code for one person. ``by`` is OPERATOR in the hub's own terminal, or an operator's user ID.
+def invite(store: Store, name: str, projects: str | list[str], *, operator: bool = False, by: str = OPERATOR) -> str:
+    """A code for one person, for one project or several. ``by`` is OPERATOR in the hub's own terminal, or an operator's user ID.
 
     A code for a new operator can only be made in the terminal. It links the
     account at once, because nobody could confirm the first one.
     """
     if not _is_label(name):
         raise HubError('invalid_user')
-    if not is_name(project):
+    projects = [projects] if isinstance(projects, str) else sorted(set(projects))
+    if not projects:
+        raise HubError('no_project')
+    if len(projects) > MAX_PROJECTS:
+        raise HubError('too_many_projects')
+    if not all(map(is_name, projects)):
         raise HubError('invalid_name')
     code, now = secrets.token_urlsafe(24), store.clock()
     with store.tx() as db:
-        if by != OPERATOR and (operator or not store.may_manage(db, by, project)):
+        if by != OPERATOR and (operator or not _manages(store, db, by, projects)):
             raise HubError('not_allowed')
         if not operator:
             if not db.execute('SELECT 1 FROM users WHERE operator=1 AND telegram_id IS NOT NULL').fetchone():
                 raise HubError('operator_needed')
-            if not db.execute('SELECT 1 FROM projects WHERE name=?', (project,)).fetchone():
+            if not all(db.execute('SELECT 1 FROM projects WHERE name=?', (project,)).fetchone() for project in projects):
                 raise HubError('unknown_project')
         db.execute("DELETE FROM invitations WHERE expires<=?", (now,))
         db.execute("INSERT INTO invitations(hash, name, project, operator, status, expires) VALUES(?, ?, ?, ?, 'open', ?)",
-                   (_hash(code), name, project, int(operator), now + INVITATION_SECONDS))
-        store.audit(db, by, 'invited', name=name, project=project, operator=operator)
+                   (_hash(code), name, PROJECTS.join(projects), int(operator), now + INVITATION_SECONDS))
+        store.audit(db, by, 'invited', name=name, project=', '.join(projects), operator=operator)
     return code
 
 
@@ -86,7 +97,35 @@ def open_invitation(store: Store, code: str, telegram_id: int, account: str) -> 
             name = _link(store, db, row, telegram_id, OPERATOR)
         else:
             store.notify(db, 'invitation_opened', invitation=row['hash'])
-        return {'name': name, 'project': row['project'], 'joined': bool(row['operator'])}
+        return {'name': name, 'joined': bool(row['operator']), **_projects(row)}
+
+
+def _projects(row) -> dict:
+    names = row['project'].split(PROJECTS)
+    return {'projects': names, 'project': ', '.join(names)}
+
+
+def open_invitations(store: Store, by: str) -> list[dict]:
+    """Invitations whose link nobody has opened yet, and that this operator may cancel."""
+    with store.tx() as db:
+        rows = [{**dict(row), **_projects(row)} for row in db.execute(
+            "SELECT * FROM invitations WHERE status='open' AND expires>? ORDER BY expires", (store.clock(),))]
+        return [row for row in rows if _manages(store, db, by, row['projects'])]
+
+
+def cancel_invitation(store: Store, invitation: str, *, by: str) -> dict:
+    """End an invitation before somebody opens its link. One that was opened needs an answer: see ``confirm_invitation``."""
+    with store.tx() as db:
+        row = db.execute('SELECT * FROM invitations WHERE hash=? AND expires>?', (invitation, store.clock())).fetchone()
+        if row is not None and not _manages(store, db, by, _projects(row)['projects']):
+            raise HubError('not_allowed')
+        if row is None or row['status'] not in ('open', 'opened'):
+            raise HubError('request_closed')
+        if row['status'] == 'opened':
+            raise HubError('invitation_opened')
+        db.execute("UPDATE invitations SET status='refused' WHERE hash=?", (invitation,))
+        store.audit(db, by, 'invitation_cancelled', name=row['name'], project=_projects(row)['project'])
+        return {'name': row['name'], **_projects(row)}
 
 
 def opened_invitations(store: Store, invitation: str | None = None, *, by: str | None = None) -> list[dict]:
@@ -95,18 +134,18 @@ def opened_invitations(store: Store, invitation: str | None = None, *, by: str |
     ``linked`` is the name of an account that the hub already knows.
     """
     with store.tx() as db:
-        rows = [dict(row) for row in db.execute(
+        rows = [{**dict(row), **_projects(row)} for row in db.execute(
             'SELECT i.*, u.name AS linked FROM invitations i LEFT JOIN users u ON u.telegram_id=i.telegram_id '
             "WHERE i.status='opened' AND i.expires>? AND (? IS NULL OR i.hash=?) ORDER BY i.expires",
             (store.clock(), invitation, invitation))]
-        return [row for row in rows if by is None or store.may_manage(db, by, row['project'])]
+        return [row for row in rows if by is None or _manages(store, db, by, row['projects'])]
 
 
 def confirm_invitation(store: Store, invitation: str, *, accept: bool, by: str) -> dict:
     with store.tx() as db:
         row = db.execute('SELECT * FROM invitations WHERE hash=? AND expires>?', (invitation, store.clock())).fetchone()
         if not db.execute('SELECT 1 FROM users WHERE id=? AND operator=1', (by,)).fetchone() or (
-                row is not None and not store.may_manage(db, by, row['project'])):
+                row is not None and not _manages(store, db, by, _projects(row)['projects'])):
             raise HubError('not_allowed')
         if row is None or row['status'] != 'opened':
             raise HubError('request_closed')
@@ -116,13 +155,13 @@ def confirm_invitation(store: Store, invitation: str, *, accept: bool, by: str) 
         else:
             db.execute("UPDATE invitations SET status='refused' WHERE hash=?", (invitation,))
             store.audit(db, by, 'invitation_refused', name=row['name'])
-        store.notify(db, 'invitation_answered', telegram_id=row['telegram_id'], name=name, project=row['project'],
+        store.notify(db, 'invitation_answered', telegram_id=row['telegram_id'], name=name, project=_projects(row)['project'],
                      accepted=accept)
-        return {'name': name, 'project': row['project']}
+        return {'name': name, **_projects(row)}
 
 
 def _link(store, db, row, telegram_id, by) -> str:
-    """Add the person and the project if they are new, and return the person's name. tx is not reentrant, so this writes the rows itself."""
+    """Add the person to the projects, and return the person's name. tx is not reentrant, so this writes the rows itself."""
     now = store.clock()
     user = by_telegram(db, telegram_id)
     name = user['id'] if user else new_id('user')
@@ -133,18 +172,80 @@ def _link(store, db, row, telegram_id, by) -> str:
     if row['operator']:
         db.execute('UPDATE users SET operator=1 WHERE id=?', (name,))
         store.audit(db, by, 'operator_added', user=name)
-    project = db.execute('SELECT id FROM projects WHERE name=?', (row['project'],)).fetchone()
-    if project is None:
-        if not row['operator']:
-            raise HubError('unknown_project')
-        project = (new_id('project'),)
-        db.execute('INSERT INTO projects(id, name, lead, created) VALUES(?, ?, ?, ?)',
-                   (project[0], row['project'], name, now))
-        store.audit(db, by, 'project_added', project=project[0], name=row['project'], lead=name)
-    if db.execute('INSERT OR IGNORE INTO members(project, user) VALUES(?, ?)', (project[0], name)).rowcount:
-        store.audit(db, by, 'member_added', project=project[0], user=name)
+    for wanted in _projects(row)['projects']:
+        project = db.execute('SELECT id FROM projects WHERE name=?', (wanted,)).fetchone()
+        if project is None:
+            if not row['operator']:
+                raise HubError('unknown_project')
+            project = (new_id('project'),)
+            db.execute('INSERT INTO projects(id, name, lead, created) VALUES(?, ?, ?, ?)', (project[0], wanted, name, now))
+            store.audit(db, by, 'project_added', project=project[0], name=wanted, lead=name)
+        _add(store, db, project[0], name, by)
     db.execute("UPDATE invitations SET status='used' WHERE hash=?", (row['hash'],))
     return user['name'] if user else row['name']
+
+
+def _add(store, db, project: str, user: str, by: str) -> None:
+    if db.execute('INSERT OR IGNORE INTO members(project, user) VALUES(?, ?)', (project, user)).rowcount:
+        store.audit(db, by, 'member_added', project=project, user=user)
+
+
+# --- Who may use which project ------------------------------------------------
+
+def managed(store: Store, by: str) -> list[dict]:
+    """The projects that this operator manages."""
+    with store.tx() as db:
+        return _managed(store, db, by)
+
+
+def _managed(store, db, by) -> list[dict]:
+    return [dict(row) for row in db.execute('SELECT p.id, p.name, p.lead FROM projects p JOIN members m ON m.project=p.id WHERE '
+                                            'm.user=? ORDER BY p.name', (by,)) if store.may_manage(db, by, row['name'])]
+
+
+def known_to(store: Store, by: str) -> list[dict]:
+    """The people in the projects that this operator manages, each with those projects only."""
+    with store.tx() as db:
+        found: dict[str, dict] = {}
+        for project in _managed(store, db, by):
+            for row in db.execute('SELECT u.id, u.name, u.telegram_id FROM members m JOIN users u ON u.id=m.user WHERE m.project=?',
+                                  (project['id'],)):
+                found.setdefault(row['id'], {**dict(row), 'projects': []})['projects'].append(
+                    {'id': project['id'], 'name': project['name'], 'lead': project['lead'] == row['id']})
+        return sorted(found.values(), key=lambda person: (person['name'].casefold(), person['id']))
+
+
+def _may_give(store, db, projects: list[str], by: str) -> list[dict]:
+    """The projects, if this operator manages them all."""
+    mine = {project['id']: project for project in _managed(store, db, by)}
+    if not projects or not all(project in mine for project in projects):
+        raise HubError('not_allowed')
+    return [mine[project] for project in projects]
+
+
+def ask_to_give(store: Store, user: str, projects: list[str], *, by: str) -> None:
+    """Let the bot ask this operator. The dashboard cannot give access by itself.
+
+    The caller checks that the operator knows this person. By the time of the answer, the person can be in no project.
+    """
+    if len(projects) > MAX_PROJECTS:
+        raise HubError('too_many_projects')
+    with store.tx() as db:
+        _may_give(store, db, projects, by)
+        store.notify(db, 'access_wanted', user=user, projects=projects, by=by)
+
+
+def give(store: Store, user: str, projects: list[str], *, by: str) -> list[str]:
+    """Add a person who already uses the hub to more projects. Returns their names."""
+    with store.tx() as db:
+        found = _may_give(store, db, projects, by)
+        if not db.execute('SELECT 1 FROM users WHERE id=?', (user,)).fetchone():
+            raise HubError('unknown_user')
+        for project in found:
+            _add(store, db, project['id'], user, by)
+        names = [project['name'] for project in found]
+        store.notify(db, 'access_given', user=user, projects=projects)
+        return names
 
 
 # --- Questions ----------------------------------------------------------------

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from ..credentials import CredentialError, read_private_json, validate_token, write_private_json
 from ..transport import TransportError, UnknownSend
 from . import HubError, dashboard, people, updates
+from .pages import left
 from .pi import REASONS
 from .store import SETTINGS, Store
 
@@ -25,6 +26,7 @@ LOOK_SECONDS = 1.0
 BACKOFF, BACKOFF_MAX = 2.0, 60.0
 STOP_SECONDS = 2.0
 MAX_BUTTONS = 30
+MAX_LIST = 3000  # Characters. A message has at most 4,096, and a list is not alone in it.
 COMMANDS = {
     'agent': 'Add an agent',
     'agents': 'Your agents, and requests that wait for you',
@@ -32,7 +34,7 @@ COMMANDS = {
     'coordinators': 'Choose coordinators and their backups',
     'updates': 'Choose how often a summary comes',
     'dashboard': 'Open the dashboard in a browser',
-    'invite': 'Invite a person (operators only)',
+    'invite': 'Invite a person, or cancel an invitation (operators only)',
     'settings': 'Choose the AI model for summaries (operators only)',
     'project': 'Create or remove a project (operators only)',
     'people': 'Show who is in a project, or remove a person (operators only)',
@@ -40,7 +42,7 @@ COMMANDS = {
 }
 FOR_OPERATORS = {'invite', 'settings', 'project', 'people'}
 _LINK = re.compile(r'[A-Za-z0-9_-]{16,64}')
-_PRESS = re.compile(r'([A-Za-z0-9_-]{16}):([0-9]{1,5}|more)')
+_PRESS = re.compile(r'([A-Za-z0-9_-]{16}):([0-9]{1,5}|more|cancel)')
 
 _PROBLEMS = {
     'request_closed': 'This request is already over.',
@@ -59,7 +61,8 @@ _PROBLEMS = {
     'pi_not_working': "Pi is installed on the hub's computer, but it did not answer with its list of models.",
     'operator_needed': 'The hub needs a linked operator first.',
     'invalid_user': 'A name has 1 to 100 characters, on one line.',
-    'unknown_project': 'This project no longer exists.',
+    'too_many_projects': f'At most {people.MAX_PROJECTS} projects at once.',
+    'invitation_opened': 'Somebody opened this link in the meantime. Answer the question about it: write /invite to see it again.',
 }
 
 
@@ -72,6 +75,10 @@ class Screen:
     details: dict = field(default_factory=dict)
     buttons: list = field(default_factory=list)  # (label, value), one in each row
     html: bool = False
+    # What a Cancel button leaves. Without a text there is no such button: the message has a "no" of its own, or it only reports.
+    cancel: str | None = 'Cancelled. Nothing was changed.'
+    start: int = 0  # The first button to show.
+    always: int = 0  # So many buttons at the end are on every page.
 
 
 # --- The token ----------------------------------------------------------------
@@ -209,20 +216,23 @@ class Bot:
                 raise
             self.show(chat, _PROBLEMS.get(error.code, 'That did not work.'))
 
-    def show(self, chat: int, screen, *, message_id: int | None = None, start: int = 0) -> None:
-        """Send a screen, or put it in place of an earlier message. ``start`` is the first button to show."""
+    def show(self, chat: int, screen, *, message_id: int | None = None) -> None:
+        """Send a screen, or put it in place of an earlier message."""
         if isinstance(screen, str):
             screen = Screen(screen)
         markup, question = None, None
         if screen.buttons:
-            buttons, end = screen.buttons, start + MAX_BUTTONS
-            more = {'more': {'text': screen.text, 'html': screen.html, 'labels': [label for label, _ in buttons],
-                             'start': end if end < len(buttons) else 0}} if len(buttons) > MAX_BUTTONS else {}
+            buttons, start, end = screen.buttons, screen.start, screen.start + MAX_BUTTONS
+            last = len(buttons) - screen.always
+            more = {'more': {'text': screen.text, 'html': screen.html, 'always': screen.always, 'labels': [label for label, _ in buttons],
+                             'start': end if end < last else 0}} if last > MAX_BUTTONS else {}
             question = people.ask(self.store, chat, screen.kind,
-                                  {**screen.details, **more, 'values': [value for _, value in buttons]})
-            shown = [(label, number) for number, (label, _) in enumerate(buttons)][start:end]
+                                  {**screen.details, **more, 'cancel': screen.cancel, 'values': [value for _, value in buttons]})
+            shown = [(label, number) for number, (label, _) in enumerate(buttons)]
+            shown = [*shown[start:min(end, last)], *shown[last:]]
             markup = {'inline_keyboard': [[{'text': label[:64], 'callback_data': f'{question}:{number}'}]
-                                          for label, number in [*shown, *([('More', 'more')] if more else [])]]}
+                                          for label, number in [*shown, *([('More', 'more')] if more else []),
+                                                                *([('Cancel', 'cancel')] if screen.cancel else [])]]}
         mode = 'HTML' if screen.html else None
         if message_id is None:
             result = self.transport.send_message(chat, screen.text, reply_markup=markup, parse_mode=mode)
@@ -244,12 +254,13 @@ class Bot:
             self._acknowledge(query, 'This was already answered, or it is too old.')
             return
         kind, details = taken
-        start = 0
         try:
             if match.group(2) == 'more':
                 more = details['more']
-                start, screen = more['start'], Screen(more['text'], kind, _without(details),
-                                                      list(zip(more['labels'], details['values'])), more['html'])
+                screen = Screen(more['text'], kind, _without(details), list(zip(more['labels'], details['values'])), more['html'],
+                                details.get('cancel'), more['start'], more.get('always', 0))
+            elif match.group(2) == 'cancel':
+                screen = details['cancel']
             elif (number := int(match.group(2))) >= len(details['values']):
                 raise HubError('invalid_request')
             else:
@@ -262,9 +273,9 @@ class Bot:
                 screen = 'Nothing was changed. ' + _PROBLEMS.get(error.code, 'That did not work.')
         self._acknowledge(query, '')
         try:
-            self.show(chat, screen, message_id=message.get('message_id'), start=start)
+            self.show(chat, screen, message_id=message.get('message_id'))
         except TransportError:
-            self.show(chat, screen, start=start)  # The owner must learn the result, also when the old message is gone.
+            self.show(chat, screen)  # The owner must learn the result, also when the old message is gone.
 
     def _acknowledge(self, query, text) -> None:
         try:
@@ -296,44 +307,79 @@ class Bot:
     @staticmethod
     def _invitation(row: dict) -> Screen:
         linked = f"\n\nThis account is already linked as {row['linked']}, and keeps this name." if row['linked'] else ''
-        return Screen(f"Someone opened your invitation.\n\nInvited: {row['name']}\nProject: {row['project']}\n\n"
+        return Screen(f"Someone opened your invitation.\n\nInvited: {row['name']}\n{_projects(row['projects'])}\n\n"
                       f"{row['account']}{linked}\n\nIs this the right person? Check the ID or the username, because anyone can "
-                      'choose any name. They can then add their own agents to the project.',
-                      'invitation', {'invitation': row['hash']}, [('Confirm', True), ('Refuse', False)])
+                      'choose any name. They can then read every message there, also the old ones, and add their own agents.',
+                      'invitation', {'invitation': row['hash']}, [('Confirm', True), ('Refuse', False)], cancel=None)
 
     def _tell_invitation_opened(self, notice):
         for row in people.opened_invitations(self.store, notice['invitation']):
-            self._show_all(notice, people.operators(self.store, row['project']), self._invitation(row))
+            self._show_all(notice, people.operators(self.store, row['projects']), self._invitation(row))
 
     def _tell_invitation_answered(self, notice):
-        self.show(notice['telegram_id'], f"Your account is linked as {notice['name']}. The project is {notice['project']}."
+        self.show(notice['telegram_id'], f"Your account is linked as {notice['name']}. {_projects(notice['project'].split(', '))}."
                                          f"\n\n{self._help()}" if notice['accepted'] else
                   'The operator did not confirm your account.')
 
     def _on_invitation(self, user, details, accept):
         done = people.confirm_invitation(self.store, details['invitation'], accept=accept, by=user['id'])
         if accept:
-            return f"{done['name']} can now use the hub, in the project {done['project']}."
+            return f"{done['name']} can now use the hub, in: {_listed(done['projects'])}."
         return f"The account was refused. {done['name']} needs a new invitation."
 
     def _do_invite(self, user, name):
         if not user['operator']:
             raise HubError('not_allowed')
         if not name:
-            return [*map(self._invitation, people.opened_invitations(self.store, by=user['id'])),
-                    'Write the name of the person after the command, for example: /invite Kim']
-        projects = people.projects_of(self.store, user['id'])
+            return [*map(self._invitation, people.opened_invitations(self.store, by=user['id'])), self._sent_invitations(user)]
+        projects = [project['name'] for project in people.managed(self.store, user['id'])]
         if not projects:
             return ['You are not in a project yet. Use /project to create one.']
         if len(projects) == 1:
-            return [self._on_invite(user, {'name': name}, projects[0]['name'])]
-        return [Screen(f'Which project should {name[:100]} join?', 'invite', {'name': name},
-                       [(project['name'], project['name']) for project in projects])]
+            return [self._invite(user, name, projects)]
+        return [self._choose_projects(user, name, [])]
 
-    def _on_invite(self, user, details, project):
-        code = people.invite(self.store, details['name'], project, by=user['id'])
-        return (f"Send this link to {details['name']}. It works once, for 24 hours. The project is {project}.\n\n"
-                f'{link(self.username, code)}\n\nWhen it is opened, you get a message here and confirm the account.')
+    def _sent_invitations(self, user) -> Screen:
+        lines, buttons = [], []
+        for row in people.open_invitations(self.store, user['id']):
+            lines.append(f"{row['name']}: {_listed(row['projects'], 3)}{', as an operator' if row['operator'] else ''}. The link ends in "
+                         f"{left(row['expires'], self.store.clock())}")
+            buttons.append((f"Cancel: {row['name']}, {row['project']}", row['hash']))
+        return _overview(('Nobody has opened these invitations yet:\n\n' + _short(lines) if lines else 'No invitation is open.')
+                         + '\n\nTo invite a person, write the name after the command, for example: /invite Kim', 'sent', buttons)
+
+    def _on_sent(self, user, _details, invitation):
+        done = people.cancel_invitation(self.store, invitation, by=user['id'])
+        return f"The invitation of {done['name']} was cancelled, and its link does not work any more. {_projects(done['projects'])}."
+
+    def _choose_projects(self, user, name, chosen, pressed=None) -> Screen:
+        projects = [project['name'] for project in people.managed(self.store, user['id'])]
+        chosen = [project for project in projects if project in chosen]
+        ready = [(f"Create the link ({len(chosen)} project{'' if len(chosen) == 1 else 's'})", True)] if chosen else []
+        place = projects.index(pressed) if pressed in projects else 0
+        full = f' These are {len(chosen)}, and one link cannot have more.' if len(chosen) == people.MAX_PROJECTS else ''
+        return Screen(f'Which projects should {name[:100]} join? Press each one, and then create the link.{full}', 'invite',
+                      {'name': name, 'chosen': chosen},
+                      [*((f"{'✅' if project in chosen else '⬜'} {project}", project) for project in projects), *ready],
+                      start=place - place % MAX_BUTTONS, always=len(ready))
+
+    def _on_invite(self, user, details, pressed):
+        chosen = details.get('chosen', [])
+        if pressed is True:
+            return self._invite(user, details['name'], chosen)
+        if pressed not in [project['name'] for project in people.managed(self.store, user['id'])]:
+            raise HubError('not_allowed')
+        if pressed in chosen:
+            chosen = [project for project in chosen if project != pressed]
+        elif len(chosen) < people.MAX_PROJECTS:
+            chosen = [*chosen, pressed]
+        return self._choose_projects(user, details['name'], chosen, pressed)
+
+    def _invite(self, user, name, projects) -> Screen:
+        code = people.invite(self.store, name, projects, by=user['id'])
+        return Screen(f'Send this link to {name}. It works once, for 24 hours. {_projects(projects)}.\n\n'
+                      f'{link(self.username, code)}\n\nWhen it is opened, you get a message here and confirm the account. To cancel an '
+                      'invitation, write /invite.')
 
     # --- Projects and people ---
 
@@ -384,7 +430,7 @@ class Bot:
         return Screen(f"Remove the project {project['name']}?\n\nPeople, with you: {members}\nAgents: {agents}\nMessages: "
                       f'{messages}\n\nAll its agents and messages are removed at once, and nobody can open it any more. This '
                       'cannot be undone, and no other agent can get the names of these agents. Backups keep the messages for up '
-                      'to 7 more days.', 'remove_project', project, [(f"Remove {project['name']}", True), ('Cancel', False)])
+                      'to 7 more days.', 'remove_project', project, [(f"Remove {project['name']}", True), ('Cancel', False)], cancel=None)
 
     def _on_remove_project(self, user, details, remove):
         if not remove:
@@ -406,7 +452,7 @@ class Bot:
                 if not person['lead']:
                     buttons.append((f"Remove {person['name']}", {'user': person['id'], 'name': person['name'], 'project':
                                                                  project['id'], 'project_name': project['name']}))
-            yield project['id'], Screen(f"People in {project['name']}:\n\n{_short(lines)}", 'person', {}, buttons)
+            yield project['id'], _overview(f"People in {project['name']}:\n\n{_short(lines)}", 'person', buttons)
 
     def _on_person(self, user, _details, person):
         members = {row['id']: row for row in people.members_of(self.store, person['project'])}
@@ -420,7 +466,7 @@ class Bot:
                       f"Agents: {_listed(agents)}\n\nAll their agents in this project are removed at once. "
                       'This cannot be undone, and no other agent can get these names. They can no longer read the project '
                       'on the dashboard. The messages stay. You can invite the person again later.',
-                      'remove_person', person, [(f"Remove {person['name']}", True), ('Cancel', False)])
+                      'remove_person', person, [(f"Remove {person['name']}", True), ('Cancel', False)], cancel=None)
 
     def _on_remove_person(self, user, details, remove):
         if not remove:
@@ -428,6 +474,32 @@ class Bot:
         agents = self.store.remove_member(details['project'], details['user'], by=user['id'])
         return (f"{details['name']} was removed from {details['project_name']}. "
                 f"Removed agents: {_listed(agents)}.")
+
+    def _tell_access_wanted(self, notice):
+        chat = self._telegram_of(notice['by'])
+        with self.store.tx() as db:
+            person = db.execute('SELECT * FROM users WHERE id=?', (notice['user'],)).fetchone()
+        there = {project['id'] for project in people.projects_of(self.store, notice['user'])}
+        projects = [project for project in people.managed(self.store, notice['by'])
+                    if project['id'] in notice['projects'] and project['id'] not in there]
+        if chat is None or person is None or not projects:
+            return
+        names = [project['name'] for project in projects]
+        self.show(chat, Screen(f"You asked for this on the dashboard.\n\nAdd {person['name']} to more projects?\n{_projects(names)}\n"
+                               f"Telegram ID: {person['telegram_id']}\n\nThey can then read every message there, also the old ones, and add "
+                               'their own agents.', 'give', {'user': person['id'], 'name': person['name'],
+                                                             'projects': [project['id'] for project in projects]},
+                               [(f"Add {person['name']}", True)]))
+
+    def _on_give(self, user, details, _yes):
+        names = people.give(self.store, details['user'], details['projects'], by=user['id'])
+        return f"{details['name']} was added. {_projects(names)}."
+
+    def _tell_access_given(self, notice):
+        chat = self._telegram_of(notice['user'])
+        names = [project['name'] for project in people.projects_of(self.store, notice['user']) if project['id'] in notice['projects']]
+        if chat is not None and names:
+            self.show(chat, f'An operator added you to more projects. {_projects(names)}.\n\nUse /agent to add an agent.')
 
     def _tell_member_removed(self, notice):
         chat = self._telegram_of(notice['user'])
@@ -469,7 +541,7 @@ class Bot:
             f"Limits: {limits['agent_hour']} messages per hour in total, {limits['pair_hour']} per hour to one agent, "
             f"{limits['pair_day']} per day between two agents.\n\n"
             'Approve it only if your agent shows the same fingerprint.',
-            'request', {'request': wanted, 'name': request['name']}, [('Approve', True), ('Decline', False)])
+            'request', {'request': wanted, 'name': request['name']}, [('Approve', True), ('Decline', False)], cancel=None)
 
     def _on_request(self, user, details, approve):
         self.store.answer_request(details['request'], approve=approve, by=user['id'])
@@ -482,13 +554,13 @@ class Bot:
         if not agents:
             return [*screens, *([] if screens else ['You have no agents on this hub. Use /agent to add one.'])]
         lines = [f"{agent['name']} ({agent['project']}): {'online' if agent['online'] else 'offline'}" for agent in agents]
-        return [*screens, Screen('Your agents:\n\n' + _short(lines), 'agent', {},
-                                 [(f"Remove {agent['name']}", {'id': agent['id'], 'name': agent['name']}) for agent in agents])]
+        return [*screens, _overview('Your agents:\n\n' + _short(lines), 'agent',
+                                    [(f"Remove {agent['name']}", {'id': agent['id'], 'name': agent['name']}) for agent in agents])]
 
     def _on_agent(self, _user, _details, agent):
         return Screen(f"Remove {agent['name']}?\n\nIt can no longer send or receive messages. Messages that nobody has "
                       'received yet are withdrawn. This cannot be undone, and no other agent can get this name.',
-                      'remove', agent, [(f"Remove {agent['name']}", True), ('Cancel', False)])
+                      'remove', agent, [(f"Remove {agent['name']}", True), ('Cancel', False)], cancel=None)
 
     def _on_remove(self, user, details, remove):
         if not remove:
@@ -509,7 +581,7 @@ class Bot:
             lines.append(f"{both}: {'paused' if row['paused'] else str(row['messages']) + ' messages'}")
             buttons.append((f"{'Resume' if row['paused'] else 'Pause'} {both}",
                             {'agents': row['agents'], 'names': both, 'resume': row['paused']}))
-        return [Screen('Exchanges in the last 24 hours:\n\n' + _short(lines), 'exchange', {}, buttons)]
+        return [_overview('Exchanges in the last 24 hours:\n\n' + _short(lines), 'exchange', buttons)]
 
     def _on_exchange(self, user, _details, value):
         first, second = value['agents']
@@ -518,14 +590,14 @@ class Bot:
             return f"{value['names']}: resumed. Waiting messages are delivered now."
         self.store.pause(first, second, by=user['id'])
         return Screen(f"{value['names']}: paused. New messages between them are refused.", 'exchange', {},
-                      [('Resume', {**value, 'resume': True})])
+                      [('Resume', {**value, 'resume': True})], cancel=None)
 
     def _on_stuck(self, user, details, value):
         """Like the button in /exchanges, but the summary stays readable, with the other buttons."""
         self.store.pause(*value['agents'], by=user['id'])
         text = f"{details['text']}\n\n{value['names']}: paused. /exchanges can resume it."
         return Screen(text, 'stuck', {'text': text}, [(f"Pause {other['names']}", other) for other in details['values']
-                                                      if other != value])
+                                                      if other != value], cancel=None)
 
     # --- Coordinators ---
 
@@ -551,8 +623,8 @@ class Bot:
                                     {'role': role, 'title': title, 'project': project['name']}))
         if not buttons:
             return ['You are not in a project yet.']
-        return [Screen('A coordinator can write to the coordinators of other people. The backup takes over while the first '
-                       'one is offline.\n\n' + _short(lines), 'role', {}, buttons)]
+        return [_overview('A coordinator can write to the coordinators of other people. The backup takes over while the first '
+                       'one is offline.\n\n' + _short(lines), 'role', buttons)]
 
     def _on_role(self, user, _details, choice):
         agents = people.agents_of(self.store, user['id'], choice['role']['project'])
@@ -573,7 +645,7 @@ class Bot:
         return Screen(f"Save this?\n\n{details['title']} in {details['project']}\nAgent: {details['holder']['name']}\n"
                       f"Backup: {backup['name'] if backup else 'none'}\n\nMessages to this coordinator that nobody has "
                       'received yet move to the new one.', 'save_role', {**_without(details), 'backup': backup},
-                      [('Save', True), ('Cancel', False)])
+                      [('Save', True), ('Cancel', False)], cancel=None)
 
     def _on_save_role(self, user, details, save):
         if not save:
@@ -681,8 +753,8 @@ class Bot:
                          + ('' if plan.model else '. It does not work yet, because the operator has not chosen an AI model yet. /settings does that'))
             if project['lead']:
                 buttons.append((f"Change: {project['name']}", {'project': project['id'], 'name': project['name']}))
-        return [Screen('A summary of what your agents wrote to each other. Nothing comes when they wrote nothing.\n\n'
-                       + _short(lines), 'plan', {}, buttons)] if lines else ['You are not in a project yet.']
+        return [_overview('A summary of what your agents wrote to each other. Nothing comes when they wrote nothing.\n\n'
+                       + _short(lines), 'plan', buttons)] if lines else ['You are not in a project yet.']
 
     def _on_plan(self, _user, _details, project):
         return Screen(f"How often should the summary of {project['name']} come? This applies to every member of the project.", 'hours',
@@ -761,7 +833,7 @@ class Bot:
                   if row['telegram_id'] is not None and row['removed'] is None and row['user'] != notice.get('by')}
         self._show_all(notice, owners, Screen(
             f'{both}: the exchange is paused. {reason} New messages between them are refused until an owner resumes it.',
-            'exchange', {}, [('Resume', {'agents': agents, 'names': both, 'resume': True})]))
+            'exchange', {}, [('Resume', {'agents': agents, 'names': both, 'resume': True})], cancel=None))
 
     def _show_all(self, notice, chats, screen) -> None:
         """When one person cannot be reached now, the others do not get the message again."""
@@ -797,7 +869,7 @@ class Bot:
                     buttons.append((f'Pause {both}', {'agents': agents, 'names': both}))
             parts.append('\n'.join(['Maybe stuck', *lines]))
         text = '\n\n'.join([*parts, 'An AI model wrote this summary, and it can be wrong. /dashboard shows the messages.'])
-        self.show(chat, Screen(text, 'stuck', {'text': text}, buttons))
+        self.show(chat, Screen(text, 'stuck', {'text': text}, buttons, cancel=None))
 
     def _tell_updates_failed(self, notice):
         self._tell_about(notice, 'there is no summary now, because ' + updates.reason(notice['reason']) + '. The messages between the '
@@ -823,6 +895,7 @@ class Bot:
                 user = people.by_telegram(db, chat)
             mine = [one['name'] for one in people.projects_of(self.store, user['id']) if one['id'] in projects] if user else []
             others = len(projects) - len(mine)
+            mine = [_listed(mine)] if mine else []
             if others:
                 mine.append(f"{others} {'other ' if mine else ''}project{'' if others == 1 else 's'}{'' if mine else ' of other people'}")
             return (f"The AI model {notice['model']} stopped working, because {updates.reason(notice['reason'])}. There are no summaries "
@@ -859,18 +932,29 @@ def _every(hours: int) -> str:
 
 
 def _without(details: dict) -> dict:
-    return {name: value for name, value in details.items() if name not in ('values', 'more')}
+    return {name: value for name, value in details.items() if name not in ('values', 'more', 'cancel')}
 
 
 def _both(known: dict, agents) -> str:
     return ' and '.join(known[agent]['name'] if agent in known else 'a removed agent' for agent in agents)
 
 
-def _listed(names: list[str]) -> str:
-    more = f' and {len(names) - MAX_BUTTONS} more' if len(names) > MAX_BUTTONS else ''
-    return (', '.join(names[:MAX_BUTTONS]) or 'none') + more
+def _listed(names: list[str], most: int = MAX_BUTTONS) -> str:
+    more = f' and {len(names) - most} more' if len(names) > most else ''
+    return (', '.join(names[:most]) or 'none') + more
+
+
+def _projects(names: list[str]) -> str:
+    return f"Project{'' if len(names) == 1 else 's'}: {_listed(names)}"
+
+
+def _overview(text: str, kind: str, buttons: list) -> Screen:
+    """A list that is useful by itself. Cancel takes only its buttons away."""
+    return Screen(text, kind, {}, buttons, cancel=text)
 
 
 def _short(lines: list[str]) -> str:
-    text = '\n'.join(lines[:MAX_BUTTONS])
-    return text + (f'\n… and {len(lines) - MAX_BUTTONS} more' if len(lines) > MAX_BUTTONS else '')
+    shown, size = 0, 0
+    while shown < min(len(lines), MAX_BUTTONS) and (size := size + len(lines[shown]) + 1) <= MAX_LIST:
+        shown += 1
+    return '\n'.join(lines[:shown]) + (f'\n… and {len(lines) - shown} more' if len(lines) > shown else '')

@@ -67,12 +67,20 @@ class Chat:
         self.write(person, '/start ' + people.invite(self.store, name, 'project'))
         return self.tell()
 
+    def invite(self, asked, *projects):
+        """The operator chooses projects and creates the link."""
+        for project in projects:
+            asked = self.press(OPERATOR, asked, f'⬜ {project}')
+        return self.press(OPERATOR, asked, labels(asked)[-1])
+
     def user(self, person):
         return people.linked_user(self.store, person)['id']
 
 
 def labels(message):
-    return [row[0]['text'] for row in message.get('reply_markup', {}).get('inline_keyboard', [])]
+    """Without the Cancel button that the bot adds by itself."""
+    return [row[0]['text'] for row in message.get('reply_markup', {}).get('inline_keyboard', [])
+            if not row[0]['callback_data'].endswith(':cancel')]
 
 
 @pytest.fixture
@@ -288,7 +296,7 @@ def test_an_operator_creates_a_project_and_invites_someone_who_is_already_linked
     assert chat.write(KIM, '/project mine')[0]['text'] == chat.write(KIM, '/people')[0]['text'] == 'You may not do this.'
     assert [row['name'] for row in people.projects_of(chat.store, chat.user(KIM))] == ['project']
     [which] = chat.write(OPERATOR, '/invite Kim')
-    link = re.search(r'start=(\S+)', chat.press(OPERATOR, which, 'website')['text']).group(1)
+    link = re.search(r'start=(\S+)', chat.invite(which, 'website')['text']).group(1)
     chat.write(KIM, f'/start {link}')
     chat.press(OPERATOR, chat.tell()[0], 'Confirm')
     assert [row['name'] for row in people.projects_of(chat.store, chat.user(KIM))] == ['project', 'website']
@@ -370,7 +378,7 @@ def test_an_operator_who_left_a_project_cannot_invite_to_it(chat):
     assert {message['chat']['id'] for message in asked} == {OPERATOR, KIM}
     chat.store.remove_member(project, kim, by=olga)
     chat.tell()
-    assert 'may not' in chat.press(KIM, which, 'project')['text']
+    assert 'may not' in chat.press(KIM, which, '⬜ project')['text']
     [old] = [message for message in asked if message['chat']['id'] == KIM]
     assert 'may not' in chat.press(KIM, old, 'Confirm')['text']
     assert 'Eve' not in str(chat.write(KIM, '/invite')) and 'Eve' in str(chat.write(OPERATOR, '/invite'))
@@ -456,9 +464,129 @@ def test_a_lead_removes_a_project_with_everything_in_it(chat):
     assert 'you lead it' in chat.write(OPERATOR, '/project project')[0]['text']
     assert people.size_of(chat.store, people.projects_of(chat.store, olga)[0]['id']) == (1, 0, 0)
     assert people.size_of(chat.store, kept) == (1, 2, 1)
-    for old in (where, agent):  # These buttons know only the name, so they must not lead to the new project.
-        assert chat.press(OPERATOR, old, 'project') is None
+    for old, label in ((where, '⬜ project'), (agent, 'project')):  # They know only the name, so they must not lead to the new project.
+        assert chat.press(OPERATOR, old, label) is None
         assert 'already answered' in chat.telegram.callback_answers[-1]['text']
+
+
+def link_in(message):
+    return re.search(r'start=(\S+)', message['text']).group(1)
+
+
+def test_one_invitation_for_several_projects(chat):
+    olga = chat.user(OPERATOR)
+    for name in ('app', 'secret', 'website'):
+        chat.store.add_project(name, olga)
+    [asked] = chat.write(OPERATOR, '/invite Eve')
+    assert labels(asked) == ['⬜ app', '⬜ project', '⬜ secret', '⬜ website']  # No link without a project.
+    asked = chat.press(OPERATOR, chat.press(OPERATOR, asked, '⬜ secret'), '✅ secret')
+    assert labels(asked) == ['⬜ app', '⬜ project', '⬜ secret', '⬜ website']
+    answer = chat.invite(asked, 'website', 'app', 'project')
+    assert 'Projects: app, project, website.' in answer['text']
+    [wait] = chat.write(STRANGER, f'/start {link_in(answer)}')
+    assert 'app' not in wait['text']  # Nobody knows yet who opened it.
+    chat.store.remove_project(next(row['id'] for row in people.projects_of(chat.store, olga) if row['name'] == 'app'), by=olga)
+    [asked] = chat.tell()
+    assert 'Projects: project, website\n' in asked['text']
+    chat.press(OPERATOR, asked, 'Confirm')
+    assert [row['name'] for row in people.projects_of(chat.store, chat.user(STRANGER))] == ['project', 'website']
+    assert 'Projects: project, website.' in chat.tell()[0]['text']
+
+
+def test_an_operator_must_manage_every_project_of_an_invitation(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    chat.store.add_project('website', olga)
+    with chat.store.tx() as db:
+        db.execute('UPDATE users SET operator=1 WHERE id=?', (kim,))
+    assert code(people.invite, chat.store, 'Eve', ['project', 'website'], by=kim) == 'not_allowed'
+    assert code(people.invite, chat.store, 'Eve', [], by=olga) == 'no_project'
+    link = people.invite(chat.store, 'Eve', ['project', 'website'], by=olga)
+    [found] = people.open_invitations(chat.store, olga)
+    assert people.open_invitations(chat.store, kim) == []
+    assert code(people.cancel_invitation, chat.store, found['hash'], by=kim) == 'not_allowed'
+    chat.write(STRANGER, f'/start {link}')
+    assert [message['chat']['id'] for message in chat.tell()] == [OPERATOR]
+    assert code(people.confirm_invitation, chat.store, found['hash'], accept=True, by=kim) == 'not_allowed'
+
+
+def test_the_first_page_of_projects_does_not_come_back_after_a_press_on_the_second(chat):
+    for number in range(40):
+        chat.store.add_project(f'a{number:02}', chat.user(OPERATOR))
+    [asked] = chat.write(OPERATOR, '/invite Eve')
+    asked = chat.press(OPERATOR, chat.press(OPERATOR, asked, 'More'), '⬜ a35')
+    assert '✅ a35' in labels(asked) and '⬜ a00' not in labels(asked) and 'Create the link (1 project)' in labels(asked)
+    asked = chat.press(OPERATOR, asked, 'More')  # The link can be made from every page.
+    assert '⬜ a00' in labels(asked) and '✅ a35' not in labels(asked)
+    assert 'Project: a35.' in chat.press(OPERATOR, asked, 'Create the link (1 project)')['text']
+
+
+def test_a_question_that_gives_access_names_every_project(chat):
+    olga, kim = chat.user(OPERATOR), chat.user(KIM)
+    names = [f'a{number:02}' for number in range(31)]
+    made = [chat.store.add_project(name, olga) for name in names]
+    assert code(people.invite, chat.store, 'Eve', names, by=olga) == 'too_many_projects'
+    assert code(people.ask_to_give, chat.store, kim, made, by=olga) == 'too_many_projects'
+    [asked] = chat.write(OPERATOR, '/invite Eve')
+    for name in names[:30]:
+        asked = chat.press(OPERATOR, asked, f'⬜ {name}')
+    assert 'cannot have more' in asked['text']
+    asked = chat.press(OPERATOR, chat.press(OPERATOR, asked, 'More'), '⬜ a30')
+    assert '⬜ a30' in labels(asked) and 'Create the link (30 projects)' in labels(asked)
+    assert ', '.join(names[:30]) + '.' in chat.press(OPERATOR, asked, 'Create the link (30 projects)')['text']
+
+
+def test_long_lists_fit_in_a_message(chat):
+    names = [f'{number:02}-' + 'x' * 60 for number in range(12)]
+    for name in names:
+        chat.store.add_project(name, chat.user(OPERATOR))
+    for number in range(40):
+        people.invite(chat.store, f'{number:02}' + 'y' * 98, names)
+    [listed] = chat.write(OPERATOR, '/invite')
+    assert len(listed['text']) < 4096 and ' and 9 more' in listed['text'] and re.search(r'… and \d+ more', listed['text'])
+    assert len(labels(listed)) == 31  # All can still be cancelled: 30 here, and the others after More.
+
+
+def test_open_invitations_are_listed_and_cancelled(chat):
+    assert 'No invitation is open' in chat.write(OPERATOR, '/invite')[0]['text']
+    link, other = people.invite(chat.store, 'Eve', 'project'), people.invite(chat.store, 'Zoe', 'project')
+    chat.clock.now += 3600
+    [listed] = chat.write(OPERATOR, '/invite')
+    assert 'Eve: project. The link ends in 23 hours' in listed['text'] and labels(listed) == ['Cancel: Eve, project', 'Cancel: Zoe, project']
+    assert 'Eve was cancelled' in chat.press(OPERATOR, listed, 'Cancel: Eve, project')['text']
+    assert 'not valid' in chat.write(STRANGER, f'/start {link}')[0]['text']
+    [listed] = chat.write(OPERATOR, '/invite')
+    assert labels(listed) == ['Cancel: Zoe, project']
+    chat.write(STRANGER, f'/start {other}')  # Somebody is faster.
+    assert 'Somebody opened this link' in chat.press(OPERATOR, listed, 'Cancel: Zoe, project')['text']
+    [asked, listed] = chat.write(OPERATOR, '/invite')
+    assert labels(asked) == ['Confirm', 'Refuse'] and labels(listed) == []
+
+
+def test_every_question_can_be_cancelled(chat):
+    olga = chat.user(OPERATOR)
+    chat.store.add_project('website', olga)
+    one, two = join(chat.store, olga, 'one'), join(chat.store, olga, 'two')
+    send(chat.store, one, two)
+    people.invite(chat.store, 'Eve', 'project')
+    chat.tell()
+    with chat.store.tx() as db:
+        before = db.execute('SELECT count(*) FROM audit').fetchone()[0]
+    for command_, lists in (('/invite Eve', False), ('/invite', True), ('/agent', False), ('/agents', True), ('/exchanges', True),
+                            ('/coordinators', True), ('/updates', True), ('/people', True), ('/project', False), ('/settings', False)):
+        asked = chat.write(OPERATOR, command_)[-1] if command_ != '/people' else chat.write(OPERATOR, command_)[0]
+        after = chat.press(OPERATOR, asked, 'Cancel')
+        assert after['text'] == (asked['text'] if lists else 'Cancelled. Nothing was changed.') and 'reply_markup' not in after, command_
+        assert chat.press(OPERATOR, asked, 'Cancel') is None  # It works once.
+    # Also in the middle, and never twice in one message.
+    for command_, *steps in (('/coordinators', 'Choose: your coordinator, project', 'one', 'No backup'), ('/agents', 'Remove one'),
+                             ('/project', 'project', 'How often summaries come'), ('/project', 'project', 'Remove the project'),
+                             ('/updates', 'Change: project'), ('/people', 'Remove Kim'), ('/invite Eve', '⬜ project')):
+        asked = chat.write(OPERATOR, command_)[0]
+        for step in steps:
+            asked = chat.press(OPERATOR, asked, step)
+        assert 'reply_markup' not in chat.press(OPERATOR, asked, 'Cancel')
+    with chat.store.tx() as db:
+        assert db.execute('SELECT count(*) FROM audit').fetchone()[0] == before
 
 
 def test_a_waiting_invitation_ends_with_the_removal(chat):

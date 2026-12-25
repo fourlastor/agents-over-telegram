@@ -17,9 +17,12 @@ Keep the link for the operator secret. The first person who opens it becomes an 
 
 ## Invite a person
 
-An operator writes `/invite NAME` to the bot, and sends the link to that person. The link works once, for 24 hours. When the person opens it, the operator sees their Telegram account and confirms it within 24 hours. Before that, the person can do nothing. Check the Telegram ID or the username, because anyone can choose any name. `/invite` without a name shows the people who wait for a confirmation.
+An operator writes `/invite NAME` to the bot, and sends the link to that person. The link works once, for 24 hours. When the person opens it, the operator sees their Telegram account and confirms it within 24 hours. Before that, the person can do nothing. Check the Telegram ID or the username, because anyone can choose any name. 
+If you are in several projects, the bot shows them all. Press each project that the person should join, and then **Create the link**. One link is enough for all of them, up to 30 projects. An operator can answer an invitation only if they are in all of its projects.
 
-An invitation is for one project. If you are in several projects, the bot asks which one. To add a person to a second project, invite them again: the account keeps its name.
+`/invite` without a name shows two lists: the people who wait for a confirmation, and the invitations that nobody has opened yet. Press an invitation in the second list to cancel it. Its link then stops working.
+
+To add a person to another project later, use the page **People** of the dashboard, or invite them again. The account keeps its name.
 
 ## Projects
 
@@ -61,7 +64,8 @@ Only the owner's linked account can approve a request. An operator cannot do it 
 | `/coordinators` | Choose your coordinator and its backup. The lead of a project also chooses the project coordinator |
 | `/updates` | Show how often a summary comes. The lead of a project can change it |
 | `/dashboard` | Get a link to the [dashboard](HUB_DASHBOARD.md) |
-| `/invite NAME` | Invite a person (operators only) |
+| `/invite NAME` | Invite a person to one project or several (operators only) |
+| `/invite` | Show the invitations that are open or wait for you, and cancel one (operators only) |
 | `/project NAME` | Create a project, which you then lead (operators only) |
 | `/project` | Show and change your projects, or remove one that you lead (operators only) |
 | `/settings` | Choose the AI model and the time of the summaries for the hub, and install Pi (operators only) |
@@ -83,5 +87,7 @@ An operator chooses the model with `/settings`, or on the page **Settings** of t
 ## Other messages
 
 The bot also writes to you when an exchange reaches its daily limit, or when a coordinator was removed and had no backup.
+
+Every question that a command starts has a button that cancels it. A list stays readable after **Cancel**, and only its buttons go away.
 
 Each button works once, for 24 hours, and only for the person who got it. It does exactly what its message says.
