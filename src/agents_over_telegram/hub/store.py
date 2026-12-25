@@ -365,13 +365,18 @@ class Store:
             row = db.execute('SELECT * FROM projects WHERE id=?', (project,)).fetchone()
             if row is None:
                 raise HubError('unknown_project')
-            if by not in (OPERATOR, row['lead']) and not db.execute('SELECT 1 FROM users WHERE id=? AND operator=1',
-                                                                    (by,)).fetchone():
+            # An operator who was removed from the project may still have the buttons.
+            if by not in (OPERATOR, row['lead']) and not db.execute(
+                    'SELECT 1 FROM users u JOIN members m ON m.user=u.id WHERE u.id=? AND u.operator=1 AND m.project=?',
+                    (by, project)).fetchone():
                 raise HubError('not_allowed')
             if user == row['lead']:
                 raise HubError('project_lead')
             if not db.execute('DELETE FROM members WHERE project=? AND user=?', (project, user)).rowcount:
                 raise HubError('unknown_user')
+            # An open question must not remove the person again after a new invitation.
+            db.execute("DELETE FROM questions WHERE kind='remove_person' AND json_extract(details, '$.project')=? AND "
+                       "json_extract(details, '$.user')=?", (project, user))
             # First the roles, so that no agent gets one that ends a moment later.
             for role in db.execute('DELETE FROM roles WHERE project=? AND user=? RETURNING *', (project, user)).fetchall():
                 self.audit(db, by, 'role_ended', role=self._role(role))

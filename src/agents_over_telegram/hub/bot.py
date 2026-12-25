@@ -49,6 +49,7 @@ _PROBLEMS = {
     'invalid_role': 'One of these agents can no longer have this role.',
     'project_lead': 'The lead of a project cannot be removed from it.',
     'unknown_user': 'This person is no longer in the project.',
+    'hub_in_review': 'The hub was restored from a backup. The dashboard opens again when the operator has finished the review.',
     'operator_needed': 'The hub needs a linked operator first.',
     'invalid_user': 'A name has 1 to 100 characters, on one line.',
     'unknown_project': 'This project no longer exists.',
@@ -357,8 +358,11 @@ class Bot:
             screens.append(Screen(f"People in {project['name']}:\n\n{_short(lines)}", 'person', {}, buttons))
         return screens or ['You are not in a project yet.']
 
-    def _on_person(self, _user, _details, person):
-        found = next((row for row in people.members_of(self.store, person['project']) if row['id'] == person['user']), None)
+    def _on_person(self, user, _details, person):
+        members = {row['id']: row for row in people.members_of(self.store, person['project'])}
+        if user['id'] not in members:
+            raise HubError('not_allowed')
+        found = members.get(person['user'])
         if found is None:
             raise HubError('unknown_user')
         agents = [agent['name'] for agent in people.agents_of(self.store, person['user'], person['project'])]

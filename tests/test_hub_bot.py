@@ -338,8 +338,35 @@ def test_who_can_remove_whom(chat):
     [listed] = chat.write(OPERATOR, '/people')
     sure = chat.press(OPERATOR, listed, 'Remove Lee')
     chat.store.remove_member(project, lee, by=olga)
-    assert 'no longer in the project' in chat.press(OPERATOR, sure, 'Remove Lee')['text']
-    assert [row['name'] for row in people.members_of(chat.store, project)] == ['Olga', 'Kim']
+    # An old question does not remove a person who was invited again.
+    chat.store.add_member(project, lee)
+    assert chat.press(OPERATOR, sure, 'Remove Lee') is None
+    assert [row['name'] for row in people.members_of(chat.store, project)] == ['Olga', 'Kim', 'Lee']
+
+
+def test_an_operator_who_left_a_project_cannot_use_old_buttons(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    project = people.projects_of(chat.store, olga)[0]['id']
+    lee = chat.store.add_user('Lee', telegram_id=STRANGER)
+    chat.store.add_member(project, lee)
+    with chat.store.tx() as db:
+        db.execute('UPDATE users SET operator=1 WHERE id=?', (kim,))
+    [first], [second] = chat.write(KIM, '/people'), chat.write(KIM, '/people')
+    sure = chat.press(KIM, first, 'Remove Lee')
+    chat.store.remove_member(project, kim, by=olga)
+    for message in (second, sure):
+        assert 'may not' in chat.press(KIM, message, 'Remove Lee')['text']
+    assert [row['name'] for row in people.members_of(chat.store, project)] == ['Olga', 'Lee']
+
+
+def test_the_dashboard_stays_closed_until_a_restored_hub_is_reviewed(chat):
+    with chat.store.tx() as db:
+        db.execute('UPDATE hub SET review=1')
+    [answer] = chat.write(KIM, '/dashboard')
+    assert 'restored from a backup' in answer['text'] and 'http' not in answer['text']
+    with chat.store.tx() as db:
+        db.execute('UPDATE hub SET review=NULL')
+    assert 'sign-in?code=' in chat.write(KIM, '/dashboard')[0]['text']
 
 
 def test_exchanges_can_be_paused_and_resumed(chat):
