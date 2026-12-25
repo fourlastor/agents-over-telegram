@@ -760,8 +760,6 @@ class _Visit:
         elif text.endswith((':', '?')) and one.ended is None:  # Then the last line is a question, and it becomes the name of the field.
             text, _, question = text.rpartition('\n')
             question = question.rstrip(':')
-        elif one.ended is None and one.key:
-            text = text or 'One moment, please.'
         lines = []
         for part in re.split(r'(https://[^\s<>"]+)', text.strip()):
             lines.append(link(part, part, rel='noreferrer', target='_blank') if part.startswith('https://') else part)
@@ -774,14 +772,15 @@ class _Visit:
                                  class_='actions'), here='Settings')
         secret = one.key or bool(re.search('key|token|secret|password', question or '', re.IGNORECASE))
         field = self._fields('/pi-answer', 'Continue', {}, tag(
-            'label', question or 'Code or address from the other page, only if you are asked for it', tag(
+            'label', question or ('Your answer' if one.key else 'Code or address from the other page, only if you are asked for it'), tag(
                 'input', name='answer', type='password' if secret else 'text', required=True, maxlength='4000', autocomplete='off',
                 spellcheck='false')))
-        end = [field if question or not one.key else None,
+        end = [field if question or not one.key or (text and not one.answered) else None,
                tag('p', "The hub keeps this only in Pi's folder on its computer, and never shows a key again." if secret else
                    'Sign in on the other page. This page then goes on by itself.', class_='note'),
                tag('div', self.form('/pi-cancel', 'Cancel', {}), class_='actions')]
-        return self.page(f'Sign in to {one.provider}', tag('div', lines, class_='panel empty text') if text.strip() else None,
+        return self.page(f'Sign in to {one.provider}', tag('div', lines if text.strip() else 'One moment, please.', class_='panel empty text')
+                         if text.strip() or one.key and not question else None,
                          tag('div', end, class_='steps', data_soon=True), here='Settings')
 
     def settings(self) -> bytes:

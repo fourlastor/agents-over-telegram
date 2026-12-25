@@ -768,7 +768,7 @@ class Bot:
         done, failure = self.told.setdefault(notice['id'], set()), None
         for chat in sorted(set(chats) - done):
             try:
-                self.show(chat, screen)
+                self.show(chat, screen(chat) if callable(screen) else screen)
             except TransportError as error:
                 if not _is_final(error):
                     failure = error
@@ -807,8 +807,8 @@ class Bot:
         self._tell_about(notice, 'summaries work again.')
 
     def _tell_model_stopped(self, notice):
-        names = updates.users_of(self.store, notice['model'])
-        if not names:
+        projects = updates.users_of(self.store, notice['model'])
+        if not projects:
             return  # Another model was chosen in the meantime.
         step = {
             'model_gone': 'Choose another model with /settings.',
@@ -816,9 +816,19 @@ class Bot:
             'model_no_credit': 'Look at your account at the provider, or choose another model with /settings.',
             'model_not_started': 'The hub tries to repair it. If this does not help, look at the log of the hub.',
         }.get(notice['reason'], 'You can wait, or choose another model with /settings.')
-        self._show_all(notice, people.operators(self.store), f"The AI model {notice['model']} stopped working, because "
-                       f"{updates.reason(notice['reason'])}. There are no summaries now for: {_short(names)}\n\n{step}\n\nThe messages "
-                       'between the agents still arrive. The hub tries again by itself, and tells you when the model works.')
+
+        def screen(chat):
+            # An operator sees only the names of their own projects, as on the dashboard.
+            with self.store.tx() as db:
+                user = people.by_telegram(db, chat)
+            mine = [one['name'] for one in people.projects_of(self.store, user['id']) if one['id'] in projects] if user else []
+            others = len(projects) - len(mine)
+            if others:
+                mine.append(f"{others} {'other ' if mine else ''}project{'' if others == 1 else 's'}{'' if mine else ' of other people'}")
+            return (f"The AI model {notice['model']} stopped working, because {updates.reason(notice['reason'])}. There are no summaries "
+                    f"now for: {', '.join(mine)}.\n\n{step}\n\nThe messages between the agents still arrive. The hub tries again by "
+                    'itself, and tells you when the model works.')
+        self._show_all(notice, people.operators(self.store), screen)
 
     def _tell_model_works(self, notice):
         self._show_all(notice, people.operators(self.store), f"The AI model {notice['model']} works again.")

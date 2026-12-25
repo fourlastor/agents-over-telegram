@@ -223,7 +223,16 @@ def test_settings_in_the_bot(chat, release):
         with chat.store.tx() as db:
             updates._note(chat.store, db, 'google/small', reason)
         [told] = chat.tell()
-        assert 'google/small stopped working' in told['text'] and step in told['text'] and 'for: project' in told['text']
+        assert 'google/small stopped working' in told['text'] and step in told['text'] and 'for: project.' in told['text']
+    # An operator who is in none of the projects does not see their names.
+    with chat.store.tx() as db:
+        db.execute('UPDATE users SET operator=1 WHERE telegram_id=?', (KIM,))
+        db.execute('DELETE FROM members WHERE user=(SELECT id FROM users WHERE telegram_id=?)', (KIM,))
+        updates._note(chat.store, db, 'google/small', 'model_gone')
+    texts = {message['chat']['id']: message['text'] for message in chat.tell()}
+    assert 'for: project.' in texts[OPERATOR] and 'for: 1 project of other people.' in texts[KIM]
+    with chat.store.tx() as db:
+        db.execute('UPDATE users SET operator=0 WHERE telegram_id=?', (KIM,))
     with chat.store.tx() as db:
         updates._note(chat.store, db, 'google/small', None)
     assert 'google/small works again' in chat.tell()[0]['text']
@@ -286,6 +295,10 @@ def test_install_pi_and_sign_in_on_the_dashboard(operator, hub, release):
     assert post('/pi-sign-in', how='key:google').getheader('location') == '/dashboard/settings/sign-in'
     assert '<label>Enter API key<input' in operator.get('/dashboard/settings/sign-in')
     assert post('/pi-answer', answer='!touch /tmp/x').status == 400
+    # A question that does not look like one still has a field.
+    chooser.pi.sign_in._text, asked = 'Paste it here', chooser.pi.sign_in._text
+    assert '<label>Your answer<input' in operator.get('/dashboard/settings/sign-in')
+    chooser.pi.sign_in._text = asked
     # Pi's own words are of no use to the operator when all went well.
     assert post('/pi-answer', answer='secret-key-123').getheader('location') == '/dashboard/settings?done=in'
     page = operator.get('/dashboard/settings/sign-in')

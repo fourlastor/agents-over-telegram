@@ -70,15 +70,18 @@ _REASONS = {
 SHARED = ('model_gone', 'model_signed_out', 'model_no_credit', 'model_not_started', 'model_busy', 'provider_down')
 NEEDS_PERSON = SHARED[:4]
 
-# What Pi writes, in this order: a provider can answer "401" about a model that it retired.
+# What Pi writes. The order matters: a problem that ends by itself must not look like one that needs a person, and a provider
+# can answer "401" about a model that it retired.
 _ERRORS = [(code, re.compile(pattern, re.IGNORECASE | re.MULTILINE)) for code, pattern in (
+    ('provider_down', r'^5\d\d\b|overloaded|temporar|right now'),
+    ('model_busy', r'rate.?limit|too many requests'),
     ('model_gone', r"\bmodel\b.{0,200}(\bnot found|isn't included|\bnot (included|available|supported)|no longer|does not exist|deprecated|"
                    r'retired|decommissioned)|model_not_found|(unknown|unsupported|no such|invalid) model|^404\b'),
-    ('model_no_credit', r'^402\b|insufficient|\bcredits?\b|quota|billing|payment|(usage|spending) limit'),
+    ('model_no_credit', r'^402\b|insufficient.{0,20}(balance|funds)|\bcredits?\b|quota|billing|payment|(usage|spending) limit'),
     ('model_signed_out', r'^40[13]\b|no api key|authentication|unauthorized|(invalid|expired|incorrect|revoked).{0,30}(key|token|credential)|'
                          r'invalid_grant|/login\b'),
-    ('model_busy', r'^429\b|rate.?limit|too many requests'),
-    ('provider_down', r'^5\d\d\b|overloaded|internal server error|bad gateway|unavailable|connection|fetch failed|timed? ?out|'
+    ('model_busy', r'^429\b'),
+    ('provider_down', r'internal server error|bad gateway|unavailable|connection|fetch failed|timed? ?out|'
                       r'network|\bE(CONN|NOTFOUND|AI_AGAIN|HOST)'))]
 
 
@@ -86,7 +89,7 @@ def _why(status: int, text: str) -> str:
     """Only a code: the text could repeat a message."""
     if status < 0 or status in (126, 127):
         return 'model_not_started'
-    text = re.sub(r'^Warning: .*$', '', text, flags=re.MULTILINE)
+    text = re.sub(r'^Warning: .*$|https?://\S+', '', text, flags=re.MULTILINE)
     return next((code for code, pattern in _ERRORS if pattern.search(text)), 'model_failed')
 
 
@@ -332,12 +335,12 @@ def stopped(db, model: str | None) -> str | None:
     return SHARED[row['value']] if row and 0 <= row['value'] < len(SHARED) else None
 
 
-def users_of(store: Store, model: str) -> list[str]:
-    """The names of the projects whose summaries need this model."""
+def users_of(store: Store, model: str) -> dict[str, str]:
+    """The IDs and names of the projects whose summaries need this model."""
     with store.tx() as db:
         found = db.execute('SELECT id, name FROM projects WHERE id IN (SELECT project FROM members) ORDER BY name').fetchall()
-        plans = [(row['name'], plan(db, row['id'])) for row in found]
-    return [name for name, one in plans if one.model == model and one.hours]
+        plans = [(row, plan(db, row['id'])) for row in found]
+    return {row['id']: row['name'] for row, one in plans if one.model == model and one.hours}
 
 
 def _note(store: Store, db, model: str, error: str | None) -> None:
@@ -366,7 +369,7 @@ def _save(store: Store, project: str, *, next_at: float, found: News, model: str
         if error is None or error in SHARED:
             _note(store, db, model, error)
         # 2 means that the operators got the message about the model instead of the one about the project.
-        failing = 0 if error is None else before or (2 if error in SHARED else 1)
+        failing = 0 if error is None else 2 if before == 2 or error in SHARED else 1
         db.execute('UPDATE schedule SET update_at=?, failing=?, last=CASE WHEN ? THEN last ELSE ? END WHERE project=?',
                    (next_at, failing, error is not None, found.last, project))
         operators = {row['id'] for row in db.execute('SELECT id FROM users WHERE operator=1')} if 2 in (before, failing) else ()
@@ -455,7 +458,7 @@ class Watcher:
         with self.store.tx() as db:
             old = stopped(db, model)
             failing = [row['project'] for row in db.execute('SELECT project FROM schedule WHERE failing')
-                       if plan(db, row['project']).model == model]
+                       if (one := plan(db, row['project'])).model == model and one.hours]
         if now < self.test_at.setdefault(model, now + (HOUR if old else DAY)) or failing:
             return  # A project that failed asks again by itself.
         error = None
