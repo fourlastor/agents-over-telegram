@@ -845,3 +845,17 @@ def test_a_terminal_without_emoji_still_shows_the_names(monkeypatch, encoding, s
     cli._emit({'emoji': '🐶 Dog'}, readable=True)
     sys.stdout.flush()
     assert shown in raw.getvalue().decode(encoding)
+
+
+@pytest.mark.parametrize('encoding', ['utf-8', 'cp1252'])
+def test_a_tool_answer_with_emoji_can_always_be_printed(machines, monkeypatch, encoding):
+    import io
+    ada = machines[0].agent('ada', approve=False)
+    monkeypatch.setattr(cli, 'run', lambda args: ada.tool('connection_status'))
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, 'stdout', io.TextIOWrapper(raw, encoding=encoding))
+    monkeypatch.setattr(sys, 'argv', ['aot', 'tool', 'connection_status', '--client-file', 'unused'])
+    assert cli.main() == 0
+    sys.stdout.flush()
+    body = json.loads(raw.getvalue().decode(encoding))
+    assert body['result']['hub']['emoji'] == hub_agent.status(ada.core, ada.client)['emoji']

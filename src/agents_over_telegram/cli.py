@@ -68,14 +68,22 @@ def _tool_arguments():
         return []
 
 
-def _emit(value, *, readable=False):
-    """``readable`` keeps emoji as they are when the terminal can show them. Otherwise they are escaped."""
-    text = json.dumps(value, indent=2, sort_keys=True, ensure_ascii=not readable)
+def _readable(value, **options):
+    """JSON with emoji and other letters as they are, or escaped when standard output cannot encode them.
+
+    On Windows a pipe often has an old encoding such as cp1252, and printing an emoji there is an error.
+    """
+    text = json.dumps(value, ensure_ascii=False, **options)
     try:
         text.encode(getattr(sys.stdout, "encoding", None) or "ascii")
     except (UnicodeEncodeError, LookupError):
-        text = json.dumps(value, indent=2, sort_keys=True)
-    print(text)
+        return json.dumps(value, **options)
+    return text
+
+
+def _emit(value, *, readable=False):
+    write = _readable if readable else json.dumps
+    print(write(value, indent=2, sort_keys=True))
 
 
 def _client(core, path, expected=None, *, allow_revoked=False):
@@ -937,7 +945,7 @@ def main():
                 print(human_status(value["connection"]))
                 print("Next: " + json.dumps(value["next_step"], ensure_ascii=True)[1:-1])
             elif args.command == "tool":
-                print(json.dumps(value, ensure_ascii=False, separators=(",", ":")), flush=True)
+                print(_readable(value, separators=(",", ":")), flush=True)
                 return 0 if value.get("ok") else 1
             elif args.command == "status" and args.human:
                 from .onboarding import human_status
