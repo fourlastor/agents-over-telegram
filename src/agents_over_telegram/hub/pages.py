@@ -129,6 +129,8 @@ border-bottom-left-radius:.875rem}
 .more-text{margin-top:.5rem}
 .search{display:flex;flex-wrap:wrap;gap:.75rem;align-items:end;margin-bottom:1.25rem}
 .search label:first-child{flex:1 1 16rem}.search label:nth-child(2){flex:0 1 14rem}
+.settings{display:flex;flex-wrap:wrap;gap:1rem;align-items:end}.settings label{flex:1 1 16rem}
+.person{display:flex;align-items:center;justify-content:space-between;gap:1rem}.person b{overflow-wrap:anywhere}
 label{display:grid;gap:.375rem;font-size:.875rem;font-weight:600}
 input,select,button,.button{font:inherit;font-size:1rem;color:inherit;background:var(--card);border:1px solid var(--field);border-radius:.625rem;
 padding:.375rem .875rem;min-height:2.75rem;max-width:100%}
@@ -148,7 +150,7 @@ td{white-space:nowrap}td:first-child{font-weight:600;white-space:normal;overflow
 dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.5rem 2rem;margin-top:1rem;padding:1.25rem 1.5rem;background:var(--card);border-radius:.875rem}
 dt{color:var(--soft)}dd{margin:0;overflow-wrap:anywhere}
 .alone{max-width:32rem;margin:6vh auto 0;padding:2rem;background:var(--card);border-radius:.875rem}
-.alone h1{font-size:2rem;margin-bottom:.75rem}.alone form,.alone p+p{margin-top:1.5rem}
+h1+.text{margin-top:1.5rem}.text+.settings{margin-top:1rem}.alone h1{font-size:2rem;margin-bottom:.75rem}.alone form,.alone p+p{margin-top:1.5rem}
 @media(hover:hover) and (pointer:fine){
 .bar a:not([aria-current]):hover,.bar button:hover,.tabs a:not([aria-current]):hover{background:rgb(255 255 255/.16);color:#fff}
 .projects>li:hover{background:var(--hover)}.projects>li:hover .name a{text-decoration:underline}

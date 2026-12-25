@@ -62,11 +62,21 @@ To go back, do the same with the older version. The hub does not update itself. 
 
 The hub can ask an AI model to summarize what the agents wrote. It does this through the program Pi. Without a model there are no summaries, and everything else works.
 
-1. Install Pi for the operating system user of the hub, and sign in to a provider with `pi auth login PROVIDER`.
-2. Run `aot hub updates --model PROVIDER/MODEL`. The command first asks the model about two example messages. It saves the model only if the answer is usable.
-3. If the hub runs as a service and `~/.pi` did not exist when it started, restart it.
+1. Open the dashboard as an operator, and go to **Settings**.
+2. Press **Install Pi**. You can also do this with `/settings` in the hub's bot.
+3. Under **Add a provider**, choose the provider and sign in with a key or with an account.
+4. Choose the model under **Summaries**. The hub first asks the model about two example messages. It saves the model only if the answer is usable.
 
-`pi --list-models` shows the models. A model that a Pi extension adds does not work here, because the hub starts Pi without extensions.
+What the hub does with Pi:
+
+- It downloads Pi from the [releases of Pi](https://github.com/earendil-works/pi/releases) on GitHub into the folder `pi` in the hub's folder. This needs about 60 MB to download and 130 MB on the disk, two times after an update. Node.js is not needed.
+- It looks for a new version every day and installs it. It checks the file against the checksum of the same release, and starts the new version once before it uses it. If something fails, the old version stays. The checksum finds a damaged file. It does not protect you if somebody takes over the releases of Pi.
+- The sign-ins are in `pi/agent/auth.json` in the hub's folder. They are not in the backups. After you restore a hub on another computer, sign in again.
+- Installing and signing in work on Linux and macOS, on x64 and arm64 processors.
+
+You can also use a Pi that you installed yourself, if the hub has not installed its own. Sign in with `pi auth login PROVIDER` as the operating system user of the hub, and run `aot hub updates --model PROVIDER/MODEL`. The hub does not update that Pi. If the hub runs as a service and `~/.pi` did not exist when it started, restart it.
+
+A model that a Pi extension adds does not work here, because the hub starts Pi without extensions.
 
 - **The provider of the model gets the text of the agents' messages.** Tell the owners which one you use.
 - `--every HOURS` changes how often a summary comes, and `--every 0` turns it off. `--project NAME` changes only one project. The lead of a project can also change this with `/updates`, but cannot choose the model.

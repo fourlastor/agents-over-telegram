@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from ..credentials import CredentialError, read_private_json, validate_token, write_private_json
 from ..transport import TransportError, UnknownSend
 from . import HubError, dashboard, people, updates
+from .pi import REASONS
 from .store import SETTINGS, Store
 
 LOG = logging.getLogger(__name__)
@@ -32,11 +33,12 @@ COMMANDS = {
     'updates': 'Choose how often a summary comes',
     'dashboard': 'Open the dashboard in a browser',
     'invite': 'Invite a person (operators only)',
+    'settings': 'Choose the AI model for summaries (operators only)',
     'project': 'Create or remove a project (operators only)',
     'people': 'Show who is in a project, or remove a person (operators only)',
     'help': 'What this bot can do',
 }
-FOR_OPERATORS = {'invite', 'project', 'people'}
+FOR_OPERATORS = {'invite', 'settings', 'project', 'people'}
 _LINK = re.compile(r'[A-Za-z0-9_-]{16,64}')
 _PRESS = re.compile(r'([A-Za-z0-9_-]{16}):([0-9]{1,5}|more)')
 
@@ -50,6 +52,11 @@ _PROBLEMS = {
     'project_lead': 'The lead of a project cannot be removed from it.',
     'unknown_user': 'This person is no longer in the project.',
     'hub_in_review': 'The hub was restored from a backup. The dashboard opens again when the operator has finished the review.',
+    'unknown_project': 'This project no longer exists, or you cannot change it.',
+    'test_is_running': 'The hub is still testing another model. Try again in a few minutes.',
+    'pi_not_found': 'Summaries need the program Pi, and the hub does not have it yet. /settings can install it.',
+    'pi_not_supported': "Pi has no build for the hub's computer.",
+    'pi_not_working': "Pi is installed on the hub's computer, but it did not answer with its list of models.",
     'operator_needed': 'The hub needs a linked operator first.',
     'invalid_user': 'A name has 1 to 100 characters, on one line.',
     'unknown_project': 'This project no longer exists.',
@@ -111,6 +118,7 @@ class Bot:
     def __init__(self, store: Store, transport, *, bot_id: int, username: str):
         self.store, self.transport = store, transport
         self.bot_id, self.username = bot_id, username
+        self.chooser = updates.Chooser(store)  # ``serve`` gives it the one of the dashboard.
         self.closing = threading.Event()
         self.failed_until: dict[int, float] = {}
         self.told: dict[int, set[int]] = {}
@@ -280,7 +288,8 @@ class Bot:
         if found['joined']:
             self.show(chat, f"Your account is linked as {found['name']}. You are an operator of this hub, and the project is "
                             f"{found['project']}.\n\n" + self._help(operator=True)
-                            + "\n\nSummaries need an AI model. Choose one on the hub's computer, with: aot hub updates --model PROVIDER/MODEL")
+                            + '\n\nThe hub can summarize what the agents write. For that it needs an AI model: choose one with '
+                              '/settings.')
             return
         self.show(chat, 'Thank you. The operator of the hub must confirm your account now. You will get a message here.')
 
@@ -335,8 +344,7 @@ class Bot:
             mine = people.projects_of(self.store, user['id'])
             return [Screen(f"Your projects: {_listed([project['name'] for project in mine])}.\n\nTo create one, write its name "
                            'after the command, for example: /project website', 'project', {},
-                           [(f"Remove {project['name']}", {'project': project['id'], 'name': project['name']})
-                            for project in mine if project['lead']])]
+                           [(project['name'], {'project': project['id'], 'name': project['name']}) for project in mine])]
         try:
             self.store.add_project(name, user['id'], by=user['id'])
         except HubError as error:
@@ -349,6 +357,27 @@ class Bot:
                 'one who already uses this hub.']
 
     def _on_project(self, user, _details, project):
+        mine = {found['id']: found for found in people.projects_of(self.store, user['id'])}
+        if project['project'] not in mine:
+            raise HubError('unknown_project')
+        members, agents, messages = people.size_of(self.store, project['project'])
+        choices = [('Choose the AI model', 'model'), ('How often summaries come', 'hours'), ('People', 'people')]
+        return Screen(f"Project {project['name']}\n\nPeople, with you: {members}\nAgents: {agents}\nMessages: {messages}\n"
+                      + self._plan_text(project['project']), 'manage', project,
+                      choices + ([('Remove the project', 'remove')] if mine[project['project']]['lead'] else []))
+
+    def _on_manage(self, user, details, what):
+        project = _without(details)
+        if what == 'remove':
+            return self._ask_remove_project(user, project)
+        if what == 'people':
+            screens = [screen for name, screen in self._people(user) if name == project['project']]
+            if not screens:
+                raise HubError('unknown_project')
+            return screens[0]
+        return self._providers(user, project) if what == 'model' else self._ask_hours(user, project)
+
+    def _ask_remove_project(self, user, project):
         if project['project'] not in [mine['id'] for mine in people.projects_of(self.store, user['id']) if mine['lead']]:
             raise HubError('unknown_project')
         members, agents, messages = people.size_of(self.store, project['project'])
@@ -366,7 +395,9 @@ class Bot:
     def _do_people(self, user, _rest):
         if not user['operator']:
             raise HubError('not_allowed')
-        screens = []
+        return [screen for _, screen in self._people(user)] or ['You are not in a project yet.']
+
+    def _people(self, user):
         for project in people.projects_of(self.store, user['id']):
             lines, buttons = [], []
             for person in people.members_of(self.store, project['id']):
@@ -375,8 +406,7 @@ class Bot:
                 if not person['lead']:
                     buttons.append((f"Remove {person['name']}", {'user': person['id'], 'name': person['name'], 'project':
                                                                  project['id'], 'project_name': project['name']}))
-            screens.append(Screen(f"People in {project['name']}:\n\n{_short(lines)}", 'person', {}, buttons))
-        return screens or ['You are not in a project yet.']
+            yield project['id'], Screen(f"People in {project['name']}:\n\n{_short(lines)}", 'person', {}, buttons)
 
     def _on_person(self, user, _details, person):
         members = {row['id']: row for row in people.members_of(self.store, person['project'])}
@@ -553,6 +583,93 @@ class Bot:
         return (f"{details['title']} in {details['project']}: {details['holder']['name']}, backup: "
                 f"{backup['name'] if backup else 'none'}.")
 
+    # --- Settings ---
+
+    def _allowed(self, user, project: str) -> None:
+        with self.store.tx() as db:
+            found = db.execute('SELECT name FROM projects WHERE id=?', (project,)).fetchone()
+            if not (self.store.may_manage(db, user['id'], found['name']) if found else
+                    not project and self.store.runs_hub(db, user['id'])):
+                raise HubError('unknown_project' if project else 'not_allowed')
+
+    def _plan_text(self, project: str) -> str:
+        with self.store.tx() as db:
+            plan = updates.plan(db, project)
+        return f"AI model for summaries: {plan.model or 'none yet'}\nSummaries: {_every(plan.hours)}"
+
+    def _do_settings(self, user, _rest):
+        self._allowed(user, '')
+        hub, pi = {'project': '', 'name': ''}, self.chooser.pi
+        choices = [('Choose the AI model', 'model'), ('How often summaries come', 'hours')]
+        try:
+            ready = bool(self.chooser.models())
+            text = '' if ready else ('\n\nThe hub is not signed in to an AI provider yet. Do that on the dashboard, with /dashboard and '
+                                     'then Settings. Never send a key here.')
+        except HubError as error:
+            text = '\n\n' + _PROBLEMS.get(error.code, 'The hub cannot list the models now.')
+        if pi.working:
+            text = '\n\nThe hub is installing Pi now.'
+        elif not pi.program:
+            choices.append(('Install Pi', 'install'))
+        return [Screen('Settings of the hub\n\n' + self._plan_text('') + text + '\n\nThey apply to every project without its own '
+                       'settings. For one project, use /project.', 'setting', hub, choices)]
+
+    def _on_setting(self, user, details, what):
+        hub = _without(details)
+        if what == 'install':
+            self._allowed(user, '')
+            self.chooser.pi.install(by=user['id'])
+            return ('The hub installs Pi now, from its releases on GitHub, and looks for a new version every day. This can take a few '
+                    'minutes. You get a message here.')
+        return self._providers(user, hub) if what == 'model' else self._ask_hours(user, hub)
+
+    def _ask_hours(self, user, project):
+        self._allowed(user, project['project'])
+        same = [('The same as the hub', None)] if project['project'] else []
+        return Screen('How often should summaries come?' + (f" Project: {project['name']}." if same else ''), 'set_hours', project,
+                      [*same, *((_every(hours).capitalize(), hours) for hours in updates.EVERY)])
+
+    def _on_set_hours(self, user, details, hours):
+        self._allowed(user, details['project'])
+        updates.change_plan(self.store, details['project'], hours=hours, clear=('hours',) if hours is None else (), by=user['id'])
+        return 'Saved.\n\n' + self._plan_text(details['project'])
+
+    def _providers(self, user, project):
+        self._allowed(user, project['project'])
+        providers = sorted({model.partition('/')[0] for model in self.chooser.models()})
+        same = [('The same as the hub', None)] if project['project'] else []
+        if not providers and not same:
+            return ('The hub is not signed in to an AI provider yet. Do that on the dashboard, with /dashboard and then Settings. '
+                    'Never send a key here.')
+        return Screen("Whose model should write the summaries? The provider gets the text of the agents' messages.", 'provider',
+                      project, [*same, *((name, name) for name in providers)])
+
+    def _on_provider(self, user, details, provider):
+        self._allowed(user, details['project'])
+        if provider is None:
+            updates.change_plan(self.store, details['project'], clear=('model',), by=user['id'])
+            return 'Saved.\n\n' + self._plan_text(details['project'])
+        models = [model for model in self.chooser.models() if model.startswith(provider + '/')]
+        return Screen(f'Which model of {provider}?', 'model', _without(details),
+                      [(model.partition('/')[2], model) for model in models])
+
+    def _on_model(self, user, details, model):
+        self.chooser.choose(details['project'], model, by=user['id'])
+        return f'The hub is testing {model} with two example messages. This can take a few minutes. You get the result here.'
+
+    def _tell_model_tested(self, notice):
+        chat, name = self._telegram_of(notice['user']), people.project_name(self.store, notice['project']) or 'every project'
+        if chat is not None:
+            self.show(chat, f"{notice['model']} was not saved, because {updates.reason(notice['error'])}." if notice['error'] else
+                      f"{notice['model']} works. It now writes the summaries for {name}.")
+
+    def _tell_pi_installed(self, notice):
+        chat = self._telegram_of(notice['user'])
+        if chat is not None:
+            self.show(chat, f"Pi was not installed, because {REASONS.get(notice['error'], 'of an unexpected error')}. Try again with "
+                      '/settings.' if notice['error'] else f"Pi {notice['version']} is installed. Next, sign in to an AI provider on the "
+                      'dashboard: /dashboard, then Settings.')
+
     # --- Updates ---
 
     def _do_updates(self, user, _rest):
@@ -561,7 +678,7 @@ class Bot:
             with self.store.tx() as db:
                 plan = updates.plan(db, project['id'])
             lines.append(f"{project['name']}: {_every(plan.hours)}"
-                         + ('' if plan.model else '. It does not work yet, because the operator has not chosen an AI model on the hub\'s computer'))
+                         + ('' if plan.model else '. It does not work yet, because the operator has not chosen an AI model yet. /settings does that'))
             if project['lead']:
                 buttons.append((f"Change: {project['name']}", {'project': project['id'], 'name': project['name']}))
         return [Screen('A summary of what your agents wrote to each other. Nothing comes when they wrote nothing.\n\n'

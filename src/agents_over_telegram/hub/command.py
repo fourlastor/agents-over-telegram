@@ -205,7 +205,8 @@ def _updates(args, store) -> dict:
         if args.model is not None or args.pi is not None:
             if args.model is None and current.model is None:
                 raise HubError('model_needed')
-            program = updates.find_program(args.pi or current.program)
+            from .pi import Pi
+            program = updates.find_program(args.pi or Pi(store).program or current.program)
             result['test'] = updates.test_model(program, args.model or current.model)
             updates.change_plan(store, projects.get(args.project, ''), model=args.model, program=program,
                                 path=os.environ.get('PATH'))

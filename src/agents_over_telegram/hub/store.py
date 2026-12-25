@@ -356,6 +356,11 @@ class Store:
             if db.execute('INSERT OR IGNORE INTO members(project, user) VALUES(?, ?)', (project, user)).rowcount:
                 self.audit(db, by, 'member_added', project=project, user=user)
 
+    def runs_hub(self, db, user: str) -> bool:
+        """Whether this person may change the settings of the hub. After a restore nobody, as in ``may_manage``."""
+        return db.execute('SELECT 1 FROM users WHERE id=? AND operator=1 AND (SELECT review FROM hub) IS NULL',
+                          (user,)).fetchone() is not None
+
     def may_manage(self, db, user: str, project: str) -> bool:
         """Whether this person may invite people to the project with this name, and remove them.
 

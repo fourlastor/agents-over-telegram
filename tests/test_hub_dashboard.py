@@ -194,7 +194,7 @@ def test_a_person_who_leaves_a_project_loses_it_at_once(web, hub):
     assert 'not in a project' in browser.get('/dashboard') and '/invite' in browser.get('/dashboard')
     with hub.store.tx() as db:
         db.execute('UPDATE users SET operator=1 WHERE id=?', (hub.bruno,))
-    assert 'aot hub invite --operator' in browser.get('/dashboard')
+    assert '/dashboard/settings' in browser.get('/dashboard')
 
 
 def test_only_an_operator_sees_the_disk(web, hub):
@@ -541,7 +541,7 @@ def test_strange_requests(web, hub):
     browser = Browser(web, hub.anna)
     assert browser.request('PUT', '/dashboard').status == 405
     assert browser.request('HEAD', '/dashboard').status == 200
-    assert browser.post('/dashboard/remove', token='x' * 5000).status == 413
+    assert browser.post('/dashboard/remove', token='x' * 17000).status == 413
     for path in ('/dashboard/project', '/dashboard/project/', f'/dashboard/project/{hub.project}/', '/dashboard/%2e%2e/v1',
                  '/dashboard//', '/dashboard/message/a%00b'):
         browser.get(path, 404)

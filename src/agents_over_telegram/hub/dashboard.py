@@ -14,17 +14,19 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import shutil
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qsl, urlencode
 
-from . import HubError, updates
+from . import HubError, people, updates
 from .identity import is_id
 from .mail import DAY, HOUR, NOT_PAUSED
 from .pages import (FONT, FONT_PATH, POLICY, Markup, ago, bullet, count, form, hidden, icon, join, left, line, link, mark, moment,
                     page, size, table, tag)
+from .pi import REASONS
 from .store import ONLINE_SECONDS, SETTINGS, Store, pair
 
 LOG = logging.getLogger(__name__)
@@ -32,7 +34,7 @@ ROOT = '/dashboard'
 COOKIE = '__Host-aot-hub'
 LINK_SECONDS = 300
 VISIT_SECONDS = 12 * HOUR
-MAX_FORM = 4096
+MAX_FORM = 16384  # An answer to Pi can be a long address.
 MAX_AT_ONCE = 4
 PAGE = 50
 PREVIEW = 600
@@ -56,6 +58,22 @@ _PROBLEMS = {
     'search_too_slow': (503, 'This took too long', 'Try more exact words, or choose an agent.'),
     'storage_busy': (503, 'The hub is busy', 'Please try again.'),
     'not_allowed': (403, 'Not allowed', 'Only the owner of the agent can do this.'),
+    'name_taken': (409, 'This name is taken', 'This hub already has a project with this name. Go back and choose another one.'),
+    'invalid_name': (400, 'This name does not work',
+                     'A project name has 1 to 63 lowercase letters, digits and hyphens. Go back and change it.'),
+    'invalid_user': (400, 'This name does not work', 'Go back and write a name of 1 to 100 characters.'),
+    'invalid_setting': (400, 'This setting does not work', 'Go back and choose a model from the list, and a time.'),
+    'project_lead': (400, 'Not possible', 'The lead of a project cannot be removed from it.'),
+    'unknown_user': (404, 'Not found', 'This person is not in the project any more.'),
+    'unknown_project': (404, 'Not found', 'This project does not exist any more.'),
+    'test_is_running': (409, 'Please wait', 'The hub is still testing another model. Try again in a few minutes.'),
+    'pi_not_found': (409, 'Pi is missing', 'Summaries need the program Pi, and the hub does not have it yet.'),
+    'pi_not_supported': (409, 'Not possible', "Pi has no build for the hub's computer."),
+    'pi_not_working': (502, 'Pi did not answer', 'Please try again. The log of the hub can say more.'),
+    'unknown_provider': (404, 'Not found', 'Pi does not know this provider.'),
+    'invalid_answer': (400, 'This answer does not work', 'It is empty or too long, or it starts with an exclamation mark. Go back and '
+                                                         'change it.'),
+    'sign_in_over': (409, 'This sign-in is over', 'Go back to the settings and start again.'),
     'unknown_agent': (404, 'Not found', 'This agent does not exist any more.'),
 }
 
@@ -271,7 +289,7 @@ def problems(db, user: dict, known: dict, now: float, bot: str = 'the hub bot') 
                             f'FROM schedule s WHERE s.failing AND {_MINE.format("s.project")}', {'user': user['id']}):
         reason = updates.reason(found['error'])
         add('alert', found['project'], 'The summary does not work', f'{reason[:1].upper()}{reason[1:]}. ' + (
-            'To test a model, run aot hub updates --model PROVIDER/MODEL on the computer of the hub.' if user['operator'] else
+            'You can choose and test a model in the settings.' if user['operator'] else
             'The operator of the hub can repair it.'), '/updates', mine=bool(user['operator']))
     for status, since, one, many, step in (
             ('queued', None, 'It has waited for more than one hour.', 'They have waited for more than one hour.',
@@ -313,10 +331,17 @@ def stations(members: list[dict], first: set, paused: set) -> tuple[list[tuple[d
 
 # --- Pages --------------------------------------------------------------------
 
+def every(hours: int) -> str:
+    return {0: 'Never', 1: 'Every hour', 24: 'Once a day'}.get(hours, f'Every {hours} hours')
+
+
 class _Visit:
     """One request of an owner who is signed in."""
 
-    def __init__(self, store: Store, db, user: dict, secret: str, query: dict, bot: str | None = None):
+    def __init__(self, store: Store, db, user: dict, secret: str, query: dict, bot: str | None = None, chooser=None,
+                 models=None):
+        self.chooser, self.models, self.bot_name = chooser, models, bot
+        self.runs_hub = store.runs_hub(db, user['id'])
         self.store, self.db, self.user, self.query = store, db, user, query
         self.token, self.now = form_token(secret), store.clock()
         self.known = agents(db, user['id'], self.now)
@@ -334,17 +359,24 @@ class _Visit:
         number = len(self.mine)
         places = [link(ROOT + path, name, tag('span', number, class_='badge number') if name == 'Problems' and number else None,
                        aria_current='page' if here == name else None)
-                  for path, name in (('', 'Projects'), ('/problems', 'Problems'), ('/storage', 'Storage and limits'))]
+                  for path, name in (('', 'Projects'), ('/problems', 'Problems'), ('/storage', 'Storage and limits'),
+                                     *([('/settings', 'Settings')] if self.runs_hub else []))]
         top = [tag('header', tag('b', 'AOT hub'), tag('nav', places, aria_label='Hub'),
                    self.form('/sign-out', f"Sign out {self.user['name']}", {}), class_='bar')]
         if project:
             base = f"{ROOT}/project/{project['id']}"
             tabs = [link(base + path, name, aria_current='page' if tab == name else None)
-                    for path, name in (('', 'Agents'), ('/sessions', 'Sessions'), ('/messages', 'Messages'), ('/updates', 'Summaries'))]
+                    for path, name in (('', 'Agents'), ('/sessions', 'Sessions'), ('/messages', 'Messages'), ('/updates', 'Summaries'),
+                                       *([('/manage', 'Manage')] if self.store.may_manage(self.db, self.user['id'], project['name'])
+                                         else []))]
             top.append(tag('div', tag('div', bullet(project['name']), tag('h1', project['name'])),
                            tag('nav', tabs, class_='tabs', aria_label='Project'), class_=f"band {line(project['number'])}"))
             content = [tag('div', *content, class_=line(project['number']))]
-        return page(title, self._notice('The agent was removed.') if self.query.get('done') == 'removed' else None,
+        done = {'removed': 'The agent was removed.', 'saved': 'Saved.', 'added': 'The project is ready, and you lead it.',
+                'person': 'The person was removed from the project.', 'project': 'The project was removed.',
+                'out': 'The hub is signed out of this provider.',
+                'testing': 'The hub tests the model now, and saves it if it works.'}.get(self.query.get('done'))
+        return page(title, self._notice(done) if done else None,
                     None if project else tag('h1', title), *content, top=join(*top), live=live)
 
     @staticmethod
@@ -421,8 +453,7 @@ class _Visit:
             if number > most or others else None,
             tag('h2', 'Projects'), tag('ul', rows, class_='projects') if rows else
             tag('div', tag('p', tag('b', 'You are not in a project yet.')), tag('p', [
-                'To make one, run this on the computer of the hub: aot hub invite --operator --name YOUR-NAME --project PROJECT']
-                if self.user['operator'] else ['Ask the operator of the hub to invite you. The operator writes /invite to ', self.bot,
+                'You can make one in the ', link(ROOT + '/settings', 'settings'), '.'] if self.runs_hub else ['Ask the operator of the hub to invite you. The operator writes /invite to ', self.bot,
                                                ' in Telegram, and sends you the link.']), class_='panel empty'),
             here='Projects')
 
@@ -589,7 +620,7 @@ class _Visit:
                          tag('p', 'No summaries yet.', class_='panel empty'),
                          tag('p', 'An AI model writes the summaries, and they can be wrong. ', {0: 'They are turned off.'}.get(
                              plan.hours, f"They come every {count(plan.hours, 'hour')}, when there are new messages.")
-                             if plan.model else "There is no model yet. The operator chooses one on the hub's computer, with: aot hub updates --model PROVIDER/MODEL", class_='note'),
+                             if plan.model else 'There is no AI model yet. The operator of the hub chooses one in the settings.', class_='note'),
                          project=found, tab='Summaries')
 
     def message(self, name: str) -> bytes:
@@ -631,6 +662,163 @@ class _Visit:
             tag('h2', 'Limits'), table('Limits', ('Limit', 'Value'), [
                 (names[name], f'{self.store.setting(self.db, name):,}') for name in SETTINGS], right=(1,)), here='Storage and limits')
 
+    # Only for operators. Each page checks it again, and so does each change.
+
+    def _managed(self, project: str) -> dict:
+        found = one_project(self.db, self.user['id'], project)
+        if not self.store.may_manage(self.db, self.user['id'], found['name']):
+            raise HubError('not_found')
+        return found
+
+    def _fields(self, target: str, label: str, fields: dict, *inputs, class_: str | None = 'main') -> Markup:
+        """A form with fields to fill in."""
+        return tag('form', [tag('input', type='hidden', name=key, value=value) for key, value in {'token': self.token, **fields}.items()],
+                   *inputs, tag('button', label, class_=class_), method='post', action=ROOT + target, class_='settings panel empty')
+
+    def _plan(self, project: str = '') -> list:
+        """The form for the model and the time. An empty field of a project follows the hub."""
+        own = self.db.execute('SELECT * FROM watcher WHERE project=?', (project,)).fetchone()
+        hub, model, hours = updates.plan(self.db, ''), own and own['model'], own and own['hours']
+        testing, failed = self.chooser.testing, self.chooser.failed.get(project)
+        choices = [(str(value), every(value)) for value in sorted({*updates.EVERY, *([hours] if hours else [])} - {0})] + [('0', 'Never')]
+        if project:
+            choices.insert(0, ('', f'The same as the hub ({every(hub.hours).lower()})'))
+        chosen = str(hours) if hours is not None else '' if project else str(hub.hours)
+        state = None
+        if testing and testing['project'] == project:
+            state = tag('p', f"The hub is testing {testing['model']}. This can take a few minutes.", class_='before warn', role='status')
+        elif failed:
+            state = tag('p', f"{failed['model']} was not saved, because {updates.reason(failed['error'])}.", class_='before bad', role='status')
+        help_ = self.models if isinstance(self.models, str) else None
+        return [state, tag('p', help_, class_='before') if help_ else None, self._fields(
+            '/settings', 'Save', {'project': project},
+            tag('label', 'AI model for summaries', tag(
+                'input', name='model', value=model or '', list='models', maxlength='200', autocomplete='off', spellcheck='false',
+                placeholder=f"The same as the hub ({hub.model or 'none'})" if project else 'None yet')),
+            tag('datalist', [tag('option', value=name) for name in self.models or ()], id='models') if not help_ else None,
+            tag('label', 'How often summaries come', tag('select', [
+                tag('option', text, value=value, selected=value == chosen) for value, text in choices], name='hours'))),
+            tag('p', "The provider of the model gets the text of the agents' messages. The hub tests a new model with two example "
+                'messages before it saves it.', class_='note')]
+
+    def _pi(self) -> list:
+        pi = self.chooser.pi
+        failed = tag('p', f"Pi was not installed or updated, because {REASONS.get(pi.error, 'of an unexpected error')}.",
+                     class_='bad') if pi.error else None
+        if pi.working:
+            return [tag('p', 'The hub is installing Pi now. This can take a few minutes.', class_='panel empty', role='status')]
+        if not pi.program:
+            return [failed, tag('div', tag('p', tag('b', 'The hub needs the program Pi to ask an AI model.')), tag(
+                'p', 'It downloads Pi from the releases of Pi on GitHub, about 60 MB, into its own folder. After that it looks for a new '
+                'version every day.'), tag('div', self.form('/pi-install', 'Install Pi', {}, class_='main'), class_='actions'),
+                class_='panel empty')]
+        rows = [tag('li', tag('div', tag('b', name), tag('div', 'Signed in with ', 'a key' if how == 'key' else 'an account',
+                                                         class_='soft small')),
+                    self.form('/pi-sign-out', 'Sign out', {'provider': name}, name=f'Sign out of {name}'), class_='person', data_key=name)
+                for name, how in pi.signed_in().items()]
+        try:
+            providers = pi.providers()
+        except HubError:
+            providers = []
+        return [failed, tag('ul', rows, class_='panel') if rows else tag('p', 'The hub is not signed in to a provider yet.',
+                                                                         class_='panel empty'),
+                [tag('h3', 'Add a provider'), self._fields(
+                    '/pi-sign-in', 'Continue', {}, tag('label', 'Provider', tag('select', [
+                        tag('option', name, value=name) for name in providers], name='provider')),
+                    tag('label', 'How to sign in', tag('select', tag('option', 'With a key', value='key'), tag(
+                        'option', 'With an account, for example a subscription', value='account'), name='how')))]
+                if providers else tag('p', 'Pi did not list its providers.', class_='bad'),
+                tag('p', f"Pi {pi.state().get('version', '')}. The hub updates it by itself. The keys stay in the hub's folder on its "
+                    'computer, and are not in its backups.', class_='note')]
+
+    def sign_in(self) -> bytes:
+        one = self.chooser.pi.sign_in
+        if one is None:
+            raise HubError('not_found')
+        lines = []
+        for part in re.split(r'(https://[^\s<>"]+)', one.shown):
+            lines.append(link(part, part, rel='noreferrer', target='_blank') if part.startswith('https://') else part)
+        if one.ended is not None:
+            end = [tag('p', 'The hub is signed in now. You can choose a model.' if one.ended == 0 else 'The sign-in did not work.',
+                       class_='good' if one.ended == 0 else 'bad', role='status'),
+                   tag('div', link(ROOT + '/settings', 'Back to the settings', class_='button'), class_='actions')]
+        else:
+            end = [self._fields('/pi-answer', 'Send', {}, tag('label', 'Your answer, if Pi asks for one', tag(
+                'input', name='answer', type='password' if one.key else 'text', required=True, maxlength='4000', autocomplete='off',
+                spellcheck='false'))),
+                tag('p', 'If Pi waits for you to sign in on another page, do that there. This page then updates itself. A sign-in can '
+                    'take at most 15 minutes.', class_='note'),
+                tag('div', self.form('/pi-cancel', 'Cancel', {}), class_='actions')]
+        return self.page(f'Sign in to {one.provider}', tag('div', lines or 'Pi is starting.', class_='panel empty text'), end, here='Settings')
+
+    def settings(self) -> bytes:
+        rows = [tag('li', tag('div', link(f"{ROOT}/project/{project['id']}/manage", tag('b', project['name'])),
+                              tag('div', 'Lead: ', project['lead'], class_='soft small')), data_key=project['id'])
+                for project in self.projects.values() if self.store.may_manage(self.db, self.user['id'], project['name'])]
+        return self.page('Settings', tag('h2', 'AI providers'), self._pi(), tag('h2', 'Summaries'), self._plan(), tag('h2', 'Projects'),
+                         tag('ul', rows, class_='panel') if rows else tag('p', 'You are not in a project yet.', class_='panel empty'),
+                         tag('h2', 'New project'), self._fields('/project-new', 'Create project', {}, tag(
+                             'label', 'Name, with lowercase letters, digits and hyphens', tag(
+                                 'input', name='name', required=True, maxlength='63', pattern='[a-z0-9][a-z0-9\\-]*',
+                                 autocomplete='off', spellcheck='false'))), here='Settings')
+
+    def manage(self, project: str) -> bytes:
+        found = self._managed(project)
+        members = people.members_of(self.store, project)
+        rows = []
+        for person in members:
+            number = sum(agent['user'] == person['id'] and agent['project'] == project and agent['removed'] is None
+                         for agent in self.known.values())
+            rows.append(tag('li', tag('div', tag('b', person['name']), tag(
+                'div', 'Lead, ' if person['lead'] else None, count(number, 'agent'), class_='soft small')),
+                None if person['lead'] else link(f"{ROOT}/project/{project}/remove-person/{person['id']}", 'Remove', class_='button',
+                                                 aria_label=f"Remove {person['name']}"), class_='person', data_key=person['id']))
+        lead = any(person['lead'] and person['id'] == self.user['id'] for person in members)
+        return self.page(
+            f"{found['name']}: manage", tag('h2', 'People'), tag('ul', rows, class_='panel'),
+            [tag('h2', 'Invite a person'), self._fields('/invite', 'Create link', {'project': project}, tag(
+                'label', 'Name of the person', tag('input', name='name', required=True, maxlength='64', autocomplete='off')))]
+            if self.bot_name else None,
+            tag('h2', 'Summaries'), self._plan(project),
+            [tag('h2', 'Remove this project'), tag('p', 'This also removes its agents and messages.'),
+             tag('div', link(f'{ROOT}/project/{project}/remove', f"Remove {found['name']}", class_='button'), class_='actions')] if lead else
+            tag('p', 'Only the lead can remove this project.', class_='note'), project=found, tab='Manage')
+
+    def remove_project(self, project: str) -> bytes:
+        found = self._managed(project)
+        if self.db.execute('SELECT lead FROM projects WHERE id=?', (project,)).fetchone()['lead'] != self.user['id']:
+            raise HubError('not_found')
+        members, active, written = people.size_of(self.store, project)
+        return self.page(f"Remove {found['name']}?", tag('h2', f"Remove the project {found['name']}?"), tag(
+            'p', f"It has {count(members, 'person', 'people')}, {count(active, 'agent')} and {count(written, 'message')}. All agents and "
+            'messages are removed at once, and nobody can open the project any more. This cannot be undone, and no other agent can get '
+            'the names of these agents. Backups keep the messages for up to 7 more days.'),
+            tag('div', self.form('/project-remove', f"Remove {found['name']}", {'project': project}, class_='danger'),
+                link(f'{ROOT}/project/{project}/manage', 'Cancel', class_='button'), class_='actions'),
+            project=found, tab='Manage', live=False)
+
+    def remove_person(self, project: str, user: str) -> bytes:
+        found = self._managed(project)
+        person = next((one for one in people.members_of(self.store, project) if one['id'] == user and not one['lead']), None)
+        if person is None:
+            raise HubError('not_found')
+        return self.page(f"Remove {person['name']}?", tag('h2', f"Remove {person['name']} from {found['name']}?"), tag(
+            'p', 'All their agents in this project are removed at once, and they can no longer read the project. This cannot be undone, '
+            'and no other agent can get these names. The messages stay. You can invite the person again later.'),
+            tag('p', f"Telegram ID: {person['telegram_id']}", class_='note'),
+            tag('div', self.form('/person-remove', f"Remove {person['name']}", {'project': project, 'user': user}, class_='danger'),
+                link(f'{ROOT}/project/{project}/manage', 'Cancel', class_='button'), class_='actions'),
+            project=found, tab='Manage', live=False)
+
+    def invited(self, project: str, name: str, code: str) -> bytes:
+        found, address = self._managed(project), f'https://t.me/{self.bot_name}?start={code}'
+        return self.page(f'Invitation for {name}', tag('h2', f'Invitation for {name}'), tag(
+            'p', f'Send this link to {name}. It works once, for 24 hours. It is shown only now.'),
+            tag('p', address, class_='panel empty text'), tag('p', 'When it is opened, you get a message in Telegram, and you confirm the '
+                                                              'account there.'),
+            tag('div', link(f'{ROOT}/project/{project}/manage', 'Done', class_='button'), class_='actions'),
+            project=found, tab='Manage', live=False)
+
     def remove(self, agent: str) -> bytes:
         found = self.known.get(agent)
         if found is None or found['removed'] is not None or found['user'] != self.user['id']:
@@ -651,6 +839,7 @@ class Dashboard:
 
     def __init__(self, store: Store):
         self.store = store
+        self.chooser = updates.Chooser(store)
         self.bot: str | None = None  # The Telegram name of the bot of the hub.
         self._cookie_name = COOKIE if store.url.startswith('https:') else COOKIE.removeprefix('__Host-')
         # Its own threads: a small computer has only a few others, and the agents need those.
@@ -724,9 +913,11 @@ class Dashboard:
             # A button, because a program that looks at the link for a preview must not use it up.
             return 200, page('AOT hub', tag('p', 'Sign in as ', tag('b', name), '? You stay signed in for 12 hours.'),
                              form(ROOT + '/sign-in', 'Sign in', {'code': code}, class_='main')), []
+        parts = path.split('/')[1:]
+        # Before the page starts to read, because Pi can need some seconds.
+        models = self._models(secret) if parts == ['settings'] or parts[2:] == ['manage'] else None
         with self.store.read() as db:
-            visit = _Visit(self.store, db, visitor(db, secret, self.store.clock()), secret, query, self.bot)
-            parts = path.split('/')[1:]
+            visit = self._visit(db, secret, query, models)
             match parts:
                 case [] | ['']:
                     content = visit.home()
@@ -742,6 +933,16 @@ class Dashboard:
                     content = visit.messages(project)
                 case ['project', project, 'updates']:
                     content = visit.updates(project)
+                case ['project', project, 'manage']:
+                    content = visit.manage(project)
+                case ['project', project, 'remove']:
+                    content = visit.remove_project(project)
+                case ['project', project, 'remove-person', user]:
+                    content = visit.remove_person(project, user)
+                case ['settings'] if visit.runs_hub:
+                    content = visit.settings()
+                case ['settings', 'sign-in'] if visit.runs_hub:
+                    content = visit.sign_in()
                 case ['message', message]:
                     content = visit.message(message)
                 case ['remove', agent]:
@@ -749,6 +950,85 @@ class Dashboard:
                 case _:
                     raise HubError('not_found')
         return 200, content, []
+
+    def _visit(self, db, secret: str, query: dict, models=None) -> _Visit:
+        return _Visit(self.store, db, visitor(db, secret, self.store.clock()), secret, query, self.bot, self.chooser, models)
+
+    def _models(self, secret: str):
+        """The models for an operator, or why there are none."""
+        with self.store.read() as db:
+            if not self.store.runs_hub(db, visitor(db, secret, self.store.clock())['id']):
+                return None
+        try:
+            return self.chooser.models() or 'To choose a model, first add an AI provider in the settings of the hub.'
+        except HubError as error:
+            if error.code == 'pi_not_found':
+                return 'To choose a model, first install Pi in the settings of the hub.'
+            return 'Pi did not answer with its list of models.'
+
+    def _manage(self, path: str, fields: dict, user: str, secret: str):
+        """The changes that only an operator can make. The store checks again whether this person may do it."""
+        project = fields.get('project', '')
+        with self.store.read() as db:
+            if project:
+                name = one_project(db, user, project)['name']
+            if not (self.store.may_manage(db, user, name) if project else self.store.runs_hub(db, user)):
+                raise HubError('not_found')
+        back = f'/project/{project}/manage' if project else '/settings'
+        if path.startswith('/pi-') and not project:
+            return self._pi(path, fields, user)
+        if path == '/settings':
+            return self._go(f'{back}?done={self._set(project, fields, user)}')
+        if path == '/project-new':
+            return self._go(f"/project/{self.store.add_project(fields.get('name', ''), user, by=user)}/manage?done=added")
+        if not project:
+            raise HubError('not_found')
+        if path == '/project-remove':
+            self.store.remove_project(project, by=user)
+            return self._go('?done=project')
+        if path == '/person-remove':
+            self.store.remove_member(project, fields.get('user', ''), by=user)
+            return self._go(f'{back}?done=person')
+        person = ' '.join(fields.get('name', '').split())
+        code = people.invite(self.store, person, name, by=user)
+        with self.store.read() as db:
+            return 200, self._visit(db, secret, {}).invited(project, person, code), []
+
+    def _pi(self, path: str, fields: dict, user: str):
+        pi, provider = self.chooser.pi, fields.get('provider', '')
+        match path:
+            case '/pi-install':
+                pi.install(by=user)
+            case '/pi-sign-out':
+                pi.sign_out(provider)
+                return self._go('/settings?done=out')
+            case '/pi-cancel':
+                pi.cancel()
+            case '/pi-sign-in':
+                pi.begin(provider, key=fields.get('how') != 'account')
+                return self._go('/settings/sign-in')
+            case '/pi-answer':
+                if pi.sign_in is None:
+                    raise HubError('sign_in_over')
+                pi.sign_in.answer(fields.get('answer', ''))
+                pi.sign_in.settle()
+                return self._go('/settings/sign-in')
+            case _:
+                raise HubError('not_found')
+        return self._go('/settings')
+
+    def _set(self, project: str, fields: dict, user: str) -> str:
+        model, hours = fields.get('model', '').strip(), fields.get('hours', '')
+        if hours not in (*(('',) if project else ()), *map(str, range(169))):
+            raise HubError('invalid_setting')
+        with self.store.read() as db:
+            own = db.execute('SELECT * FROM watcher WHERE project=?', (project,)).fetchone()
+        old = (own and own['model']) or ''
+        if model and model != old:
+            self.chooser.choose(project, model, by=user)
+        updates.change_plan(self.store, project, hours=int(hours) if hours else None, by=user, clear=(
+            *(() if hours else ('hours',)), *(('model',) if project and old and not model else ())))
+        return 'testing' if model and model != old else 'saved'
 
     def _change(self, path: str, fields: dict, secret: str):
         if path == '/sign-in':
@@ -774,6 +1054,8 @@ class Dashboard:
                 raise HubError('not_found')
             self.store.remove_agent(agent, by=user)
             return self._go(f"/project/{known[agent]['project']}?done=removed")
+        if path in ('/settings', '/project-new', '/project-remove', '/person-remove', '/invite') or path.startswith('/pi-'):
+            return self._manage(path, fields, user, secret)
         raise HubError('not_found')
 
     @staticmethod
