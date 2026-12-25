@@ -32,6 +32,8 @@ if words == ['--version']:
 elif words[:2] == ['auth', 'login']:
     if words[2] == 'unknown-provider-name':
         sys.exit(print('Providers: google, openai-codex', file=sys.stderr) or 1)
+    if '--api-key' in words and words[2] == 'openai-codex':
+        sys.exit(print('OpenAI Codex has no API key login. Omit --api-key to sign in.') or 1)
     if '--api-key' in words:
         value = {{'type': 'api_key', 'key': input('Enter API key: ')}}
     else:
@@ -103,7 +105,7 @@ def operator(web, coordinators):
 
 # Who may do it
 
-CHANGES = [('/settings', {'hours': '3'}), ('/project-new', {'name': 'mine'}), ('/pi-install', {}), ('/pi-sign-in', {'provider': 'google'}),
+CHANGES = [('/settings', {'hours': '3'}), ('/project-new', {'name': 'mine'}), ('/pi-install', {}), ('/pi-sign-in', {'how': 'key:google'}),
            ('/pi-answer', {'answer': 'x'}), ('/pi-sign-out', {'provider': 'google'}), ('/pi-cancel', {})]
 
 
@@ -179,13 +181,20 @@ def test_the_model_is_tested_and_then_saved(operator, hub):
     assert (plan(hub.project).model, plan(hub.project).hours, plan().model) == ('google/large', 3, 'google/small')
     assert save(project=hub.project, model='', hours='24').getheader('location').endswith('/manage?done=saved')
     assert (plan(hub.project).model, plan(hub.project).hours) == ('google/small', 24)
+    # After a model stopped, Save tests it again.
+    with hub.store.tx() as db:
+        updates._note(hub.store, db, 'google/small', 'model_signed_out')
+    assert 'google/small stopped working, because the provider did not accept' in operator.get('/dashboard/settings')
+    assert save(model='google/small', hours='3').getheader('location').endswith('done=testing')
+    eventually(lambda: chooser.testing is None)
+    assert 'stopped working' not in operator.get('/dashboard/settings')
     # A model that does not work is not saved.
     chooser.model.answer = 'nonsense'
     save(model='google/large', hours='3')
     eventually(lambda: chooser.testing is None)
     assert plan().model == 'google/small' and 'google/large was not saved' in operator.get('/dashboard/settings')
     told = [(notice['model'], notice['error']) for notice in hub.store.notices() if notice['kind'] == 'model_tested']
-    assert told == [('google/small', None), ('google/large', None), ('google/large', 'model_answer_invalid')]
+    assert told == [('google/small', None), ('google/large', None), ('google/small', None), ('google/large', 'model_answer_invalid')]
     for bad in ({'model': '--api-key', 'hours': '3'}, {'hours': '-1'}, {'hours': '999'}, {'hours': 'x'}, {'hours': ''}):
         assert save(**bad).status == 400
 
@@ -209,6 +218,24 @@ def test_settings_in_the_bot(chat, release):
     manage = chat.press(OPERATOR, mine, 'project')
     assert labels(manage) == ['Choose the AI model', 'How often summaries come', 'People', 'Remove the project']
     hours = chat.press(OPERATOR, manage, 'How often summaries come')
+    # The model stops, and works again.
+    for reason, step in (('model_gone', 'Choose another model'), ('model_signed_out', 'Sign in to the provider again')):
+        with chat.store.tx() as db:
+            updates._note(chat.store, db, 'google/small', reason)
+        [told] = chat.tell()
+        assert 'google/small stopped working' in told['text'] and step in told['text'] and 'for: project.' in told['text']
+    # An operator who is in none of the projects does not see their names.
+    with chat.store.tx() as db:
+        db.execute('UPDATE users SET operator=1 WHERE telegram_id=?', (KIM,))
+        db.execute('DELETE FROM members WHERE user=(SELECT id FROM users WHERE telegram_id=?)', (KIM,))
+        updates._note(chat.store, db, 'google/small', 'model_gone')
+    texts = {message['chat']['id']: message['text'] for message in chat.tell()}
+    assert 'for: project.' in texts[OPERATOR] and 'for: 1 project of other people.' in texts[KIM]
+    with chat.store.tx() as db:
+        db.execute('UPDATE users SET operator=0 WHERE telegram_id=?', (KIM,))
+    with chat.store.tx() as db:
+        updates._note(chat.store, db, 'google/small', None)
+    assert 'google/small works again' in chat.tell()[0]['text']
     # Old buttons of a person who is no operator any more.
     with chat.store.tx() as db:
         db.execute('UPDATE users SET operator=0')
@@ -224,6 +251,13 @@ def test_pi_is_installed_updated_and_kept_when_a_new_one_is_damaged(hub, release
     program = manager.program
     assert manager.state()['version'] == '1.0.0' and manager.providers() == ['google', 'openai-codex'] and manager.update() is False
     assert stat.S_IMODE((manager.root / 'agent').stat().st_mode) == 0o700
+    # It is damaged on the disk.
+    manager.repair()
+    eventually(lambda: not manager.working)
+    os.truncate(program, 0)
+    manager.repair()
+    eventually(lambda: not manager.working)
+    assert manager.error is None and manager._starts()
     release(archive('1.1.0'))
     assert manager.update() is True and manager.program == program and manager.state()['version'] == '1.1.0'
     release(archive('1.2.0'))
@@ -246,27 +280,47 @@ def test_install_pi_and_sign_in_on_the_dashboard(operator, hub, release):
     chooser, token = operator.chooser, operator.token()
     post = lambda path, **fields: operator.post('/dashboard' + path, token=token, **fields)  # noqa: E731
     assert 'Install Pi' in operator.get('/dashboard/settings')
+    chooser.pi.working = True
+    assert 'data-soon>' in operator.get('/dashboard/settings')  # live.js asks again soon.
+    chooser.pi.working = False
     assert post('/pi-install').status == 303
     eventually(lambda: not chooser.pi.working)
     [told] = [notice for notice in hub.store.notices() if notice['kind'] == 'pi_installed']
     assert (told['version'], told['error']) == ('1.0.0', None)
     page = operator.get('/dashboard/settings')
-    assert 'not signed in to a provider' in page and 'value="openai-codex"' in page and 'first add an AI provider' in page
+    assert 'not signed in to a provider' in page and 'value="account:openai-codex"' in page and 'value="key:openai-codex"' not in page and 'value="account:google"' not in page
+    assert 'first add an AI provider' in page
     # With a key. It is never shown again, and never starts a command.
-    assert post('/pi-sign-in', provider='nobody', how='key').status == 404
-    assert post('/pi-sign-in', provider='google', how='key').getheader('location') == '/dashboard/settings/sign-in'
-    assert 'Enter API key' in operator.get('/dashboard/settings/sign-in')
+    assert post('/pi-sign-in', how='key:nobody').status == 404
+    assert post('/pi-sign-in', how='key:google').getheader('location') == '/dashboard/settings/sign-in'
+    assert '<label>Enter API key<input' in operator.get('/dashboard/settings/sign-in')
     assert post('/pi-answer', answer='!touch /tmp/x').status == 400
-    post('/pi-answer', answer='secret-key-123')
-    eventually(lambda: chooser.pi.sign_in.ended is not None)
+    # A question that does not look like one still has a field.
+    chooser.pi.sign_in._text, asked = 'Paste it here', chooser.pi.sign_in._text
+    assert '<label>Your answer<input' in operator.get('/dashboard/settings/sign-in')
+    chooser.pi.sign_in._text = asked
+    # Pi's own words are of no use to the operator when all went well.
+    assert post('/pi-answer', answer='secret-key-123').getheader('location') == '/dashboard/settings?done=in'
     page = operator.get('/dashboard/settings/sign-in')
-    assert 'is signed in now' in page and 'secret-key-123' not in page
+    assert 'Signed in to google' in page and 'Saved.' not in page and 'secret-key-123' not in page
+    assert 'data-soon=' not in page and 'data-soon>' not in page
+    assert 'choose a model' in operator.get('/dashboard/settings?done=in')
     page = operator.get('/dashboard/settings')
     assert 'value="google/small"' in page and 'secret-key-123' not in page
     # With an account.
-    post('/pi-sign-in', provider='openai-codex', how='account')
+    post('/pi-sign-in', how='account:openai-codex')
     page = operator.get('/dashboard/settings/sign-in')
     assert 'href="https://example.com/device?a=1"' in page and 'AB-CD' in page and '\x1b' not in page
+    assert 'data-soon>' in page
+    chooser.pi.sign_in._process.terminate()  # A sign-in that fails.
+    eventually(lambda: chooser.pi.sign_in.ended is not None)
+    page = operator.get('/dashboard/settings/sign-in')
+    assert 'did not work' in page and 'Try again' in page and 'AB-CD' in page
+    assert post('/pi-sign-in', how='account:openai-codex').status == 303
+    first = chooser.pi.sign_in
+    # A provider without keys gets the way that works.
+    chooser.pi.begin('openai-codex', key=True)
+    assert not chooser.pi.sign_in.key and 'AB-CD' in chooser.pi.sign_in.shown
     first = chooser.pi.sign_in
     post('/pi-cancel')
     eventually(lambda: first.ended is not None)

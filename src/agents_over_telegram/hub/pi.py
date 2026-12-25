@@ -40,6 +40,13 @@ MAX_ANSWER = 4000
 _ESCAPES = re.compile(r'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])')
 _PROVIDER = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 
+# Pi does not say who has accounts. For the others it asks for a key, also when it should use an account.
+ACCOUNTS = {
+    'anthropic': 'Claude Pro or Max', 'github-copilot': 'GitHub Copilot', 'google-ai-ultra': 'Google AI Ultra',
+    'kimi-coding': 'Kimi Code', 'meta': 'Muse', 'openai': 'ChatGPT', 'openai-codex': 'ChatGPT Plus or Pro', 'openrouter': 'OpenRouter',
+    'radius': 'Radius', 'xai': 'Grok or X'}
+NO_KEYS = {'google-ai-ultra', 'openai-codex'}
+
 REASONS = {
     'pi_not_supported': 'Pi has no build for this computer',
     'pi_download_failed': 'the download did not work',
@@ -111,6 +118,7 @@ class SignIn:
         import termios
         self.provider, self.key = provider, key
         self.ended: int | None = None
+        self.answered = False  # Pi has an answer, and has not written anything after it.
         self._text, self._secrets = '', []
         self._changed = threading.Condition()
         self._main, side = pty.openpty()
@@ -143,6 +151,7 @@ class SignIn:
                 break
             with self._changed:
                 self._text = (self._text + part.decode('utf-8', 'replace'))[-4 * MAX_SHOWN:]
+                self.answered = self.answered and not _ESCAPES.sub('', part.decode('utf-8', 'replace')).strip()
                 self._changed.notify_all()
         while True:
             # Under the lock, so that stop() never uses the process number after the system may give it away.
@@ -175,7 +184,8 @@ class SignIn:
             quiet = 2.5
         with self._changed:
             while self.ended is None and (left := end - time.monotonic()) > 0:
-                if not self._changed.wait(min(left, quiet if self._text else left)) and self._text:
+                written = self._text and not self.answered
+                if not self._changed.wait(min(left, quiet if written else left)) and written:
                     return
 
     def answer(self, text: str) -> None:
@@ -188,6 +198,7 @@ class SignIn:
                 raise HubError('sign_in_over')
             if len(text) > 3:
                 self._secrets.append(text)
+            self.answered = True
             data, end = text.encode() + b'\r', time.monotonic() + ANSWER_SECONDS
             while data and self.ended is None and time.monotonic() < end:
                 try:
@@ -299,6 +310,17 @@ class Pi:
         with self._lock:
             self.working, self.error = False, error
 
+    def _starts(self) -> bool:
+        try:
+            return self._run('--version').returncode == 0
+        except HubError:
+            return False
+
+    def repair(self) -> None:
+        """Install it again if it does not start. Nothing happens when the hub never installed Pi."""
+        if (self.root / 'current').is_symlink():
+            self.install()
+
     def update(self) -> bool:
         """Install the newest version. Returns False when it is already there."""
         name = _asset()
@@ -313,7 +335,7 @@ class Pi:
             wanted = sums.get(name) or sums.get('*' + name)
             if wanted is None:
                 raise HubError('pi_download_failed')
-            if self.program and self.state().get('sha256') == wanted:
+            if self.program and self.state().get('sha256') == wanted and self._starts():
                 return False
             with open(new / name, 'wb') as file:
                 if _download(name, file) != wanted:
@@ -364,6 +386,8 @@ class Pi:
                 self.sign_in.stop()
             self.sign_in = SignIn(self.program, provider, key=key)
         self.sign_in.settle()
+        if key and self.sign_in.ended and 'has no API key login' in self.sign_in.shown:  # A provider that is newer than NO_KEYS.
+            self.begin(provider, key=False)
 
     def cancel(self) -> None:
         with self._lock:

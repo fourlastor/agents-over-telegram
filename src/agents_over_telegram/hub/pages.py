@@ -135,10 +135,15 @@ label{display:grid;gap:.375rem;font-size:.875rem;font-weight:600}
 input,select,button,.button{font:inherit;font-size:1rem;color:inherit;background:var(--card);border:1px solid var(--field);border-radius:.625rem;
 padding:.375rem .875rem;min-height:2.75rem;max-width:100%}
 input,select{width:100%;font-weight:400;caret-color:var(--link)}
+/* The browser's own arrow has no room at its right. The policy of the page allows no images, so two gradients draw it. */
+select{appearance:none;padding-right:2.75rem;text-overflow:ellipsis;background-repeat:no-repeat;background-size:6px 6px;
+background-position:right calc(1rem + 5px) center,right 1rem center;
+background-image:linear-gradient(45deg,#0000 calc(50% - 1px),currentColor 0 calc(50% + 1px),#0000 0),linear-gradient(-45deg,#0000 calc(50% - 1px),currentColor 0 calc(50% + 1px),#0000 0)}
+@media(forced-colors:active){select{appearance:auto}}
 button,.button{display:inline-flex;align-items:center;justify-content:center;font-weight:600;cursor:pointer;text-decoration:none;user-select:none;
 touch-action:manipulation;transition:transform .16s var(--ease),background-color .12s ease,border-color .12s ease}
 button:active,.button:active{transform:scale(.97)}
-button.main{background:var(--text);border-color:var(--text);color:var(--page);padding-inline:1.5rem}
+button.main,.button.main{background:var(--text);border-color:var(--text);color:var(--page);padding-inline:1.5rem}
 button.danger{background:#b3231c;border-color:#b3231c;color:#fff;padding-inline:1.5rem}
 .actions{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:1.5rem}
 :focus-visible{outline:3px solid var(--link);outline-offset:2px}
@@ -150,7 +155,7 @@ td{white-space:nowrap}td:first-child{font-weight:600;white-space:normal;overflow
 dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.5rem 2rem;margin-top:1rem;padding:1.25rem 1.5rem;background:var(--card);border-radius:.875rem}
 dt{color:var(--soft)}dd{margin:0;overflow-wrap:anywhere}
 .alone{max-width:32rem;margin:6vh auto 0;padding:2rem;background:var(--card);border-radius:.875rem}
-h1+.text{margin-top:1.5rem}.text+.settings{margin-top:1rem}.alone h1{font-size:2rem;margin-bottom:.75rem}.alone form,.alone p+p{margin-top:1.5rem}
+h1+.text,h1+.steps,.lead+.text{margin-top:1.5rem}h1+.lead{margin-top:.75rem}.text+.steps{margin-top:1rem}.alone h1{font-size:2rem;margin-bottom:.75rem}.alone form,.alone p+p{margin-top:1.5rem}
 @media(hover:hover) and (pointer:fine){
 .bar a:not([aria-current]):hover,.bar button:hover,.tabs a:not([aria-current]):hover{background:rgb(255 255 255/.16);color:#fff}
 .projects>li:hover{background:var(--hover)}.projects>li:hover .name a{text-decoration:underline}

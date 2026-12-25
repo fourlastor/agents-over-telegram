@@ -1,8 +1,11 @@
 // Keeps an open page of the dashboard up to date. It asks for the same page again and changes only what differs.
 (() => {
-  const EVERY = 15e3, AGAIN = 3e3, SLOW = 60e3, LIMIT = 20e3, OLD = 60e3;
+  const EVERY = 15e3, SOON = 2e3, AGAIN = 3e3, SLOW = 60e3, LIMIT = 20e3, OLD = 60e3;
   let last = Date.now(), used = 0, down = false, failed = 0, running = false, stopped = false, timer;
   const pause = time => new Promise(done => setTimeout(done, time));
+
+  // The hub is doing something that this person waits for, such as an installation.
+  const waiting = () => !!document.querySelector('[data-soon]');
 
   function say(text) {
     const note = document.querySelector('.stale');
@@ -16,7 +19,8 @@
   function busy() {
     return down || Date.now() - used < 1000 || !getSelection().isCollapsed
       || !!document.activeElement?.matches('input,select,textarea')
-      || [...document.querySelectorAll('input:not([type=hidden])')].some(field => field.value !== field.defaultValue);
+      || [...document.querySelectorAll('input:not([type=hidden])')].some(field => field.value !== field.defaultValue)
+      || [...document.querySelectorAll('select')].some(({options}) => [...options].some(one => one.defaultSelected && !one.selected));
   }
 
   // The rows of a list have a key. A row must never become the row of something else, because it can have a button.
@@ -85,7 +89,8 @@
       stopped = true;  // The visit has ended, or this person may not see the page any more.
       show(next);
     } else if (busy()) {
-      if (Date.now() - last > OLD) say('Updates wait until you finish.');
+      // Nobody needs this warning while they fill in the settings.
+      if (Date.now() - last > OLD && !document.querySelector('.settings')) say('Updates wait until you finish.');
     } else if (['style', 'script'].some(one => next.querySelector(one)?.textContent !== document.querySelector(one)?.textContent)) {
       stopped = true;  // The hub has a new version.
       location.reload();
@@ -94,7 +99,7 @@
       last = Date.now();
     }
     // A page that is slow to make, such as a search, comes less often.
-    return Math.min(SLOW, Math.max(EVERY, 10 * took));
+    return waiting() ? Math.max(SOON, 2 * took) : Math.min(SLOW, Math.max(EVERY, 10 * took));
   }
 
   async function update() {
@@ -127,5 +132,5 @@
   document.addEventListener('visibilitychange', () => document.hidden ? clearTimeout(timer) : update());
   addEventListener('online', update);
   addEventListener('pageshow', event => event.persisted && update());
-  timer = setTimeout(update, EVERY);
+  timer = setTimeout(update, waiting() ? SOON : EVERY);
 })();

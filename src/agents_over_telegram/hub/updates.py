@@ -14,6 +14,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 from dataclasses import dataclass
@@ -60,7 +61,36 @@ characters, in English, and names the agent. Leave a list empty when there is no
 _REASONS = {
     'model_not_started': 'Pi could not start', 'model_too_slow': 'the model did not answer in time',
     'model_failed': 'the model gave an error', 'model_answer_invalid': 'the answer of the model was not usable',
+    'model_gone': 'the provider does not offer this model', 'model_signed_out': 'the provider did not accept the sign-in of the hub',
+    'model_no_credit': 'the account at the provider has no credit left, or reached its limit',
+    'model_busy': 'the provider gets too many questions from this account', 'provider_down': 'the provider does not work, or cannot be reached',
 }
+
+# These stop every project with the same model, so the operators hear them once for the model. The first four need a person.
+SHARED = ('model_gone', 'model_signed_out', 'model_no_credit', 'model_not_started', 'model_busy', 'provider_down')
+NEEDS_PERSON = SHARED[:4]
+
+# What Pi writes. The order matters: a problem that ends by itself must not look like one that needs a person, and a provider
+# can answer "401" about a model that it retired.
+_ERRORS = [(code, re.compile(pattern, re.IGNORECASE | re.MULTILINE)) for code, pattern in (
+    ('provider_down', r'^5\d\d\b|overloaded|temporar|right now'),
+    ('model_busy', r'rate.?limit|too many requests'),
+    ('model_gone', r"\bmodel\b.{0,200}(\bnot found|isn't included|\bnot (included|available|supported)|no longer|does not exist|deprecated|"
+                   r'retired|decommissioned)|model_not_found|(unknown|unsupported|no such|invalid) model|^404\b'),
+    ('model_no_credit', r'^402\b|insufficient.{0,20}(balance|funds)|\bcredits?\b|quota|billing|payment|(usage|spending) limit'),
+    ('model_signed_out', r'^40[13]\b|no api key|authentication|unauthorized|(invalid|expired|incorrect|revoked).{0,30}(key|token|credential)|'
+                         r'invalid_grant|/login\b'),
+    ('model_busy', r'^429\b'),
+    ('provider_down', r'internal server error|bad gateway|unavailable|connection|fetch failed|timed? ?out|'
+                      r'network|\bE(CONN|NOTFOUND|AI_AGAIN|HOST)'))]
+
+
+def _why(status: int, text: str) -> str:
+    """Only a code: the text could repeat a message."""
+    if status < 0 or status in (126, 127):
+        return 'model_not_started'
+    text = re.sub(r'^Warning: .*$|https?://\S+', '', text, flags=re.MULTILINE)
+    return next((code for code, pattern in _ERRORS if pattern.search(text)), 'model_failed')
 
 
 def reason(code: str) -> str:
@@ -122,6 +152,9 @@ def change_plan(store: Store, project: str = '', *, hours: int | None = None, mo
         if hours:
             db.execute("UPDATE schedule SET update_at=min(update_at, :next), check_at=min(check_at, :next) WHERE :project='' OR "
                        'project=:project', {'next': store.clock() + hours * HOUR, 'project': project})
+        # A model is saved only after a test. The hub also forgets the problem of a model that nobody uses now.
+        db.execute("DELETE FROM settings WHERE name LIKE 'model_stopped:%' AND (name=? OR substr(name, 15) NOT IN "
+                   '(SELECT model FROM watcher WHERE model IS NOT NULL))', (f'model_stopped:{model}',))
         store.audit(db, by, 'updates_changed', project=project, hours=hours, model=model)
 
 
@@ -143,14 +176,15 @@ class Model:
 
     def __init__(self, *, show_errors: bool = False):
         # Only for a person at a terminal: an error could repeat a message, so it does not belong in the hub's log.
-        self._errors = None if show_errors else subprocess.DEVNULL
+        self._show_errors = show_errors
         self._process = None
         self._closed = False
         self._lock = threading.Lock()
 
     def ask(self, program: str, model: str, text: str, path: str | None = None) -> str:
         """``path`` is the PATH for Pi. A service often has a shorter one, and Pi must find Node with it."""
-        with tempfile.TemporaryDirectory(prefix='aot-hub-') as empty:
+        # A file and not a pipe, because something that Pi started could keep a pipe open.
+        with tempfile.TemporaryDirectory(prefix='aot-hub-') as empty, tempfile.TemporaryFile() as errors:
             with self._lock:
                 if self._closed:
                     raise HubError('model_not_started')
@@ -159,7 +193,7 @@ class Model:
                     process = self._process = subprocess.Popen(
                         [program, *self.OPTIONS, '--model', model, '--system-prompt', SYSTEM], cwd=empty,
                         env=pi.environment(program, path), stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE, stderr=self._errors, start_new_session=os.name != 'nt')
+                        stdout=subprocess.PIPE, stderr=errors, start_new_session=os.name != 'nt')
                 except OSError:
                     raise HubError('model_not_started') from None
             try:
@@ -171,8 +205,12 @@ class Model:
             finally:
                 self._end(process)
                 self._process = None
+            errors.seek(max(0, errors.seek(0, os.SEEK_END) - MAX_ANSWER))
+            said = errors.read().decode('utf-8', 'replace')
+        if self._show_errors:
+            print(said, end='', file=sys.stderr)
         if process.returncode != 0:
-            raise HubError('model_failed')
+            raise HubError(_why(process.returncode, said))
         if len(answer) > MAX_ANSWER:
             raise HubError('model_answer_invalid')
         return answer.decode('utf-8', 'replace')
@@ -291,7 +329,35 @@ def _people(db, project: str) -> list[str]:
                                          'u.telegram_id IS NOT NULL ORDER BY u.created', (project,))]
 
 
-def _save(store: Store, project: str, *, next_at: float, found: News, content: dict | None = None, error: str | None = None) -> None:
+def stopped(db, model: str | None) -> str | None:
+    """Why a model does not work, if the operators were told so."""
+    row = db.execute('SELECT value FROM settings WHERE name=?', (f'model_stopped:{model}',)).fetchone()
+    return SHARED[row['value']] if row and 0 <= row['value'] < len(SHARED) else None
+
+
+def users_of(store: Store, model: str) -> dict[str, str]:
+    """The IDs and names of the projects whose summaries need this model."""
+    with store.tx() as db:
+        found = db.execute('SELECT id, name FROM projects WHERE id IN (SELECT project FROM members) ORDER BY name').fetchall()
+        plans = [(row, plan(db, row['id'])) for row in found]
+    return {row['id']: row['name'] for row, one in plans if one.model == model and one.hours}
+
+
+def _note(store: Store, db, model: str, error: str | None) -> None:
+    """Tell the operators once that a model stopped, once more when they must do something else now, and once that it works."""
+    old = stopped(db, model)
+    if error is None:
+        if old:
+            db.execute('DELETE FROM settings WHERE name=?', (f'model_stopped:{model}',))
+            store.notify(db, 'model_works', model=model)
+    elif old is None or (old != error and error in NEEDS_PERSON):
+        db.execute('INSERT INTO settings(name, value) VALUES(?, ?) ON CONFLICT(name) DO UPDATE SET value=excluded.value',
+                   (f'model_stopped:{model}', SHARED.index(error)))
+        store.notify(db, 'model_stopped', model=model, reason=error)
+
+
+def _save(store: Store, project: str, *, next_at: float, found: News, model: str, content: dict | None = None,
+          error: str | None = None) -> None:
     """The result, the next time, and what the bot must say, in one transaction."""
     with store.tx() as db:
         if not db.execute('SELECT 1 FROM members WHERE project=?', (project,)).fetchone():
@@ -300,12 +366,17 @@ def _save(store: Store, project: str, *, next_at: float, found: News, content: d
         update = db.execute('INSERT INTO updates(project, at, messages, error, content) VALUES(?, ?, ?, ?, ?)',
                             (project, store.clock(), found.count, error, json.dumps(content, ensure_ascii=False) if content else None)
                             ).lastrowid
+        if error is None or error in SHARED:
+            _note(store, db, model, error)
+        # 2 means that the operators got the message about the model instead of the one about the project.
+        failing = 0 if error is None else 2 if before == 2 or error in SHARED else 1
         db.execute('UPDATE schedule SET update_at=?, failing=?, last=CASE WHEN ? THEN last ELSE ? END WHERE project=?',
-                   (next_at, int(error is not None), error is not None, found.last, project))
+                   (next_at, failing, error is not None, found.last, project))
+        operators = {row['id'] for row in db.execute('SELECT id FROM users WHERE operator=1')} if 2 in (before, failing) else ()
         for user in _people(db, project):
-            if error is not None and not before:
+            if error is not None and not before and user not in operators:
                 store.notify(db, 'updates_failed', user=user, project=project, reason=error)
-            elif error is None and before:
+            elif error is None and before and user not in operators:
                 store.notify(db, 'updates_work', user=user, project=project)
             if content and any(content.values()):
                 store.notify(db, 'update', user=user, update=update)
@@ -314,9 +385,11 @@ def _save(store: Store, project: str, *, next_at: float, found: News, content: d
 class Watcher:
     """Runs inside ``aot hub serve``, in one thread."""
 
-    def __init__(self, store: Store, *, can_tell: bool, model=None):
+    def __init__(self, store: Store, *, can_tell: bool, model=None, repair=None):
         self.store, self.can_tell = store, can_tell  # Without a bot, nobody would get an update.
         self.model = model or Model()
+        self.repair = repair  # For a Pi that does not start.
+        self.test_at: dict[str, float] = {}
         self.closing = threading.Event()
         self.ready_at = store.clock() + SETTLE_SECONDS
         self.looked = store.clock()
@@ -365,6 +438,10 @@ class Watcher:
             if row['update_at'] <= now and settings.hours and settings.model and self.can_tell and not self.closing.is_set():
                 with self._one_project('a summary'):
                     self.update(row['project'], row['last'], settings)
+        for settings in {one.model: one for one in plans.values() if one.hours and one.model}.values():
+            if self.can_tell and self.ready_at <= now and not self.closing.is_set():
+                with self._one_project('the test of a model'):
+                    self.test(settings)
         self.looked = self.store.clock()  # The models can take longer than the wait above allows.
 
     @contextlib.contextmanager
@@ -374,6 +451,33 @@ class Watcher:
             yield
         except Exception as error:
             LOG.error('%s failed: %s', what, getattr(error, 'code', type(error).__name__))
+
+    def test(self, settings: Plan) -> None:
+        """Without new messages, nobody would see that the model stopped. So the hub asks it at least once a day."""
+        now, model = self.store.clock(), settings.model
+        with self.store.tx() as db:
+            old = stopped(db, model)
+            failing = [row['project'] for row in db.execute('SELECT project FROM schedule WHERE failing')
+                       if (one := plan(db, row['project'])).model == model and one.hours]
+        if now < self.test_at.setdefault(model, now + (HOUR if old else DAY)) or failing:
+            return  # A project that failed asks again by itself.
+        error = None
+        try:
+            test_model(settings.program or 'pi', model, settings.path, self.model)
+        except Exception as problem:
+            if self.closing.is_set():
+                return
+            error = getattr(problem, 'code', None)
+            LOG.warning('the test of the model failed: %s', error or type(problem).__name__)
+        self.test_at[model] = self.store.clock() + (HOUR if error else DAY)
+        self._repair(error)
+        if error is None or error in SHARED:
+            with self.store.tx() as db:
+                _note(self.store, db, model, error)
+
+    def _repair(self, error: str | None) -> None:
+        if error == 'model_not_started' and self.repair:
+            self.repair()
 
     def update(self, project: str, after: int, settings: Plan) -> None:
         found = news(self.store, project, after)
@@ -394,10 +498,12 @@ class Watcher:
                 return  # The hub stopped the model.
             code = getattr(error, 'code', None)
             LOG.warning('no update for a project: %s', code or type(error).__name__)
-            _save(self.store, project, next_at=self.store.clock() + RETRY_SECONDS, found=found,
+            self._repair(code)
+            _save(self.store, project, next_at=self.store.clock() + RETRY_SECONDS, found=found, model=settings.model,
                   error=code if code in _REASONS else 'unexpected')
         else:
-            _save(self.store, project, next_at=next_at, found=found, content=content)
+            self.test_at[settings.model] = self.store.clock() + DAY
+            _save(self.store, project, next_at=next_at, found=found, model=settings.model, content=content)
 
 
 def test_model(program: str, model: str, path: str | None = None, asker: Model | None = None) -> dict:
