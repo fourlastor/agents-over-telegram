@@ -8,11 +8,12 @@ import stat
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 
 import pytest
 
-from agents_over_telegram.hub import people, pi, updates
+from agents_over_telegram.hub import HubError, people, pi, updates
 from test_hub_bot import KIM, OPERATOR, chat, labels, new  # noqa: F401
 from test_hub_dashboard import Browser, web  # noqa: F401
 from test_hub_store import close_stores, code, confirm, coordinators, hub, join, send  # noqa: F401
@@ -297,6 +298,54 @@ print(' saved')
     assert 'saved' in one.shown and not any('sk' in text for text in {*seen, one.shown})
     monkeypatch.setattr(pi.os, 'killpg', lambda *_: pytest.fail('the number can belong to another program'))
     one.stop()
+
+
+@needs_scripts
+def test_a_program_that_never_reads_cannot_block_the_dashboard(tmp_path):
+    program = tmp_path / 'pi'
+    program.write_text(f'''#!{sys.executable}
+import time, tty
+tty.setraw(0)
+print('ready', flush=True)
+time.sleep(60)
+''')
+    program.chmod(0o755)
+    one, results = pi.SignIn(str(program), 'google', key=True), []
+    eventually(lambda: 'ready' in one.shown)
+
+    def answers():
+        for _ in range(100):
+            try:
+                one.answer('k' * 3900)
+            except HubError as error:
+                results.append(error.code)
+                return
+    writer = threading.Thread(target=answers, daemon=True)
+    writer.start()
+    writer.join(40)
+    assert results == ['pi_not_working']
+    eventually(lambda: one.ended is not None)
+
+
+@needs_scripts
+def test_a_long_answer_arrives_complete(tmp_path):
+    program = tmp_path / 'pi'
+    program.write_text(f'''#!{sys.executable}
+import os, time, tty
+tty.setraw(0)
+print('ready', flush=True)
+time.sleep(0.5)
+got = b''
+while not got.endswith(b'\\r'):
+    got += os.read(0, 100)
+print(len(got))
+''')
+    program.chmod(0o755)
+    one = pi.SignIn(str(program), 'google', key=False)
+    eventually(lambda: 'ready' in one.shown)
+    one.answer('https://example.com/' + 'a' * 3900)
+    eventually(lambda: one.ended is not None)
+    assert one.shown.endswith('3921')
 
 
 def test_an_empty_list_of_models_is_kept_until_somebody_signs_in(hub, tmp_path, monkeypatch):

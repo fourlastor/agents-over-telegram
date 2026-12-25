@@ -12,6 +12,7 @@ import logging
 import os
 import platform
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -33,6 +34,7 @@ MAX_UNPACKED = 1_000_000_000
 LOOK_SECONDS = 600
 RETRY_SECONDS = 3600
 SIGN_IN_SECONDS = 900
+ANSWER_SECONDS = 5
 MAX_SHOWN = 8000
 MAX_ANSWER = 4000
 _ESCAPES = re.compile(r'\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])')
@@ -112,6 +114,7 @@ class SignIn:
         self._text, self._secrets = '', []
         self._changed = threading.Condition()
         self._main, side = pty.openpty()
+        os.set_blocking(self._main, False)  # answer() writes under the lock, and stop() needs the lock.
         try:
             fcntl.ioctl(side, termios.TIOCSWINSZ, struct.pack('HHHH', 50, 4000, 0, 0))  # So that no link is cut in two.
             self._process = subprocess.Popen(
@@ -130,7 +133,10 @@ class SignIn:
     def _read(self) -> None:
         while True:
             try:
+                select.select([self._main], [], [])
                 part = os.read(self._main, 4096)
+            except BlockingIOError:
+                continue
             except OSError:  # Linux says it this way when the other side is closed.
                 part = b''
             if not part:
@@ -182,7 +188,17 @@ class SignIn:
                 raise HubError('sign_in_over')
             if len(text) > 3:
                 self._secrets.append(text)
-            os.write(self._main, text.encode() + b'\r')
+            data, end = text.encode() + b'\r', time.monotonic() + ANSWER_SECONDS
+            while data and self.ended is None and time.monotonic() < end:
+                try:
+                    data = data[os.write(self._main, data):]
+                except BlockingIOError:
+                    self._changed.wait(0.05)  # This gives the lock away.
+                except OSError:
+                    break
+            if data:  # Pi does not read. A part of a key must not be used either.
+                self.stop()
+                raise HubError('pi_not_working')
             self._changed.wait(0.3)
 
     def stop(self) -> None:
