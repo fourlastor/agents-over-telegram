@@ -14,7 +14,7 @@ import time
 import pytest
 
 from agents_over_telegram.hub import HubError, people, pi, updates
-from test_hub_bot import KIM, OPERATOR, chat, labels, new  # noqa: F401
+from test_hub_bot import KIM, OPERATOR, Chat, chat, labels, new  # noqa: F401
 from test_hub_dashboard import Browser, web  # noqa: F401
 from test_hub_store import close_stores, code, confirm, coordinators, hub, join, send  # noqa: F401
 from test_hub_updates import FakeModel
@@ -106,12 +106,13 @@ def operator(web, coordinators):
 # Who may do it
 
 CHANGES = [('/settings', {'hours': '3'}), ('/project-new', {'name': 'mine'}), ('/pi-install', {}), ('/pi-sign-in', {'how': 'key:google'}),
+           ('/person', {'user': 'x'}), ('/invitation-cancel', {'invitation': 'x'}), ('/invitation-refuse', {'invitation': 'x'}),
            ('/pi-answer', {'answer': 'x'}), ('/pi-sign-out', {'provider': 'google'}), ('/pi-cancel', {})]
 
 
 def test_only_an_operator_sees_and_uses_the_settings(web, hub, operator):
     bruno, project = Browser(web, hub.bruno), hub.project
-    for page in ('/settings', '/settings/sign-in', f'/project/{project}/manage', f'/project/{project}/remove',
+    for page in ('/people', f'/people/{hub.anna}', '/settings', '/settings/sign-in', f'/project/{project}/manage', f'/project/{project}/remove',
                  f'/project/{project}/remove-person/{hub.bruno}'):
         bruno.get('/dashboard' + page, 404)
     assert '/dashboard/settings' not in bruno.get('/dashboard') and '/manage' not in bruno.get(f'/dashboard/project/{project}')
@@ -158,6 +159,83 @@ def test_projects_and_people_on_the_dashboard(web, hub, operator):
     assert 'cannot be undone' in operator.get(f'/dashboard/project/{hub.project}/remove')
     assert operator.post('/dashboard/project-remove', token=token, project=hub.project).getheader('location') == '/dashboard?done=project'
     operator.get(f'/dashboard/project/{hub.project}', 404)
+
+
+def test_invitations_on_the_dashboard(web, hub, operator):
+    token, other = operator.token(), hub.store.add_project('website', hub.anna)
+    hidden = hub.store.add_project('private', hub.bruno)
+    assert operator.post('/dashboard/invite', token=token, name='Eve').status == 400
+    assert operator.post('/dashboard/invite', token=token, name='Eve', **{f'in:{hidden}': '1'}).status == 404
+    boxes = {f'in:{hub.project}': '1', f'in:{other}': '1'}
+    links = [re.search(r'start=([\w-]+)', operator.post('/dashboard/invite', token=token, name=name, **boxes).text).group(1)
+             for name in ('Eve', 'Zoe <b>')]
+    shown = operator.get('/dashboard/people')
+    assert 'Zoe &lt;b&gt;' in shown and 'project, website' in shown and 'private' not in shown
+    eve, zoe = (hashlib.sha256(link.encode()).hexdigest() for link in links)
+    done = operator.post('/dashboard/invitation-cancel', token=token, invitation=eve)
+    assert done.getheader('location') == '/dashboard/people?done=cancelled'
+    assert operator.post('/dashboard/invitation-cancel', token=token, invitation=eve).status == 409
+    assert code(people.open_invitation, hub.store, links[0], 99, 'x') == 'invalid_invitation'
+    people.open_invitation(hub.store, links[1], 99, 'Telegram ID: 99')
+    assert operator.post('/dashboard/invitation-cancel', token=token, invitation=zoe).status == 409
+    shown = operator.get('/dashboard/people')
+    assert 'Waiting for you' in shown and 'Telegram ID: 99' in shown and 'Confirm</button>' not in shown
+    assert operator.post('/dashboard/invitation-refuse', token=token, invitation=zoe).status == 303
+    assert people.linked_user(hub.store, 99) is None and 'Zoe' not in operator.get('/dashboard/people')
+
+
+def test_the_projects_of_a_person_are_changed_on_the_dashboard(web, hub, operator, tmp_path):
+    chat = Chat(tmp_path / 'other')
+    store, token = hub.store, operator.token()
+    other, third = store.add_project('website', hub.anna), store.add_project('app', hub.anna)
+    store.add_project('private', hub.bruno)
+    chat.store, chat.bot.store = store, store
+    with store.tx() as db:
+        db.execute('UPDATE users SET telegram_id=? WHERE id=?', (OPERATOR, hub.anna))
+        db.execute('UPDATE users SET telegram_id=? WHERE id=?', (KIM, hub.bruno))
+    chat.tell()
+
+    def here():
+        return {row['name'] for row in people.projects_of(store, hub.bruno)}
+
+    def save(*projects, **more):
+        return operator.post('/dashboard/person', token=token, user=hub.bruno, **{f'in:{one}': '1' for one in projects}, **more)
+    page = operator.get(f'/dashboard/people/{hub.bruno}')
+    assert f'name="in:{hub.project}" value="1" checked' in page and f'name="in:{other}" value="1">' in page and 'private' not in page
+    operator.get(f'/dashboard/people/{hub.anna}', 404)  # Not for yourself.
+    assert save(hub.project).getheader('location').endswith('=same')
+
+    # More access: only after a button in Telegram.
+    assert save(hub.project, other, third).getheader('location').endswith('=asked') and here() == {'project', 'private'}
+    [asked] = chat.tell()
+    assert asked['chat']['id'] == OPERATOR and 'Projects: app, website\n' in asked['text'] and f'Telegram ID: {KIM}' in asked['text']
+    assert chat.press(KIM, asked, 'Add Bruno', chat=KIM) is None and here() == {'project', 'private'}
+    assert 'was added' in chat.press(OPERATOR, asked, 'Add Bruno')['text'] and here() == {'app', 'private', 'project', 'website'}
+    [told] = chat.tell()
+    assert told['chat']['id'] == KIM and 'Projects: app, website.' in told['text']
+
+    # Less access: only after a second page.
+    sure = save(hub.project)
+    assert sure.status == 200 and 'from 2 projects?' in sure.text and here() == {'app', 'private', 'project', 'website'}
+    fields = dict(re.findall(r'name="(out:[^"]+)" value="(1)"', sure.text))
+    assert set(fields) == {f'out:{other}', f'out:{third}'}
+    assert save(sure='1', **fields).getheader('location').endswith('=access') and here() == {'private', 'project'}
+    chat.tell()
+
+    # From one project to another one, so that the person is in none of them for a moment.
+    sure = save(other)
+    fields = dict(re.findall(r'name="((?:out|add):[^"]+)" value="(1)"', sure.text))
+    assert save(sure='1', **fields).getheader('location').endswith('=asked') and here() == {'private'}
+    asked = next(message for message in chat.tell() if message['chat']['id'] == OPERATOR)
+    assert 'was added' in chat.press(OPERATOR, asked, 'Add Bruno')['text'] and here() == {'private', 'website'}
+
+    # A question that was open during a removal does not bring the person back.
+    save(other, third)
+    [asked] = [message for message in chat.tell() if message['chat']['id'] == OPERATOR]
+    store.remove_member(other, hub.bruno, by=hub.anna)
+    store.add_member(third, hub.bruno)
+    store.remove_member(third, hub.bruno, by=hub.anna)
+    assert chat.press(OPERATOR, asked, 'Add Bruno') is None and here() == {'private'}
 
 
 # The model and the time

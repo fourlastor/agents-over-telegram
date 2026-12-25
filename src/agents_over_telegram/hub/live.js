@@ -19,7 +19,7 @@
   function busy() {
     return down || Date.now() - used < 1000 || !getSelection().isCollapsed
       || !!document.activeElement?.matches('input,select,textarea')
-      || [...document.querySelectorAll('input:not([type=hidden])')].some(field => field.value !== field.defaultValue)
+      || [...document.querySelectorAll('input:not([type=hidden])')].some(field => field.value !== field.defaultValue || field.checked !== field.defaultChecked)
       || [...document.querySelectorAll('select')].some(({options}) => [...options].some(one => one.defaultSelected && !one.selected));
   }
 
