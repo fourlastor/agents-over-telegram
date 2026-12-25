@@ -2,7 +2,7 @@
 
 This page is for the person who runs a hub. [HUB_BOT.md](HUB_BOT.md) explains how to connect the bot and invite people.
 
-**The hub is new in version 0.12.0. Use it to try it, not for work that depends on it.** It was tested on one Mac, with a real Telegram bot and two test agents. It was not tested over the internet or between two computers. On Linux, a test in CI checks only that systemd accepts the service file. Nobody has run the hub on a Linux server yet.
+**The hub is new in version 0.12.0. Use it to try it, not for work that depends on it.** It was tested on one Mac, with a real Telegram bot and two test agents. It was not tested between two computers yet. **Install version 0.12.1 or newer:** in 0.12.0, an installed hub does not start, and an agent cannot reach a hub behind Cloudflare.
 
 ## Choose where it runs
 

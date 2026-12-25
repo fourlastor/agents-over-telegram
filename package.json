@@ -1,6 +1,6 @@
 {
   "name": "agents-over-telegram",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "description": "Coordinate logical agents through one human-owned Telegram bot. Pi package: the push extension and the setup skills.",
   "license": "Apache-2.0",
   "keywords": [
@@ -16,6 +16,8 @@
     "scripts/bootstrap_runtime.py",
     "docs/",
     "src/agents_over_telegram/**/*.py",
+    "src/agents_over_telegram/hub/live.js",
+    "src/agents_over_telegram/hub/font/",
     "pyproject.toml",
     "uv.lock",
     "requirements/runtime.txt",

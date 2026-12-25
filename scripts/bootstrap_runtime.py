@@ -53,6 +53,8 @@ REPAIRING = ".repairing"
 # The exit status for a repair that may work later without anybody's help.
 TRY_LATER = 75
 MAX_SOURCE_BYTES = 20 * 1024 * 1024
+# The only files of the package that are not Python. The hub's dashboard reads them when it starts.
+DATA_FILES = frozenset({"hub/live.js", "hub/font/hanken-grotesk.woff2", "hub/font/OFL.txt"})
 
 
 class BootstrapError(ValueError):
@@ -128,8 +130,8 @@ def snapshot_source(plugin_root: Path) -> tuple[dict[str, bytes], str]:
             raise BootstrapError("The packaged source contains a directory link; reinstall the plugin.")
         directories[:] = sorted(name for name in directories if name != "__pycache__")
         for name in sorted(names):
-            if name.endswith(".py"):
-                path = base / name
+            path = base / name
+            if name.endswith(".py") or path.relative_to(package_root).as_posix() in DATA_FILES:
                 files[path.relative_to(plugin_root).as_posix()] = regular_bytes(path)
     if f"src/{PACKAGE}/__init__.py" not in files or sum(map(len, files.values())) > MAX_SOURCE_BYTES:
         raise BootstrapError("The packaged runtime source is incomplete or too large; reinstall the plugin.")

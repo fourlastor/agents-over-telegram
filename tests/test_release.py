@@ -46,7 +46,8 @@ def test_the_npm_package_carries_what_the_bootstrap_and_pi_need():
     files = package['files']
     # bootstrap_runtime.py builds the runtime from these files (snapshot_source).
     for needed in ('scripts/bootstrap_runtime.py', 'pyproject.toml', 'uv.lock', 'LICENSE',
-                   'requirements/runtime.txt', 'requirements/build.txt', 'src/agents_over_telegram/**/*.py'):
+                   'requirements/runtime.txt', 'requirements/build.txt', 'src/agents_over_telegram/**/*.py',
+                   'src/agents_over_telegram/hub/live.js', 'src/agents_over_telegram/hub/font/'):
         assert needed in files
     # The skills link to the docs, and Pi loads the extension and the skills.
     assert 'docs/' in files and 'skills/' in files

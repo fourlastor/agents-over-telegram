@@ -85,6 +85,17 @@ jobs:
           "$python" -I "$runtime/scripts/bootstrap_runtime.py" --repair --installer pip
           "$aot" --help > /dev/null
 
+      - name: Start a hub from an installed runtime
+        # The tests run the hub from this checkout. That does not show a file that the runtime lacks.
+        if: runner.os != 'Windows'
+        run: |
+          out=$(.venv/bin/python scripts/bootstrap_runtime.py --runtime-root "$RUNNER_TEMP/aot-hub-runtimes")
+          aot=$(printf '%s' "$out" | .venv/bin/python -c "import json, sys; print(json.loads(sys.stdin.read().strip().splitlines()[-1])['executable'])")
+          "$aot" hub init --host localhost --no-agents-here --directory "$RUNNER_TEMP/hub"
+          "$aot" hub serve --port 8790 --directory "$RUNNER_TEMP/hub" &
+          curl --silent --show-error --fail --output /dev/null --retry 20 --retry-delay 1 --retry-connrefused http://127.0.0.1:8790/dashboard/font.woff2
+          kill $!
+
       - name: Run the offline demo
         run: |
           aot=.venv/bin/aot; [ -x "$aot" ] || aot=.venv/Scripts/aot.exe

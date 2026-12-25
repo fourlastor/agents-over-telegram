@@ -96,6 +96,15 @@ def test_new_source_preserves_old_runtime(tmp_path, package, fake_uv):
     assert Path(first["executable"]).is_file() and Path(second["executable"]).is_file()
 
 
+def test_every_file_of_the_package_is_copied():
+    """The hub did not start in 0.12.0, because its script and its font were not in the runtime."""
+    source = ROOT / "src"
+    shipped = {path.relative_to(ROOT).as_posix() for path in source.rglob("*")
+               if path.is_file() and "__pycache__" not in path.parts and path.name != ".DS_Store"}
+    files, _ = bootstrap.snapshot_source(ROOT)
+    assert {name for name in files if name.startswith("src/")} == shipped
+
+
 def test_only_allowlisted_files_are_copied(tmp_path, package, fake_uv):
     source = package / "src" / "agents_over_telegram"
     (source / "__pycache__").mkdir()
