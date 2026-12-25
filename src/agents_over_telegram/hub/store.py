@@ -782,24 +782,30 @@ class Store:
                          (role['project'], role['name'], role.get('user', ''))).fetchone()
         return row['current'] if row else None
 
-    def set_role(self, role: Mapping, holder: str, backup: str | None = None, *, by: str) -> None:
-        """Choose a coordinator and its backup. Messages that nobody has received move to the new one."""
+    def set_role(self, role: Mapping, holder: str, backup: str | None = None, *, by: str, also: Mapping | None = None) -> None:
+        """Choose a coordinator and its backup. Messages that nobody has received move to the new one.
+
+        ``also`` is a second role for the same agents. Both are saved, or none.
+        """
         fields = {'user_coordinator': {'name', 'project', 'user'}, 'project_coordinator': {'name', 'project'}}
-        if not isinstance(role.get('name'), str) or set(role) != fields.get(role['name']) or holder == backup:
-            raise HubError('invalid_role')
+        roles = [role] if also is None else [role, also]
+        for role in roles:
+            if not isinstance(role.get('name'), str) or set(role) != fields.get(role['name']) or holder == backup:
+                raise HubError('invalid_role')
         with self.tx() as db:
-            project = db.execute('SELECT lead FROM projects WHERE id=?', (role['project'],)).fetchone()
-            if project is None:
-                raise HubError('unknown_project')
-            owner = role.get('user', project['lead'])
-            if by not in (OPERATOR, owner):
-                raise HubError('not_allowed')
-            for agent in (holder, backup):
-                row = self.active_agent(db, agent) if agent is not None else None
-                if agent is not None and (row is None or (row['user'], row['project']) != (owner, role['project'])):
-                    raise HubError('unknown_agent')
-            self._save_role(db, role, holder, backup, holder)
-            self.audit(db, by, 'role_changed', role=dict(role), holder=holder, backup=backup)
+            for role in roles:
+                project = db.execute('SELECT lead FROM projects WHERE id=?', (role['project'],)).fetchone()
+                if project is None:
+                    raise HubError('unknown_project')
+                owner = role.get('user', project['lead'])
+                if by not in (OPERATOR, owner):
+                    raise HubError('not_allowed')
+                for agent in (holder, backup):
+                    row = self.active_agent(db, agent) if agent is not None else None
+                    if agent is not None and (row is None or (row['user'], row['project']) != (owner, role['project'])):
+                        raise HubError('unknown_agent')
+                self._save_role(db, role, holder, backup, holder)
+                self.audit(db, by, 'role_changed', role=dict(role), holder=holder, backup=backup)
 
     def check_roles(self, project: str, *, next_at: float) -> None:
         """Give each role to its backup after two failed checks in a row, and back at the first good one."""

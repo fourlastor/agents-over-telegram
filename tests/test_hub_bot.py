@@ -668,6 +668,33 @@ def test_the_project_is_chosen_before_the_role(chat):
     assert 'second: one, backup: none' in chat.write(OPERATOR, '/coordinators')[0]['text']
 
 
+def test_a_member_with_one_agent_sees_the_coordinators(chat):
+    join(chat.store, chat.user(KIM), 'one')
+    [save] = chat.write(KIM, '/coordinators')
+    assert labels(save) == ['Save', 'Cancel'] and 'A coordinator can write' in save['text']
+    assert 'Your coordinator: nobody\nProject coordinator: nobody' in save['text'] and 'Agent: one' in save['text']
+    chat.press(KIM, save, 'Save')
+    [listed] = chat.write(KIM, '/coordinators')
+    assert labels(listed) == [] and 'Your coordinator: one, backup: none' in listed['text'] and 'nothing to choose' in listed['text']
+
+
+@pytest.mark.parametrize('failing', [1, 2])
+def test_both_roles_are_saved_or_none(chat, monkeypatch, failing):
+    one = join(chat.store, chat.user(OPERATOR), 'one')
+    project = chat.store.list_agents(one.caller)['project']['id']
+    save = chat.press(OPERATOR, chat.write(OPERATOR, '/coordinators')[0], 'Both, the same agent')
+    real, calls = chat.store._save_role, []
+
+    def broken(*args):
+        calls.append(args)
+        if len(calls) == failing:
+            raise HubError('storage_busy')
+        real(*args)
+    monkeypatch.setattr(chat.store, '_save_role', broken)
+    assert 'nothing was changed' in chat.press(OPERATOR, save, 'Save')['text']
+    assert len(calls) == failing and people.roles_of(chat.store, project) == {}
+
+
 def test_both_roles_are_refused_together_for_a_former_lead(chat):
     olga, kim = chat.user(OPERATOR), chat.user(KIM)
     one = join(chat.store, olga, 'one')
