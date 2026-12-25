@@ -389,6 +389,18 @@ def test_old_exchange_buttons_do_not_work_after_the_agent_is_gone(chat):
     chat.tell()
     assert 'may not' in chat.press(KIM, listed, labels(listed)[0])['text']
     assert chat.tell() == []
+    # And Kim hears nothing more about the exchange.
+    chat.store.pause(boss.id, one.id, by=olga)
+    assert chat.tell() == []
+
+
+def test_a_waiting_invitation_ends_with_the_removal(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    project = people.projects_of(chat.store, olga)[0]['id']
+    [asked] = chat.opened(KIM, 'Kim')
+    chat.store.remove_member(project, kim, by=olga)
+    assert 'already over' in chat.press(OPERATOR, asked, 'Confirm')['text']
+    assert people.projects_of(chat.store, kim) == []
 
 
 def test_the_dashboard_stays_closed_until_a_restored_hub_is_reviewed(chat):

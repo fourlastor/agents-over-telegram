@@ -374,6 +374,9 @@ class Store:
                 raise HubError('project_lead')
             if not db.execute('DELETE FROM members WHERE project=? AND user=?', (project, user)).rowcount:
                 raise HubError('unknown_user')
+            # An invitation that already waits for an operator must not bring the person back.
+            db.execute("UPDATE invitations SET status='refused' WHERE status='opened' AND project=? AND "
+                       'telegram_id=(SELECT telegram_id FROM users WHERE id=?)', (row['name'], user))
             # An open question must not remove the person again after a new invitation.
             db.execute("DELETE FROM questions WHERE kind='remove_person' AND json_extract(details, '$.project')=? AND "
                        "json_extract(details, '$.user')=?", (project, user))

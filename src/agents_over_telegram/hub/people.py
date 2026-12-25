@@ -222,7 +222,7 @@ def names(store: Store, agents) -> dict[str, dict]:
     with store.tx() as db:
         found = {}
         for agent in set(agents):
-            row = db.execute('SELECT a.name, a.user, u.name AS owner, u.telegram_id FROM agents a JOIN users u ON '
+            row = db.execute('SELECT a.name, a.user, a.removed, u.name AS owner, u.telegram_id FROM agents a JOIN users u ON '
                              'u.id=a.user WHERE a.id=?', (agent,)).fetchone()
             if row:
                 found[agent] = dict(row)

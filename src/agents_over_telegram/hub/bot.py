@@ -620,7 +620,7 @@ class Bot:
         both = _both(known, agents)
         reason = ('They reached the daily limit.' if notice['reason'] != 'owner' else 'One of the owners paused it.')
         owners = {row['telegram_id'] for row in known.values()
-                  if row['telegram_id'] is not None and row['user'] != notice.get('by')}
+                  if row['telegram_id'] is not None and row['removed'] is None and row['user'] != notice.get('by')}
         self._show_all(notice, owners, Screen(
             f'{both}: the exchange is paused. {reason} New messages between them are refused until an owner resumes it.',
             'exchange', {}, [('Resume', {'agents': agents, 'names': both, 'resume': True})]))
