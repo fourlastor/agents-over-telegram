@@ -135,7 +135,7 @@ def test_a_hash_without_the_plugin_files_is_refused(computers, capsys):
     computers.add(None, [{**hook(), 'currentHash': 'sha256:' + 'a' * 64}])
     with pytest.raises(CredentialError, match='hooks_not_approved_everywhere'):
         computers.run()
-    assert computers.asked == [] and 'this version of Codex' in capsys.readouterr().out
+    assert computers.asked == [] and 'is too old' in capsys.readouterr().out
 
 
 def test_every_command_is_shown_when_only_the_commands_differ(computers, capsys):

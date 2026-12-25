@@ -127,9 +127,9 @@ aot approve-hooks --on mac-studio --on toni@bepi
 - The command shows whether the hooks and the plugin files are the same on all computers. If they differ, it shows each version.
 - It uses the interface of Codex that `/hooks` uses (`hooks/list` and `config/batchWrite` of `codex app-server`), and stores the hash of what it showed you. If the plugin changes after that, Codex does not run the hooks until you approve them again.
 - It approves only the hooks of this plugin.
-- The other computer needs SSH access and Codex with the installed plugin. It must run Linux or macOS.
+- The other computer needs SSH access and Codex with the installed plugin. It must run Linux or macOS. Codex must check the files of the plugin, too: version 0.151.0 does not, and `approve-hooks` then says that it is too old.
 
-This was tested with Codex CLI 0.166.0 in an empty Codex home on macOS. Reading the hooks over SSH was tested with a Mac and an Ubuntu computer.
+This was tested with empty Codex homes on macOS: with Codex CLI 0.166.0 on the same computer, and with 0.169.0 over SSH. On Ubuntu, only reading the hooks over SSH was tested, with 0.151.0.
 
 **Version 0.8.0 shipped these hooks, but Codex did not load them.** The 0.8.0 package had two manifests: a root `plugin.json` in the Agent Plugins format and `.codex-plugin/plugin.json`. Codex uses the root `plugin.json` when it exists, and Codex loads no hooks for an Agent Plugins package. So Codex reported no plugin hooks and never asked to trust them. The package now has only `.codex-plugin/plugin.json`, and Codex loads the four hooks as plugin hooks. See [how this was checked](#how-the-codex-plugin-hooks-were-checked).
 

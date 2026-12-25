@@ -30,6 +30,7 @@ MAX_COMMAND = 2000
 # The hash of the hook's definition, then the hash of the plugin's files. Both are needed:
 # without the second one, a later change of the files would not stop the hooks.
 _HASH = re.compile(r'sha256:[0-9a-f]{64}/sha256:[0-9a-f]{64}')
+_OLD_HASH = re.compile(r'sha256:[0-9a-f]{64}')  # Seen with Codex 0.151.0.
 # A non-interactive ssh command has a short PATH, so look where codex usually is.
 # No single quote and no backslash: it must mean the same in sh and in fish.
 _REMOTE = ("exec sh -c 'for d in \"$HOME/.local/bin\" \"$HOME/.local/share/npm-global/bin\" \"$HOME/.npm-global/bin\" "
@@ -120,6 +121,9 @@ class Codex:
                                    'hash': hook['currentHash'], 'approved': hook['trustStatus'] == 'trusted'}
                      for hook in entries if hook.get('pluginId') == PLUGIN_ID and hook['source'] == 'plugin'
                      and hook['key'].startswith(PLUGIN_ID + ':')}
+            if any(_OLD_HASH.fullmatch(hook['hash']) for hook in found.values()):
+                raise Problem('this version of Codex is too old: it does not check the files of the plugin. '
+                              'Update Codex there, then run this command again')
             if not all(_HASH.fullmatch(hook['hash']) for hook in found.values()):
                 raise ValueError
         except (KeyError, TypeError, AttributeError, ValueError):
