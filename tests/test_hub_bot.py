@@ -394,6 +394,22 @@ def test_old_exchange_buttons_do_not_work_after_the_agent_is_gone(chat):
     assert chat.tell() == []
 
 
+def test_only_the_lead_manages_people_until_a_restored_hub_is_reviewed(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    project = people.projects_of(chat.store, olga)[0]['id']
+    lee = chat.store.add_user('Lee', telegram_id=STRANGER)
+    chat.store.add_member(project, lee)
+    with chat.store.tx() as db:
+        db.execute('UPDATE users SET operator=1 WHERE id=?', (kim,))
+        db.execute('UPDATE hub SET review=1')
+    assert code(chat.store.remove_member, project, lee, by=kim) == 'not_allowed'
+    assert code(people.invite, chat.store, 'Eve', 'project', by=kim) == 'not_allowed'
+    people.invite(chat.store, 'Eve', 'project', by=olga)
+    chat.store.remove_member(project, lee, by=olga)
+    chat.store.add_member(project, lee)
+    assert chat.tell() == []  # Lee is back before the notice was sent.
+
+
 def test_a_waiting_invitation_ends_with_the_removal(chat):
     kim, olga = chat.user(KIM), chat.user(OPERATOR)
     project = people.projects_of(chat.store, olga)[0]['id']

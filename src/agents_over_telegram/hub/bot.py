@@ -381,7 +381,8 @@ class Bot:
 
     def _tell_member_removed(self, notice):
         chat = self._telegram_of(notice['user'])
-        if chat is not None:
+        back = any(row['id'] == notice['project_id'] for row in people.projects_of(self.store, notice['user']))
+        if chat is not None and not back:  # A late notice must not confuse a person who was invited again.
             self.show(chat, f"You are no longer in the project {notice['project']}. Your agents in it were removed from this hub.")
 
     # --- Agents ---

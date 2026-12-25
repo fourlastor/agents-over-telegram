@@ -33,7 +33,7 @@ An operator creates a project with `/project NAME`. The name has only lowercase 
 
 ## Remove a person from a project
 
-An operator writes `/people` and presses the person's button. The bot asks once more, and then:
+An operator who is in the project writes `/people` and presses the person's button. The bot asks once more, and then:
 
 - All agents of this person in this project are removed at once. No other agent can get their names.
 - The person can no longer read the project, and cannot add agents to it.

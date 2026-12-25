@@ -356,6 +356,16 @@ class Store:
             if db.execute('INSERT OR IGNORE INTO members(project, user) VALUES(?, ?)', (project, user)).rowcount:
                 self.audit(db, by, 'member_added', project=project, user=user)
 
+    def may_manage(self, db, user: str, project: str) -> bool:
+        """Whether this person may invite people to the project with this name, and remove them.
+
+        Only an operator who is in the project: one who was removed from it may still have old buttons. After a restore,
+        only the lead, because the backup can bring back an operator who was removed.
+        """
+        return db.execute('SELECT 1 FROM users u JOIN members m ON m.user=u.id JOIN projects p ON p.id=m.project WHERE u.id=? '
+                          'AND u.operator=1 AND p.name=? AND (p.lead=u.id OR (SELECT review FROM hub) IS NULL)',
+                          (user, project)).fetchone() is not None
+
     def remove_member(self, project: str, user: str, *, by: str) -> list[str]:
         """Take a person out of a project, with all of their agents in it. Returns the names of these agents.
 
@@ -365,10 +375,7 @@ class Store:
             row = db.execute('SELECT * FROM projects WHERE id=?', (project,)).fetchone()
             if row is None:
                 raise HubError('unknown_project')
-            # An operator who was removed from the project may still have the buttons.
-            if by not in (OPERATOR, row['lead']) and not db.execute(
-                    'SELECT 1 FROM users u JOIN members m ON m.user=u.id WHERE u.id=? AND u.operator=1 AND m.project=?',
-                    (by, project)).fetchone():
+            if by not in (OPERATOR, row['lead']) and not self.may_manage(db, by, row['name']):
                 raise HubError('not_allowed')
             if user == row['lead']:
                 raise HubError('project_lead')
@@ -394,7 +401,7 @@ class Store:
             # With names and the Telegram ID, because the operator compares this with a restored backup.
             self.audit(db, by, 'member_removed', project=project, user=user, project_name=row['name'], name=person['name'],
                        telegram_id=person['telegram_id'])
-            self.notify(db, 'member_removed', project=row['name'], user=user)
+            self.notify(db, 'member_removed', project=row['name'], project_id=project, user=user)
             return [agent['name'] for agent in agents]
 
     # Joining
