@@ -219,6 +219,15 @@ class Bot:
             if (chat.get('type') == 'private' and type(sender.get('id')) is int and chat.get('id') == sender['id']
                     and sender.get('is_bot') is not True and isinstance(text, str)):
                 self._command(sender, text)
+            elif (type(sender.get('id')) is int and sender.get('is_bot') is not True and not message.get('sender_chat')
+                  and isinstance(text, str) and text.strip().lower() == f'/updates@{self.username}'.lower()):
+                self._asked_in_group(sender['id'], chat)
+
+    def _asked_in_group(self, person: int, chat: dict) -> None:
+        """For a group that the bot is in already. The answer goes to the private chat, like after it was added."""
+        user = people.linked_user(self.store, person)
+        if user is not None and chat.get('type') in ('group', 'supergroup') and type(chat.get('id')) is int:
+            self.show(person, self._ask_group(user, chat['id'], _plain(chat.get('title')), added=False))
 
     def _membership(self, change: dict) -> None:
         """Somebody added the bot to a group, or removed it. Nothing is said in the group, and only a lead is asked."""
@@ -239,15 +248,16 @@ class Bot:
         if not before and user is not None:
             self.show(sender['id'], self._ask_group(user, chat['id'], _plain(chat.get('title'))))
 
-    def _ask_group(self, user, chat: int, title: str, before: str = '') -> Screen:
+    def _ask_group(self, user, chat: int, title: str, before: str = '', *, added: bool = True) -> Screen:
         projects = [project for project in people.projects_of(self.store, user['id']) if project['lead']]
+        start = f'You added me to the group "{title}".' if added else f'You asked about the group "{title}".'
         if not projects:
-            return Screen(f'You added me to the group "{title}". I do nothing there, because only the lead of a project can send its '
+            return Screen(f'{start} I do nothing there, because only the lead of a project can send its '
                           'summaries to a group.')
         return Screen(
-            f'{before}You added me to the group "{title}". Which project should send its summaries there?\n\nEverybody in the group can '
-            'then read them, also people who are not in the project. The summaries stop coming to the private chats of the members. What '
-            'needs a person still comes there too.', 'group', {'chat': chat, 'title': title},
+            f'{before}{start} Which project should send its summaries there?\n\nEverybody in the group can '
+            'then read them, also people who are not in the project. The summaries stop coming to the private chats of the members. When an '
+            'exchange makes no progress, the owners of its agents still get a private message.', 'group', {'chat': chat, 'title': title},
             [(project['name'], {'project': project['id'], 'name': project['name']}) for project in projects])
 
     def _on_group(self, user, details, project):
@@ -875,7 +885,7 @@ class Bot:
                                     {'project': project['id'], 'name': project['name'], 'private': True}))
         how = ('\n\nTo send the summaries of a project to a Telegram group, add me to the group: '
                f'https://t.me/{self.username}?startgroup=summaries\nI then ask you here which project it is for. If I am in the group '
-               'already, remove me first.') if buttons else ''
+               f'already, write there: /updates@{self.username}') if buttons else ''
         return [_overview('A summary of what your agents wrote to each other. Nothing comes when they wrote nothing.\n\n'
                        + _short(lines) + how, 'plan', buttons)] if lines else ['You are not in a project yet.']
 
@@ -976,7 +986,7 @@ class Bot:
             raise failure
 
     def _tell_update(self, notice):
-        """``private``: the group already has the summary, so this is only what needs this person."""
+        """``private``: the group already has the summary, so this is only for a person whose agents may be stuck."""
         chat, found = self._telegram_of(notice['user']), people.update_for(self.store, notice['user'], notice['update'])
         if chat is None or found is None:
             return
@@ -987,12 +997,14 @@ class Bot:
                 both = _both(known, agents)
                 buttons.append((f'Pause {both}', {'agents': agents, 'names': both}))
         if notice.get('private'):
-            mine = [value['agents'] for _, value in buttons]
-            content = {'done': [], 'decided': [], 'for_owner': content['for_owner'],
-                       'stuck': [stuck for stuck in content['stuck'] if stuck['pair'].split('|') in mine]}
-            if not any(content.values()):
+            if not buttons:
                 return
-        text = _summary({**found, 'content': content}, known, 'For you') + ' /dashboard shows the messages.'
+            mine = [value['agents'] for _, value in buttons]
+            stuck = [stuck for stuck in content['stuck'] if stuck['pair'].split('|') in mine]
+            text = f"{found['project']}: your agents may be stuck\n\n{_stuck(known, stuck)}\n\nAn AI model wrote this, and it can be wrong."
+        else:
+            text = _summary(found, known)
+        text += ' /dashboard shows the messages.'
         self.show(chat, Screen(text, 'stuck', {'text': text}, buttons, cancel=None))
 
     def _agents_in(self, found) -> dict:
@@ -1007,7 +1019,7 @@ class Bot:
             return
         if group:
             try:
-                self.show(group['chat'], _summary(found, self._agents_in(found), 'For a person')
+                self.show(group['chat'], _summary(found, self._agents_in(found))
                           + ' The dashboard of the hub shows the messages.')
                 posted = True
             except TransportError as error:
@@ -1082,14 +1094,18 @@ def _is_final(error: TransportError) -> bool:
     return not isinstance(error, UnknownSend) and error.code in (400, 403, '400', '403')
 
 
-def _summary(found: dict, known: dict, for_whom: str) -> str:
+def _stuck(known: dict, exchanges: list) -> str:
+    return '\n'.join(f"• {_both(known, stuck['pair'].split('|'))}: {stuck['why']}" for stuck in exchanges)
+
+
+def _summary(found: dict, known: dict) -> str:
     content = found['content']
     parts = [f"{found['project']}: {found['messages']} new message{'' if found['messages'] == 1 else 's'} between agents"]
-    for name, title in (('done', 'Done'), ('decided', 'Decided'), ('for_owner', for_whom)):
+    for name, title in (('done', 'Done'), ('decided', 'Decided'), ('for_owner', 'For a person')):
         if content[name]:
             parts.append('\n'.join([title, *(f'• {text}' for text in content[name])]))
     if content['stuck']:
-        parts.append('\n'.join(['Maybe stuck', *(f"• {_both(known, stuck['pair'].split('|'))}: {stuck['why']}" for stuck in content['stuck'])]))
+        parts.append('Maybe stuck\n' + _stuck(known, content['stuck']))
     return '\n\n'.join([*parts, 'An AI model wrote this summary, and it can be wrong.'])
 
 
