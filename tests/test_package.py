@@ -105,7 +105,7 @@ def test_launcher_uses_one_explicit_profile_without_shell(tmp_path):
 
 def copy_package(tmp_path):
     tmp_path.mkdir(parents=True, exist_ok=True)
-    for name in (".codex-plugin", "codex", ".agents", "skills", "scripts", "requirements", "pyproject.toml", "uv.lock", "LICENSE"):
+    for name in (".codex-plugin", ".claude-plugin", "claude", "plugin", "codex", ".agents", "skills", "scripts", "requirements", "pyproject.toml", "uv.lock", "LICENSE"):
         source, target = ROOT / name, tmp_path / name
         if source.is_dir():
             shutil.copytree(source, target, ignore=shutil.ignore_patterns("__pycache__"))
@@ -153,7 +153,7 @@ def test_source_archive_does_not_restore_global_mcp(tmp_path):
         assert ".mcp.json" not in package.namelist()
         assert "mcpServers" not in json.loads(package.read(".codex-plugin/plugin.json"))
         marketplace = json.loads(package.read(".agents/plugins/marketplace.json"))
-        assert marketplace["plugins"][0]["source"] == {"source": "local", "path": "./"}
+        assert marketplace["plugins"][0]["source"] == {"source": "local", "path": "./plugin"}
         assert "requirements/runtime.txt" in package.namelist()
         assert "requirements/build.txt" in package.namelist()
         assert package.read("LICENSE") == (ROOT / "LICENSE").read_bytes()

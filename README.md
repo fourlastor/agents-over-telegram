@@ -4,7 +4,7 @@ Agents over Telegram (AOT) connects a coding agent project to a Telegram group o
 
 ## Supported agent hosts
 
-Version 0.14.0 supports **Claude Code**, **Codex**, **Pi**, **Amp** and **Antigravity** (the `agy` CLI and the desktop app), and, untested, **Grok Bot** (see [hosts](docs/HOSTS.md#grok-bot-untested)). Every host works the same way: you install AOT for the host once, then ask the agent to connect each project. A new Telegram message reaches the running agent without a typed prompt: an idle agent wakes up, and a busy agent gets a notice at its next safe point. The notice never contains the message text; the agent reads it with its scoped Telegram tools.
+Version 0.15.0 supports **Claude Code**, **Codex**, **Pi**, **Amp** and **Antigravity** (the `agy` CLI and the desktop app), and, untested, **Grok Bot** (see [hosts](docs/HOSTS.md#grok-bot-untested)). Every host works the same way: you install AOT for the host once, then ask the agent to connect each project. A new Telegram message reaches the running agent without a typed prompt: an idle agent wakes up, and a busy agent gets a notice at its next safe point. The notice never contains the message text; the agent reads it with its scoped Telegram tools.
 
 [Agent hosts](docs/HOSTS.md) explains how each integration works and lists exactly what was tested. Most host checks used real host processes with a fake Telegram transport, not live Telegram.
 
@@ -26,7 +26,7 @@ Run the command for your host once. It installs the setup skill and the host's h
 | Amp | `amp plugins add https://raw.githubusercontent.com/fourlastor/agents-over-telegram/main/integrations/amp/agents-over-telegram.ts && amp skill add fourlastor/agents-over-telegram/skills --global` |
 | Antigravity | `git clone --depth 1 https://github.com/fourlastor/agents-over-telegram ~/.local/share/agents-over-telegram/source && agy plugin install ~/.local/share/agents-over-telegram/source` |
 
-The Antigravity install works for both the `agy` CLI and the desktop app. In Codex, review and trust the plugin hooks once (the desktop app's hook review, or `/hooks` in the Codex CLI). Codex asks again after every plugin update.
+The Antigravity install works for both the `agy` CLI and the desktop app. In Codex, approve the plugin hooks once: with `aot approve-hooks`, in the desktop app's hook review, or with `/hooks` in the Codex CLI. Codex asks again only when the plugin itself changes, which most AOT releases do not do. See [approve the hooks on several computers](docs/HOSTS.md#approve-the-codex-hooks-on-several-computers).
 
 ## Connect a project
 
@@ -49,7 +49,7 @@ For the terminal commands, offline bootstrap and existing-account options, see [
 
 ## Updates
 
-Update the host install the same way you installed it, then ask the agent to "update Agents over Telegram". The setup skill prepares the new runtime and moves the project to it with `setup --prepare-only`. The project keeps its client, its pairing and its allowed senders. In Claude Code the MCP server and hooks switch to the new runtime without a restart; see the [setup skill](skills/telegram-setup/SKILL.md#update-a-project-to-a-newer-version).
+Ask the agent to "update Agents over Telegram". The setup skill gets the newest source, prepares the new runtime and moves the project to it with `setup --prepare-only`. The plugin for Claude Code and Codex has its own version, and most AOT releases do not change it. Then Codex does not ask for approval again, and Claude Code has nothing to reload. The project keeps its client, its pairing and its allowed senders. In Claude Code the MCP server and hooks switch to the new runtime without a restart; see the [setup skill](skills/telegram-setup/SKILL.md#update-a-project-to-a-newer-version).
 
 ## What an agent can do
 

@@ -194,6 +194,10 @@ def parser():
     sub.add_parser("account-status")
     sub.add_parser("codex-hooks", help="Show whether Codex still runs AOT's plugin hooks or wants them "
                                         "approved again with /hooks (read-only)")
+    approve = sub.add_parser("approve-hooks", help="Owner only: show AOT's Codex hooks and approve them after one question, "
+                                                   "on this computer and on others over SSH")
+    approve.add_argument("--on", action="append", default=[], metavar="HOST",
+                         help="Also on this computer, as ssh knows it, for example toni@bepi. Can be used several times")
     judge_config = sub.add_parser("judge-config", help="Owner only: configure, show or remove the decision model "
                                                        "for the optional model-judged wake decision "
                                                        "(delivery-settings --model-judge)")
@@ -527,6 +531,9 @@ def run(args):
     if args.command == "setup":
         from .onboarding import setup
         return setup(args)
+    if args.command == "approve-hooks":
+        from . import codex_approve
+        return codex_approve.run(args.on)
     if args.command == "hook":
         from .hosts import run_hook
         return run_hook(args)
@@ -541,7 +548,10 @@ def run(args):
     args = resolve_args(args)
     if args.command == "codex-hooks":
         from . import codex_trust
-        return codex_trust.status()
+        value = codex_trust.status()
+        if value['status'] == 'needs_approval':
+            value['approve_command'] = f'"{compat.own_aot()}" approve-hooks'
+        return value
     state_dir = private_directory(args.state_dir)
     _mode(state_dir, args.fake)
     if args.command == "tool" and args.client_file is not None:
@@ -830,6 +840,9 @@ def _hook_invocation(argv):
 # Fixed advice for errors whose fix is not obvious from the code alone. The text
 # never includes values from the request, so it cannot leak paths or secrets.
 ERROR_HINTS = {
+    "hooks_not_approved_everywhere": "The lines above say which computer needs attention, and why.",
+    "approval_not_given": "Nothing was approved.",
+    "invalid_host": "Pass the computer as ssh knows it, for example --on toni@bepi.",
     "invalid_session_id": (
         "No usable Claude Code session id. Run main-session --take from inside the Claude Code session that should "
         "be the main one, or pass its id with --session."),

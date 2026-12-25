@@ -108,10 +108,28 @@ In `-p` (non-interactive) mode, Claude Code cancels background hooks when the ru
 
 The Codex plugin ships hooks for `SessionStart`, `UserPromptSubmit`, `PostToolUse` and `Stop`. Codex runs them only after you review and approve them, in whichever Codex you use: the desktop app's hook review, or `/hooks` in the Codex CLI in the project.
 
-**Codex asks again after every plugin update.** Codex stores two hashes for each approved plugin hook in `~/.codex/config.toml`: `trusted_hash` for the hook definition and `trusted_content_hash` for the whole plugin folder. It runs the hook only while both still match. Every AOT release changes the plugin folder, so after each update Codex stops running the hooks until you approve them again. This was read in the Codex source (`codex-rs/hooks/src/engine/discovery.rs`, `plugin_trust.rs` and `plugin_fingerprint.rs`). AOT computes the folder hash the same way. For the installed 0.9.14 plugin it gave exactly the value Codex had stored.
+**Codex asks again when the plugin changes.** Codex stores two hashes for each approved plugin hook in `~/.codex/config.toml`: `trusted_hash` for the hook definition and `trusted_content_hash` for the whole plugin folder. It runs the hook only while both still match. This was read in the Codex source (`codex-rs/hooks/src/engine/discovery.rs`, `plugin_trust.rs` and `plugin_fingerprint.rs`). AOT computes the folder hash the same way.
 
-- `aot codex-hooks` reports `approved`, `needs_approval` (with a reason), `not_installed` or `unknown`. It only reads files.
+Up to version 0.14.0, the plugin was the whole repository, so every release needed a new approval. Since 0.15.0, Claude Code and Codex install only the folder `plugin/`. It has the hooks, the launcher and the skills, and its own version. Codex asks again only when one of these files changes. The update to 0.15.0 itself needs one more approval.
+
+- `aot codex-hooks` reports `approved`, `needs_approval` (with a reason), `not_installed` or `unknown`. It only reads files. With `needs_approval`, it also gives the full command for `approve-hooks`.
 - When the MCP server runs for a project whose `.codex/config.toml` starts it with this client, and the hooks need approval, the server adds a warning to its instructions and a `host_warning` field to `messages_poll` results. The agent then asks you to approve the hooks again. The server checks its parent processes to see which Codex started it, and names the matching steps: the desktop app or `/hooks` in the CLI. If it cannot tell, it names both. A server started by another host, such as Claude Code in a project set up for both, shows no warning. The text is fixed by AOT.
+
+#### Approve the Codex hooks on several computers
+
+`aot approve-hooks` shows AOT's hooks and approves them after one question. With `--on`, it does the same on other computers over SSH:
+
+```sh
+aot approve-hooks --on mac-studio --on toni@bepi
+```
+
+- Run it in your own terminal and type `yes`. It refuses to run without a terminal. This stops an agent from approving by accident. It does not stop a program that already runs as your user, because such a program can also change Codex's settings file.
+- The command shows whether the hooks and the plugin files are the same on all computers. If they differ, it shows each version.
+- It uses the interface of Codex that `/hooks` uses (`hooks/list` and `config/batchWrite` of `codex app-server`), and stores the hash of what it showed you. If the plugin changes after that, Codex does not run the hooks until you approve them again.
+- It approves only the hooks of this plugin.
+- The other computer needs SSH access and Codex with the installed plugin. It must run Linux or macOS.
+
+This was tested with Codex CLI 0.166.0 in an empty Codex home on macOS. Reading the hooks over SSH was tested with a Mac and an Ubuntu computer.
 
 **Version 0.8.0 shipped these hooks, but Codex did not load them.** The 0.8.0 package had two manifests: a root `plugin.json` in the Agent Plugins format and `.codex-plugin/plugin.json`. Codex uses the root `plugin.json` when it exists, and Codex loads no hooks for an Agent Plugins package. So Codex reported no plugin hooks and never asked to trust them. The package now has only `.codex-plugin/plugin.json`, and Codex loads the four hooks as plugin hooks. See [how this was checked](#how-the-codex-plugin-hooks-were-checked).
 

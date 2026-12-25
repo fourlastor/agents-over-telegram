@@ -31,8 +31,8 @@ def validate_marketplace(root: Path, plugin_name: str) -> None:
     entry = entries[0]
     if entry.get("name") != plugin_name:
         raise ValueError("Marketplace and plugin identity differ")
-    if entry.get("source") != {"source": "local", "path": "./"}:
-        raise ValueError("Marketplace source must point to the repository root with ./")
+    if entry.get("source") != {"source": "local", "path": "./plugin"}:
+        raise ValueError("Marketplace source must point to the plugin folder with ./plugin")
     if entry.get("policy") != {"installation": "AVAILABLE", "authentication": "ON_INSTALL"}:
         raise ValueError("Marketplace must allow user-controlled installation")
 
@@ -119,6 +119,13 @@ def validate_package(root: Path, schema_root: Path | None = None) -> None:
         exports = module_from_spec(spec)
         spec.loader.exec_module(exports)
         exports.validate_exports(root)
+    if onboarding is not None and "mcpServers" not in manifest:
+        # The folder that the marketplaces install is written from these files.
+        spec = spec_from_file_location("build_plugin", Path(__file__).with_name("build_plugin.py"))
+        plugin = module_from_spec(spec)
+        spec.loader.exec_module(plugin)
+        for problem in plugin.problems(root):
+            raise ValueError(problem)
 
 
 def main() -> int:
