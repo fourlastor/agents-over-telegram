@@ -375,8 +375,9 @@ def notice(program, gone, result=None, reason=''):
             'respond.\n\n'
             'To fix it, ask a coding agent in one of your connected projects: "Rebuild the Agents over Telegram '
             'runtime and run setup again". Or do it yourself:\n'
-            '1. Run scripts/bootstrap_runtime.py from the installed plugin with Python 3.11 or newer.\n'
-            '2. Run setup in the project with the executable it prints.\n\n'
+            '1. Get the source: git clone https://github.com/fourlastor/agents-over-telegram\n'
+            '2. Run its scripts/bootstrap_runtime.py with Python 3.11 or newer.\n'
+            '3. Run setup in the project with the executable it prints.\n\n'
             'The collector then starts by itself. You get this notice once.')
 
 

@@ -26,8 +26,8 @@ If this skill's installed package includes a root `mcp.json` or `.mcp.json`, it 
    Every host also gets `.aot-profile.json` and `.aot-runtime.json`. Setup adds the files AOT owns to the repository's local `.git/info/exclude`. They hold this machine's paths and the client id, not secrets, and they must not be committed. When the setup result has a `git.warning`, tell the user in one line which files git tracks.
 
 3. **Prepare the runtime.** If the project already has a configured runtime (`.aot-runtime.json` or the host's `telegram` entry), keep it: ordinary onboarding never moves a project to another runtime. Otherwise find `scripts/bootstrap_runtime.py`:
-   - Next to this skill's package, at `../../scripts/bootstrap_runtime.py`. This is the case when the skill came with the whole repository (Claude Code, Codex, Pi, Antigravity).
-   - Otherwise (Amp copies only the skill folder), in `~/.local/share/agents-over-telegram/source`. If that folder does not exist, clone it there with `git clone --depth 1 https://github.com/fourlastor/agents-over-telegram ~/.local/share/agents-over-telegram/source`. If it exists, update it with `git -C ~/.local/share/agents-over-telegram/source pull --ff-only`.
+   - Next to this skill's package, at `../../scripts/bootstrap_runtime.py`, if that file exists (Pi, Antigravity).
+   - Otherwise (Claude Code, Codex, Amp), in `~/.local/share/agents-over-telegram/source`. If that folder does not exist, clone it there with `git clone --depth 1 https://github.com/fourlastor/agents-over-telegram ~/.local/share/agents-over-telegram/source`. If it exists, update it with `git -C ~/.local/share/agents-over-telegram/source pull --ff-only`.
 
    Run the script with a Python 3.11 or newer interpreter. Check the version; the first `python3` on `PATH` may be older:
 
@@ -68,7 +68,7 @@ Setup does not authorize Telegram messages or ongoing coordination. For status, 
 ## Host notes
 
 - **Claude Code.** If the plugin is missing, install it with `claude plugin marketplace add fourlastor/agents-over-telegram` and `claude plugin install agents-over-telegram@agents-over-telegram --scope user`. If this session started without it, the user types `/reload-plugins` once (`/reload-plugins --force` in the terminal CLI). Never ask for a restart. In the desktop app a newly added plugin MCP server connects only in the next session; use the shell tools until then.
-- **Codex.** After installing or updating the plugin, run `"<executable>" codex-hooks`. If it reports `needs_approval`, ask the user to approve AOT's hooks: the desktop app's hook review, or `/hooks` in the Codex CLI. Codex asks again after every plugin update. Idle desktop chats need the optional [desktop listener](../../docs/DIRECT_DISPATCH.md); start it only when the user asks to listen.
+- **Codex.** After installing or updating the plugin, run `"<executable>" codex-hooks`. If it reports `needs_approval`, give the user its `approve_command`, to run in their own terminal. It shows the hooks and asks once. With `--on HOST` it also approves them on other computers over SSH. Never run it for the user. They can also use the desktop app's hook review, or `/hooks` in the Codex CLI. Codex asks again only when the plugin itself changed. Idle desktop chats need the optional [desktop listener](../../docs/DIRECT_DISPATCH.md); start it only when the user asks to listen.
 - **Antigravity.** The user plugin adds the hooks. The `SessionStart` hook gives you a waiter command for this conversation; start it as a background command and restart it after each wake-up, as its notice says. See [Antigravity](../../docs/HOSTS.md#antigravity).
 - **Amp.** The user plugin starts only in a workspace that was set up when Amp started. After setup, reload plugins (command palette, `plugins: reload`) or restart Amp.
 
@@ -76,7 +76,7 @@ Setup does not authorize Telegram messages or ongoing coordination. For status, 
 
 Use this only when the user asks to update AOT.
 
-1. Update the host install the same way it was installed (for example `claude plugin update agents-over-telegram@agents-over-telegram`, `pi update`, `agy plugin install` again from the updated source, or `amp skill add` again).
-2. Run the newest `scripts/bootstrap_runtime.py` and take the returned `executable`.
+1. Get the newest source. For Claude Code, Codex and Amp: `git -C ~/.local/share/agents-over-telegram/source pull --ff-only`, or the clone command above if the folder does not exist. For Pi: `pi update`. For Antigravity: the same `git pull`, then `agy plugin install` again. Then run its `scripts/bootstrap_runtime.py` and take the returned `executable`.
+2. Update the host's plugin too: `claude plugin marketplace update agents-over-telegram` and `claude plugin update agents-over-telegram@agents-over-telegram` with the scope of the install; or `codex plugin marketplace upgrade agents-over-telegram` and `codex plugin add agents-over-telegram@agents-over-telegram`; or for Amp, `amp skill add` again. The plugin has its own version and often did not change. Only when Claude Code reports a new version does the user type `/reload-plugins` in open sessions.
 3. Read `state_dir` and `label` from `.aot-profile.json` (never the client file). Run `"<executable>" --state-dir "<state_dir>" setup --label "<label>" --project-dir "<project>" --host <host> --prepare-only`. It moves the project to the new runtime and keeps the client, its pairing and its allowed senders. It must report the project as connected, with no pairing command. If it reports anything else, stop and tell the user.
 4. For Codex, check `codex-hooks` as above. Then call `connection_status` and report the version and state.

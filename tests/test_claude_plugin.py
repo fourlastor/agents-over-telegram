@@ -55,8 +55,8 @@ def test_monitor_collects_and_idles_in_unconfigured_projects():
     assert not (ROOT / 'monitors' / 'monitors.json').exists()
 
 
-def test_marketplace_lists_this_plugin_from_the_repository_root():
+def test_marketplace_lists_the_small_plugin_folder():
     market = load('.claude-plugin/marketplace.json')
     assert market['name'] == 'agents-over-telegram'
-    assert market['plugins'] == [{'name': 'agents-over-telegram', 'source': './',
+    assert market['plugins'] == [{'name': 'agents-over-telegram', 'source': './plugin',
                                   'description': market['plugins'][0]['description']}]

@@ -5,7 +5,7 @@
   "plugins": [
     {
       "name": "agents-over-telegram",
-      "source": "./",
+      "source": "./plugin",
       "description": "One human-owned Telegram bot shared by several coding agents, with push delivery into running sessions."
     }
   ]

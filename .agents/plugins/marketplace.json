@@ -8,7 +8,7 @@
       "name": "agents-over-telegram",
       "source": {
         "source": "local",
-        "path": "./"
+        "path": "./plugin"
       },
       "policy": {
         "installation": "AVAILABLE",

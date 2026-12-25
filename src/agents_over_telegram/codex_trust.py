@@ -1,10 +1,11 @@
 """Whether Codex still trusts AOT's plugin hooks.
 
 Codex runs a plugin hook only while two hashes match what the human approved
-with ``/hooks``: the hook declaration (``trusted_hash``) and a SHA-256 of the
-whole plugin folder (``trusted_content_hash``). Every AOT release changes the
-plugin folder, so after each Codex plugin update Codex stops running the hooks
-until the human approves them again. Codex does not say so to the agent.
+with ``/hooks`` or ``aot approve-hooks``: the hook declaration
+(``trusted_hash``) and a SHA-256 of the whole plugin folder
+(``trusted_content_hash``). When a new plugin version changes the folder, Codex
+stops running the hooks until the human approves them again. Codex does not
+say so to the agent.
 
 This module recomputes the folder hash exactly as Codex does
 (``codex-rs/hooks/src/engine/plugin_fingerprint.rs``) and compares it with the
@@ -36,9 +37,12 @@ _HOW_TO_APPROVE = {
 }
 
 
+_ALSO = ' They can also run `aot approve-hooks` in their own terminal; `aot codex-hooks` prints the full command.'
+
+
 def approve_hint(host: str | None = None) -> str:
     """The fixed warning for the agent, with approval steps for the Codex host that runs it."""
-    return _HINT_START + _HOW_TO_APPROVE.get(host, _HOW_TO_APPROVE[None]) + _HINT_END
+    return _HINT_START + _HOW_TO_APPROVE.get(host, _HOW_TO_APPROVE[None]) + _ALSO + _HINT_END
 
 
 APPROVE_HINT = approve_hint()

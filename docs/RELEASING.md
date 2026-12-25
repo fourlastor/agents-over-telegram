@@ -8,6 +8,18 @@ A release is a version tag. Pushing a `vX.Y.Z` tag runs the [release workflow](.
 
 Claude Code, Codex and Antigravity install from this repository, so for them the tag and the `main` branch are the release.
 
+## The plugin for Claude Code and Codex
+
+Both install the folder `plugin/`. It has its own version, so a release without plugin changes needs no new approval in Codex and no reload in Claude Code.
+
+`scripts/build_plugin.py` writes the folder. Do not edit it by hand. After a change in `skills/`, `claude/`, `codex/`, `scripts/aot_host_launch.py` or one of the two plugin manifests, give it a new version:
+
+```sh
+python3 scripts/build_plugin.py --version 1.0.1
+```
+
+A test fails when the folder is not up to date. Each new plugin version makes every Codex user approve the hooks again, so collect small changes of the skills in one release.
+
 ## Make a release
 
 1. Raise the version in every version file and merge the change into `main`. `python3 scripts/release_check.py vX.Y.Z` lists any file you missed.
