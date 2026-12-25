@@ -26,7 +26,10 @@ ANSWER_TIMEOUT = 30
 CONNECT_TIMEOUT = 120  # ssh may ask the human for a password or a touch first.
 MAX_LINE = 4 * 1024 * 1024
 _HOST = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.@:%-]{0,254}')
-_HASH = re.compile(r'sha256:[0-9a-f]{64}(/sha256:[0-9a-f]{64})?')
+MAX_COMMAND = 2000
+# The hash of the hook's definition, then the hash of the plugin's files. Both are needed:
+# without the second one, a later change of the files would not stop the hooks.
+_HASH = re.compile(r'sha256:[0-9a-f]{64}/sha256:[0-9a-f]{64}')
 # A non-interactive ssh command has a short PATH, so look where codex usually is.
 # No single quote and no backslash: it must mean the same in sh and in fish.
 _REMOTE = ("exec sh -c 'for d in \"$HOME/.local/bin\" \"$HOME/.local/share/npm-global/bin\" \"$HOME/.npm-global/bin\" "
@@ -41,6 +44,11 @@ class Problem(Exception):
 def _clean(text) -> str:
     """Text from another program, without anything that could change the terminal."""
     return ''.join(char if char.isprintable() else '?' for char in str(text))[:400]
+
+
+def _shown(text) -> bool:
+    """Whether the question can show this text completely and exactly."""
+    return isinstance(text, str) and 0 < len(text) <= MAX_COMMAND and bool(text.strip()) and text.isprintable()
 
 
 class Codex:
@@ -108,7 +116,7 @@ class Codex:
         """AOT's plugin hooks: key, event, command, hash and whether they are approved."""
         try:
             entries = [hook for entry in self.call('hooks/list', {'cwds': []})['data'] for hook in entry['hooks']]
-            found = {hook['key']: {'key': hook['key'], 'event': hook['eventName'], 'command': hook.get('command') or '',
+            found = {hook['key']: {'key': hook['key'], 'event': hook['eventName'], 'command': hook.get('command'),
                                    'hash': hook['currentHash'], 'approved': hook['trustStatus'] == 'trusted'}
                      for hook in entries if hook.get('pluginId') == PLUGIN_ID and hook['source'] == 'plugin'
                      and hook['key'].startswith(PLUGIN_ID + ':')}
@@ -116,6 +124,8 @@ class Codex:
                 raise ValueError
         except (KeyError, TypeError, AttributeError, ValueError):
             raise Problem('this version of Codex cannot do this. Use /hooks in Codex there') from None
+        if not all(_shown(hook['command']) and _shown(hook['event']) for hook in found.values() if not hook['approved']):
+            raise Problem('a hook cannot be shown completely here, so it cannot be approved here. Use /hooks in Codex there')
         return [found[name] for name in sorted(found)]
 
     def approve(self, hooks):
@@ -180,9 +190,16 @@ def run(hosts, command=_command, ask=input, terminal=None) -> int | None:
             groups.setdefault(tuple((hook['key'], hook['hash']) for hook in hooks), []).append((name, hooks))
         for number, group in enumerate(groups.values()):
             print(f"\n{', '.join(name for name, _ in group)}: Codex wants to run these commands"
-                  + (', and the plugin files are the same on all of them:' if len(group) > 1 else ':'))
-            for hook in group[0][1]:
-                print(f"  {_clean(hook['event'])}: {_clean(hook['command'])}")
+                  + ('. The plugin files are the same on all of them.' if len(group) > 1 else ':'))
+            # The same hooks can have other commands, because the plugin's folder is part of them.
+            commands: dict = {}
+            for name, hooks in group:
+                commands.setdefault(tuple((hook['event'], hook['command']) for hook in hooks), []).append(name)
+            for lines, names in commands.items():
+                if len(commands) > 1:
+                    print(f"  On {', '.join(names)}:")
+                for event, text in lines:
+                    print(f'  {event}: {text}')
             if number:
                 print('  These are not the same hooks or plugin files as above. An older plugin version is a common reason.')
         if waiting:

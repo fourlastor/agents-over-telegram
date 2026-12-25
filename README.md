@@ -51,6 +51,19 @@ For the terminal commands, offline bootstrap and existing-account options, see [
 
 Ask the agent to "update Agents over Telegram". The setup skill gets the newest source, prepares the new runtime and moves the project to it with `setup --prepare-only`. The plugin for Claude Code and Codex has its own version, and most AOT releases do not change it. Then Codex does not ask for approval again, and Claude Code has nothing to reload. The project keeps its client, its pairing and its allowed senders. In Claude Code the MCP server and hooks switch to the new runtime without a restart; see the [setup skill](skills/telegram-setup/SKILL.md#update-a-project-to-a-newer-version).
 
+**The first update to 0.15.0 needs these steps by hand**, because an open session still has the old setup skill, and the new plugin does not contain the runtime's source.
+
+1. Get the source and prepare the runtime. The second command prints an `executable`:
+
+   ```sh
+   git clone https://github.com/fourlastor/agents-over-telegram ~/.local/share/agents-over-telegram/source
+   python3 ~/.local/share/agents-over-telegram/source/scripts/bootstrap_runtime.py
+   ```
+
+   If the folder already exists, run `git -C ~/.local/share/agents-over-telegram/source pull --ff-only` instead of the first command.
+2. Update the plugin. For Claude Code: `claude plugin marketplace update agents-over-telegram`, then `claude plugin update agents-over-telegram@agents-over-telegram`, then `/reload-plugins` in each open session. For Codex: `codex plugin marketplace upgrade agents-over-telegram`, then `codex plugin add agents-over-telegram@agents-over-telegram`, then approve the hooks with the new `executable` and `approve-hooks`.
+3. Ask the agent in each project to "update Agents over Telegram".
+
 ## What an agent can do
 
 The agent uses these MCP tools. Each tool works only on the agent's own connection.

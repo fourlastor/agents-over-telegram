@@ -115,10 +115,37 @@ def test_a_computer_with_a_problem_does_not_stop_the_others(computers, capsys):
     computers.run('good')
 
 
-def test_text_from_another_computer_cannot_change_the_terminal(computers, capsys):
-    computers.add(None, [hook(command='python3\x1b[2J\r\nYes, all good')])
+@pytest.mark.parametrize('command', [None, '', '  ', 'python3\x1b[2J', 'python3\nrm x', 'python3 \u202e', 'x' * 2001, 7])
+def test_a_command_that_cannot_be_shown_exactly_is_not_approved(computers, capsys, command):
+    computers.add(None, [hook(), hook('session_start', command=command)])
+    with pytest.raises(CredentialError, match='hooks_not_approved_everywhere'):
+        computers.run()
+    out = capsys.readouterr().out
+    assert computers.asked == [] and 'Use /hooks in Codex' in out and '\x1b' not in out
+    assert 'config/batchWrite' not in computers.state(None)['calls']
+
+
+def test_a_long_command_is_shown_to_its_end(computers, capsys):
+    computers.add(None, [hook(command='python3 ' + 'x' * 1900 + ' ; the end')])
     computers.run()
-    assert '\x1b' not in capsys.readouterr().out
+    assert 'x ; the end' in capsys.readouterr().out
+
+
+def test_a_hash_without_the_plugin_files_is_refused(computers, capsys):
+    computers.add(None, [{**hook(), 'currentHash': 'sha256:' + 'a' * 64}])
+    with pytest.raises(CredentialError, match='hooks_not_approved_everywhere'):
+        computers.run()
+    assert computers.asked == [] and 'this version of Codex' in capsys.readouterr().out
+
+
+def test_every_command_is_shown_when_only_the_commands_differ(computers, capsys):
+    computers.add(None)
+    computers.add('same')
+    computers.add('other', [hook(command='sh other.sh'), hook('session_start')])
+    computers.run('same', 'other')
+    out = capsys.readouterr().out
+    assert 'On This computer, same:' in out and 'On other:' in out and 'stop: sh other.sh' in out
+    assert 'files are the same on all of them' in out and 'not the same hooks' not in out
 
 
 def test_hosts_and_terminal_are_checked():
