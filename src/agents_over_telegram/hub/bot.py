@@ -60,6 +60,7 @@ _PROBLEMS = {
     'pi_not_found': 'Summaries need the program Pi, and the hub does not have it yet. /settings can install it.',
     'pi_not_supported': "Pi has no build for the hub's computer.",
     'pi_not_working': "Pi is installed on the hub's computer, but it did not answer with its list of models.",
+    'group_taken': 'Another project sends its summaries to this group. A group can have only one project.',
     'operator_needed': 'The hub needs a linked operator first.',
     'invalid_user': 'A name has 1 to 100 characters, on one line.',
     'too_many_projects': f'At most {people.MAX_PROJECTS} projects at once.',
@@ -200,6 +201,7 @@ class Bot:
             self._membership(update['my_chat_member'])
         elif isinstance(update.get('message'), dict):
             message = update['message']
+            self._moved(message)
             sender, chat = message.get('from') or {}, message.get('chat') or {}
             text = message.get('text')
             # Never a group: other people could read a code there.
@@ -214,40 +216,58 @@ class Bot:
             return
         before, now = ((change.get(name) or {}).get('status') in _IN_GROUP for name in ('old_chat_member', 'new_chat_member'))
         if not now:
+            try:
+                self.transport.get_chat_member(chat['id'], self.bot_id)
+            except TransportError as error:
+                if error.migrate_to_chat_id is not None:  # The old group only became a supergroup.
+                    people.move_group(self.store, chat['id'], error.migrate_to_chat_id)
+                    return
             people.lose_group(self.store, chat['id'])
             return
         user = people.linked_user(self.store, sender['id']) if type(sender.get('id')) is int else None
-        if before or user is None:
-            return
-        title = _plain(chat.get('title'))
+        if not before and user is not None:
+            self.show(sender['id'], self._ask_group(user, chat['id'], _plain(chat.get('title'))))
+
+    def _ask_group(self, user, chat: int, title: str, before: str = '') -> Screen:
         projects = [project for project in people.projects_of(self.store, user['id']) if project['lead']]
-        self.show(sender['id'], Screen(
-            f'You added me to the group "{title}". Which project should send its summaries there?\n\nEverybody in the group can then read '
-            'them, also people who are not in the project. The summaries stop coming to the private chats of the members. What needs a '
-            'person still comes there too.', 'group', {'chat': chat['id'], 'title': title},
-            [(project['name'], {'project': project['id'], 'name': project['name']}) for project in projects]) if projects else
-            f'You added me to the group "{title}". I do nothing there, because only the lead of a project can send its summaries to a group.')
+        if not projects:
+            return Screen(f'You added me to the group "{title}". I do nothing there, because only the lead of a project can send its '
+                          'summaries to a group.')
+        return Screen(
+            f'{before}You added me to the group "{title}". Which project should send its summaries there?\n\nEverybody in the group can '
+            'then read them, also people who are not in the project. The summaries stop coming to the private chats of the members. What '
+            'needs a person still comes there too.', 'group', {'chat': chat, 'title': title},
+            [(project['name'], {'project': project['id'], 'name': project['name']}) for project in projects])
 
     def _on_group(self, user, details, project):
         with self.store.tx() as db:
             before = people.group_of(db, project['project']) or {'chat': None}
-        people.set_group(self.store, project['project'], details['chat'], details['title'], by=user['id'])
+        chat, title = details['chat'], details['title']
+        people.set_group(self.store, project['project'], chat, title, by=user['id'])
+        text = f"The summaries of the project {project['name']} will come here."
         try:
-            self._to_group(details['chat'], f"The summaries of the project {project['name']} will come here.")
-        except TransportError:
+            try:
+                self.show(chat, text)
+            except TransportError as error:
+                if error.migrate_to_chat_id is None:
+                    raise
+                chat = error.migrate_to_chat_id
+                people.move_group(self.store, details['chat'], chat)
+                self.show(chat, text)
+        except TransportError as error:
             people.set_group(self.store, project['project'], **before, by=user['id'])
+            if not _is_final(error):
+                return self._ask_group(user, chat, title, 'Telegram did not answer, so nothing was changed. Please press the project again.\n\n')
             return ('Nothing was changed, because I could not write in the group. Allow me to send messages there, then remove me from the '
                     'group and add me again.')
-        return f"The summaries of {project['name']} now go to the group \"{details['title']}\". /updates can change that."
+        return f"The summaries of {project['name']} now go to the group \"{title}\". /updates can change that."
 
-    def _to_group(self, chat: int, text: str) -> None:
-        try:
-            self.show(chat, text)
-        except TransportError as error:
-            if error.migrate_to_chat_id is None:
-                raise
-            people.move_group(self.store, chat, error.migrate_to_chat_id)
-            self.show(error.migrate_to_chat_id, text)
+    def _moved(self, message: dict) -> None:
+        """Telegram says in the old group and in the new one that a group became a supergroup."""
+        chat = (message.get('chat') or {}).get('id')
+        old, new = message.get('migrate_from_chat_id', chat), message.get('migrate_to_chat_id', chat)
+        if type(old) is int and type(new) is int and old != new:
+            people.move_group(self.store, old, new)
 
     def _command(self, sender: dict, text: str) -> None:
         name, _, rest = text.strip().partition(' ')
@@ -944,10 +964,14 @@ class Bot:
             return
         if group:
             try:
-                self._to_group(group['chat'], _summary(found, self._agents_in(found), 'For a person')
-                               + ' The dashboard of the hub shows the messages.')
+                self.show(group['chat'], _summary(found, self._agents_in(found), 'For a person')
+                          + ' The dashboard of the hub shows the messages.')
                 posted = True
             except TransportError as error:
+                if error.migrate_to_chat_id is not None:
+                    people.move_group(self.store, group['chat'], error.migrate_to_chat_id)
+                    self._tell_group_update(notice)
+                    return
                 if not _is_final(error):
                     raise
                 people.lose_group(self.store, group['chat'])

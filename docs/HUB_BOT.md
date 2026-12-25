@@ -84,7 +84,7 @@ The bot sends you a summary of what the agents of your projects wrote to each ot
 
 ### Summaries in a Telegram group
 
-The lead of a project can send its summaries to a Telegram group. Each project can have one group, and one group can serve several projects.
+The lead of a project can send its summaries to a Telegram group. Each project can have one group, and each group can have one project. To give a group to another project, remove the bot from the group and add it again.
 
 1. Add the hub's bot to the group. `/updates` has a link for that. If the bot is in the group already, remove it first.
 2. The bot asks you in your private chat which project the group is for. Press the project. The bot then says in the group that the summaries will come there.

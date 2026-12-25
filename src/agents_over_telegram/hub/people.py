@@ -373,6 +373,8 @@ def set_group(store: Store, project: str, chat: int | None, title: str = '', *, 
             raise HubError('unknown_project')
         if chat is None:
             db.execute('DELETE FROM summary_groups WHERE project=?', (project,))
+        elif db.execute('SELECT 1 FROM summary_groups WHERE chat=? AND project<>?', (chat, project)).fetchone():
+            raise HubError('group_taken')
         else:
             db.execute('INSERT INTO summary_groups(project, chat, title) VALUES(?, ?, ?) ON CONFLICT(project) DO UPDATE SET '
                        'chat=excluded.chat, title=excluded.title', (project, chat, title))

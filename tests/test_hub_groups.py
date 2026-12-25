@@ -139,6 +139,54 @@ def test_a_group_that_becomes_a_supergroup_keeps_its_summaries(busy):
     assert [where for where, _ in told(busy)] == [SUPERGROUP] and group_of(busy)['chat'] == SUPERGROUP
 
 
+def test_a_group_that_moved_and_then_refuses_is_lost(busy):
+    linked(busy)
+    busy.watcher.model.answer = {**EMPTY, 'done': ['o1 finished the build.']}
+    later(busy, busy.watcher)
+    busy.telegram.outcomes = [TransportError(400, migrate_to_chat_id=SUPERGROUP), 'reject']
+    messages = told(busy)
+    assert sorted(where for where, _ in messages) == [OPERATOR, OPERATOR, KIM] and group_of(busy) is None
+
+
+@pytest.mark.parametrize('message', [{'chat': {'id': GROUP, 'type': 'group'}, 'migrate_to_chat_id': SUPERGROUP},
+                                     {'chat': {'id': SUPERGROUP, 'type': 'supergroup'}, 'migrate_from_chat_id': GROUP}])
+def test_telegram_says_that_a_group_moved(chat, message):
+    linked(chat)
+    chat.update(message={'message_id': 5, 'from': {'id': STRANGER}, **message})
+    assert group_of(chat)['chat'] == SUPERGROUP
+    member(chat, STRANGER, 'left', before='member')  # From the old group.
+    assert group_of(chat)['chat'] == SUPERGROUP
+
+
+def test_leaving_the_old_group_of_a_supergroup_is_no_loss(chat, monkeypatch):
+    linked(chat)
+
+    def moved(*_):
+        raise TransportError(400, migrate_to_chat_id=SUPERGROUP)
+    monkeypatch.setattr(chat.telegram, 'get_chat_member', moved)
+    member(chat, OPERATOR, 'left', before='member')
+    assert group_of(chat)['chat'] == SUPERGROUP and told(chat) == []
+
+
+@pytest.mark.parametrize('outcome', ['rate_limit', 'unknown'])
+def test_a_short_problem_while_linking_keeps_the_choice(chat, outcome):
+    [asked] = member(chat, OPERATOR, 'member')
+    chat.telegram.outcomes = [outcome]
+    again = chat.press(OPERATOR, asked, 'project')
+    assert 'did not answer' in again['text'] and 'Allow me' not in again['text'] and group_of(chat) is None
+    assert 'now go to' in chat.press(OPERATOR, again, 'project')['text'] and group_of(chat)['chat'] == GROUP
+
+
+def test_a_group_has_one_project(chat):
+    chat.store.add_project('second', chat.user(OPERATOR), by=chat.user(OPERATOR))
+    [first], [old] = member(chat, OPERATOR, 'member'), member(chat, OPERATOR, 'member')
+    chat.press(OPERATOR, first, 'project')
+    assert 'only one project' in chat.press(OPERATOR, old, 'second')['text'] and group_of(chat)['chat'] == GROUP
+    member(chat, OPERATOR, 'left', before='member')
+    [asked] = member(chat, OPERATOR, 'member')
+    assert 'now go to' in chat.press(OPERATOR, asked, 'second')['text'] and group_of(chat) is None
+
+
 def test_removing_the_bot_from_the_group(chat):
     linked(chat)
     assert member(chat, STRANGER, 'kicked', before='member') == [] and group_of(chat) is None
