@@ -449,7 +449,7 @@ def test_the_summary_in_telegram_and_its_pause_button(busy):
     assert [message['chat']['id'] for message in told] == [OPERATOR, KIM]
     text = told[1]['text']
     assert text.startswith('project: 1 new message between agents') and 'Done\n• o1 finished the build.' in text
-    assert 'For you\n• k1 needs a key.' in text and 'Decided' not in text and 'can be wrong' in text
+    assert 'For a person\n• k1 needs a key.' in text and 'Decided' not in text and 'can be wrong' in text
     [label] = labels(told[1])
     assert label in ('Pause o1 and k1', 'Pause k1 and o1')
     after = busy.press(KIM, told[1], label)

@@ -69,13 +69,31 @@ def test_the_bot_answers_nobody_in_a_group(chat):
     linked(chat)
     assert chat.write(OPERATOR, '/start summaries', id=GROUP, type='group') == []
     assert chat.write(OPERATOR, '/agent@hub_bot', id=GROUP, type='group') == []
+    assert chat.write(OPERATOR, '/updates', id=GROUP, type='group') == []
+    assert chat.write(OPERATOR, '/updates@other_bot', id=GROUP, type='group') == []
+
+
+def test_a_group_that_the_bot_is_in_already_can_be_linked(chat):
+    place = {'id': GROUP, 'type': 'supergroup', 'title': 'Old'}
+    assert chat.write(STRANGER, '/updates@hub_bot', **place) == []
+    [answer] = chat.write(KIM, '/updates@hub_bot', **place)
+    assert answer['chat']['id'] == KIM and 'only the lead' in answer['text'] and labels(answer) == []
+    [asked] = chat.write(OPERATOR, '/updates@Hub_Bot ', **place)
+    assert asked['chat']['id'] == OPERATOR and asked['text'].startswith('You asked about the group "Old".')
+    chat.telegram.outcomes = ['rate_limit']
+    again = chat.press(OPERATOR, asked, 'project')
+    assert 'You asked about the group "Old".' in again['text']
+    asked = again if labels(again) else asked
+    chat.press(OPERATOR, asked, 'project')
+    assert group_of(chat) == {'chat': GROUP, 'title': 'Old'}
 
 
 def test_a_group_where_the_bot_cannot_write_changes_nothing(chat):
     linked(chat)
     [asked] = member(chat, OPERATOR, 'member', group=-7, title='Other')
     chat.telegram.outcomes = ['reject']
-    assert 'Nothing was changed' in chat.press(OPERATOR, asked, 'project')['text']
+    answer = chat.press(OPERATOR, asked, 'project')['text']
+    assert 'Nothing was changed' in answer and '/updates@hub_bot' in answer
     assert group_of(chat) == {'chat': GROUP, 'title': 'Build team'}
 
 
@@ -88,7 +106,7 @@ def test_the_summary_goes_to_the_group_only(busy):
     assert '/dashboard' not in message['text'] and 'reply_markup' not in message
 
 
-def test_what_needs_a_person_also_comes_in_private(busy):
+def test_only_an_exchange_that_is_stuck_also_comes_in_private(busy):
     linked(busy)
     third = busy.store.add_user('Third', telegram_id=77)
     busy.store.add_member(project_of(busy), third, by=busy.user(OPERATOR))
@@ -97,6 +115,7 @@ def test_what_needs_a_person_also_comes_in_private(busy):
     messages = dict(told(busy))
     assert set(messages) == {GROUP, OPERATOR, KIM}  # The third person has no agent in the exchange.
     assert 'They repeat.' in messages[GROUP]['text'] and labels(messages[GROUP]) == []
+    assert messages[KIM]['text'].startswith('project: your agents may be stuck\n\n• ')
     assert 'finished' not in messages[KIM]['text'] and len(labels(messages[KIM])) == 1
     assert 'paused' in busy.press(KIM, messages[KIM], labels(messages[KIM])[0])['text']
     assert code(send, busy.store, busy.k1, busy.o1) == 'exchange_paused'
@@ -105,8 +124,9 @@ def test_what_needs_a_person_also_comes_in_private(busy):
     busy.watcher.model.answer = {**EMPTY, 'decided': ['Blue.'], 'for_owner': ['k1 needs a key.']}
     later(busy, busy.watcher)
     messages = dict(told(busy))
-    assert set(messages) == {GROUP, OPERATOR, KIM, 77} and 'For a person\n• k1 needs a key.' in messages[GROUP]['text']
-    assert 'For you\n• k1 needs a key.' in messages[77]['text'] and 'Blue' not in messages[77]['text']
+    # The operator only hears that Kim paused the exchange.
+    assert set(messages) == {GROUP, OPERATOR} and 'paused' in messages[OPERATOR]['text']
+    assert 'k1 needs a key' not in messages[OPERATOR]['text'] and 'For a person\n• k1 needs a key.' in messages[GROUP]['text']
 
 
 def test_a_lost_group_gives_the_whole_summary_to_the_people(busy):

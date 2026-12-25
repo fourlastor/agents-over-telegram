@@ -279,7 +279,7 @@ def test_reaction_on_own_message_is_delivered_and_can_wake(env):
     assert payload['kind'] == 'reaction'
     assert payload['message_id'] == message_id
     assert payload['own_message'] is True
-    assert payload['sender'] == {'id': 101, 'is_bot': False, 'username': 'participant'}
+    assert payload['sender'] == {'id': 101, 'is_bot': False, 'username': 'participant', 'owner': True}
     assert payload['old_reaction'] == ['👎']
     assert payload['new_reaction'] == ['👍']
     assert payload['chat_id'] == -100 and payload['thread_id'] is None

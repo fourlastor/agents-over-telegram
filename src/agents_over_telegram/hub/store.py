@@ -130,6 +130,9 @@ CREATE TABLE notices (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, ki
 GROUPS = '''CREATE TABLE IF NOT EXISTS summary_groups (project TEXT PRIMARY KEY REFERENCES projects(id), chat INTEGER NOT NULL,
     title TEXT NOT NULL)'''
 
+# The username of each linked account, as the bot saw it last. Also added later.
+TELEGRAM_NAMES = '''CREATE TABLE IF NOT EXISTS telegram_names (user TEXT PRIMARY KEY REFERENCES users(id), username TEXT NOT NULL)'''
+
 
 @dataclass(frozen=True)
 class Caller:
@@ -172,6 +175,7 @@ class Store:
         self.clock = clock
         # Called after a commit that may give an agent something to fetch.
         self.on_mail = lambda agent: None
+        self.bot_id = None  # The hub's bot sets it. Agents get it, so that its posts in a group do not wake them.
         self._mail: set[str] = set()
         self._lock = threading.RLock()
         self._connection = self._open()
@@ -180,6 +184,7 @@ class Store:
             if self._connection.execute('PRAGMA user_version').fetchone()[0] != SCHEMA_VERSION or row is None:
                 raise HubError('unsupported_database')
             self._connection.execute(GROUPS)
+            self._connection.execute(TELEGRAM_NAMES)
         except sqlite3.Error:
             self.close()
             raise HubError('unsupported_database') from None
@@ -702,7 +707,7 @@ class Store:
             db.execute('INSERT INTO sessions(id, agent, name, parent, created, seen) VALUES(?, ?, ?, ?, ?, ?) '
                        'ON CONFLICT(id) DO UPDATE SET name=excluded.name, seen=excluded.seen, ended=NULL',
                        (session, caller.agent, name, parent, now, now))
-            return {'session': session, 'max_text': self.setting(db, 'max_text')}
+            return {'session': session, 'max_text': self.setting(db, 'max_text'), 'bot': self.bot_id}
 
     def use_session(self, db, agent: str, session: str) -> None:
         if not db.execute('UPDATE sessions SET seen=? WHERE id=? AND agent=? AND ended IS NULL',
@@ -742,9 +747,14 @@ class Store:
                                             'WHERE a.project=? AND a.removed IS NULL ORDER BY a.name', (project['id'],))]
             roles = [{'role': self._role(row), 'agent': row['current']}
                      for row in db.execute('SELECT * FROM roles WHERE project=? ORDER BY name, user', (project['id'],))]
+            # Members of a project may know each other's accounts: that is how an agent recognizes them in a Telegram group.
+            people = [{'id': row['id'], 'name': row['name'], 'telegram': {'id': row['telegram_id'], 'username': row['username']}
+                       if row['telegram_id'] is not None else None}
+                      for row in db.execute('SELECT u.*, n.username FROM members m JOIN users u ON u.id=m.user LEFT JOIN telegram_names n '
+                                            'ON n.user=u.id WHERE m.project=? ORDER BY u.created, u.id', (project['id'],))]
             unfinished = self._unfinished(db, caller.agent)
         return {'host': self.host, 'project': {'id': project['id'], 'name': project['name']}, 'agents': agents,
-                'roles': roles, 'unfinished': unfinished}
+                'roles': roles, 'people': people, 'unfinished': unfinished}
 
     def remove_agent(self, agent: str, *, by: str) -> None:
         """Stop an agent at once. Messages to and from it that nobody has received are withdrawn."""
