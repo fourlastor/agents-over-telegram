@@ -410,6 +410,53 @@ def test_only_the_lead_manages_people_until_a_restored_hub_is_reviewed(chat):
     assert chat.tell() == []  # Lee is back before the notice was sent.
 
 
+def test_a_lead_removes_a_project_with_everything_in_it(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    project = people.projects_of(chat.store, olga)[0]['id']
+    kept = chat.store.add_project('website', olga)
+    one, two = join(chat.store, olga, 'one'), join(chat.store, olga, 'two')
+    his = join(chat.store, kim, 'his')
+    a, b = join(chat.store, olga, 'a', project='website'), join(chat.store, olga, 'b', project='website')
+    chat.store.set_role({'name': 'project_coordinator', 'project': project}, one.id, two.id, by=olga)
+    chat.store.set_role({'name': 'user_coordinator', 'project': project, 'user': olga}, one.id, by=olga)
+    send(chat.store, one, two, 'secret words')
+    send(chat.store, a, b, 'other words')
+    chat.store.pause(one.id, two.id, by=olga)
+    enroll(chat.store, SigningKey.create(), 'late', code=chat.store.setup_code(kim))
+    link = people.invite(chat.store, 'Eve', 'project')
+    chat.tell()
+
+    [mine] = chat.write(OPERATOR, '/project')
+    [plans] = chat.write(OPERATOR, '/updates')
+    assert labels(mine) == ['Remove project', 'Remove website']
+    [again] = chat.write(OPERATOR, '/project')
+    sure = chat.press(OPERATOR, mine, 'Remove project')
+    assert 'People, with you: 2\nAgents: 3\nMessages: 1\n' in sure['text']
+    assert code(chat.store.remove_project, project, by=kim) == 'not_allowed'
+    assert chat.press(OPERATOR, sure, 'Remove project')['text'] == 'The project project was removed. Removed agents: his, one, two.'
+    [told] = chat.tell()
+    assert told['chat']['id'] == KIM and 'no longer in the project project' in told['text']
+
+    assert [row['name'] for row in people.projects_of(chat.store, olga)] == ['website']
+    assert people.projects_of(chat.store, kim) == [] and people.exchanges_of(chat.store, olga)[0]['agents'] == sorted([a.id, b.id])
+    with chat.store.tx() as db:
+        assert [row[0] for row in db.execute('SELECT text FROM messages')] == ['other words']
+        assert db.execute("SELECT count(*) FROM messages_search WHERE messages_search MATCH 'secret'").fetchone()[0] == 0
+        for table, count in (('deliveries', 1), ('conversations', 1), ('exchanges', 0), ('roles', 0), ('invitations', 0)):
+            assert db.execute(f'SELECT count(*) FROM {table}').fetchone()[0] == count, table
+        assert db.execute('PRAGMA foreign_key_check').fetchall() == []
+    # Old buttons, links and agents do nothing.
+    assert 'no longer exists' in chat.press(OPERATOR, again, 'Remove project')['text']
+    hours = chat.press(OPERATOR, plans, 'Change: project')
+    assert 'no longer exists' in chat.press(OPERATOR, hours, labels(hours)[0])['text']
+    assert 'not valid' in chat.write(STRANGER, f'/start {link}')[0]['text']
+    assert code(send, chat.store, his, one) == 'bad_signature'
+    # The name is free again, for a new and empty project.
+    assert 'you lead it' in chat.write(OPERATOR, '/project project')[0]['text']
+    assert people.size_of(chat.store, people.projects_of(chat.store, olga)[0]['id']) == (1, 0, 0)
+    assert people.size_of(chat.store, kept) == (1, 2, 1)
+
+
 def test_a_waiting_invitation_ends_with_the_removal(chat):
     kim, olga = chat.user(KIM), chat.user(OPERATOR)
     project = people.projects_of(chat.store, olga)[0]['id']

@@ -379,7 +379,7 @@ class Store:
                 raise HubError('not_allowed')
             if user == row['lead']:
                 raise HubError('project_lead')
-            if not db.execute('DELETE FROM members WHERE project=? AND user=?', (project, user)).rowcount:
+            if not db.execute('SELECT 1 FROM members WHERE project=? AND user=?', (project, user)).fetchone():
                 raise HubError('unknown_user')
             # An invitation that already waits for an operator must not bring the person back.
             db.execute("UPDATE invitations SET status='refused' WHERE status='opened' AND project=? AND "
@@ -387,22 +387,56 @@ class Store:
             # An open question must not remove the person again after a new invitation.
             db.execute("DELETE FROM questions WHERE kind='remove_person' AND json_extract(details, '$.project')=? AND "
                        "json_extract(details, '$.user')=?", (project, user))
-            # First the roles, so that no agent gets one that ends a moment later.
-            for role in db.execute('DELETE FROM roles WHERE project=? AND user=? RETURNING *', (project, user)).fetchall():
-                self.audit(db, by, 'role_ended', role=self._role(role))
-            for wanted in db.execute("UPDATE requests SET status='declined' WHERE project=? AND user=? AND status='waiting' "
-                                     'RETURNING id, name', (project, user)).fetchall():
-                self.audit(db, by, 'agent_declined', request=wanted['id'], agent=None, name=wanted['name'])
-            agents = db.execute('SELECT * FROM agents WHERE project=? AND user=? AND removed IS NULL ORDER BY name',
-                                (project, user)).fetchall()
-            for agent in agents:
-                self._remove_agent(db, agent, by)
-            person = db.execute('SELECT name, telegram_id FROM users WHERE id=?', (user,)).fetchone()
-            # With names and the Telegram ID, because the operator compares this with a restored backup.
-            self.audit(db, by, 'member_removed', project=project, user=user, project_name=row['name'], name=person['name'],
-                       telegram_id=person['telegram_id'])
+            return self._remove_member(db, row, user, by)
+
+    def _remove_member(self, db, row, user: str, by: str) -> list[str]:
+        project = row['id']
+        db.execute('DELETE FROM members WHERE project=? AND user=?', (project, user))
+        # First the roles, so that no agent gets one that ends a moment later.
+        for role in db.execute('DELETE FROM roles WHERE project=? AND user=? RETURNING *', (project, user)).fetchall():
+            self.audit(db, by, 'role_ended', role=self._role(role))
+        for wanted in db.execute("UPDATE requests SET status='declined' WHERE project=? AND user=? AND status='waiting' "
+                                 'RETURNING id, name', (project, user)).fetchall():
+            self.audit(db, by, 'agent_declined', request=wanted['id'], agent=None, name=wanted['name'])
+        agents = db.execute('SELECT * FROM agents WHERE project=? AND user=? AND removed IS NULL ORDER BY name',
+                            (project, user)).fetchall()
+        for agent in agents:
+            self._remove_agent(db, agent, by)
+        person = db.execute('SELECT name, telegram_id FROM users WHERE id=?', (user,)).fetchone()
+        # With names and the Telegram ID, because the operator compares this with a restored backup.
+        self.audit(db, by, 'member_removed', project=project, user=user, project_name=row['name'], name=person['name'],
+                   telegram_id=person['telegram_id'])
+        if user != by:
             self.notify(db, 'member_removed', project=row['name'], project_id=project, user=user)
-            return [agent['name'] for agent in agents]
+        return [agent['name'] for agent in agents]
+
+    def remove_project(self, project: str, *, by: str) -> list[str]:
+        """Remove a project with its messages, and all agents and people in it. Returns the names of the agents.
+
+        An empty row stays, because the names of its agents are never given again. Nobody is a member of it, so nothing
+        shows it. Its own name is free again.
+        """
+        with self.tx() as db:
+            row = db.execute('SELECT * FROM projects WHERE id=? AND id IN (SELECT project FROM members)', (project,)).fetchone()
+            if row is None:
+                raise HubError('unknown_project')
+            if by not in (OPERATOR, row['lead']):
+                raise HubError('not_allowed')
+            for role in db.execute("DELETE FROM roles WHERE project=? AND user='' RETURNING *", (project,)).fetchall():
+                self.audit(db, by, 'role_ended', role=self._role(role))
+            agents = [name for (user,) in db.execute('SELECT user FROM members WHERE project=?', (project,)).fetchall()
+                      for name in self._remove_member(db, row, user, by)]
+            db.execute('DELETE FROM messages WHERE project=?', (project,))
+            db.execute('DELETE FROM conversations WHERE NOT EXISTS (SELECT 1 FROM messages WHERE conversation=conversations.id)')
+            db.execute('DELETE FROM exchanges WHERE EXISTS (SELECT 1 FROM agents WHERE project=? AND instr(pair, id))', (project,))
+            for table in ('updates', 'watcher'):
+                db.execute(f'DELETE FROM {table} WHERE project=?', (project,))
+            db.execute("DELETE FROM notices WHERE json_extract(details, '$.project')=?", (project,))
+            # An invitation has only the name. It must not lead to a later project with the same one.
+            db.execute('DELETE FROM invitations WHERE project=?', (row['name'],))
+            db.execute('UPDATE projects SET name=? WHERE id=?', (f'{project} (removed)', project))
+            self.audit(db, by, 'project_removed', project=project, project_name=row['name'])
+            return sorted(agents)
 
     # Joining
 

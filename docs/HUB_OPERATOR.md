@@ -29,6 +29,7 @@ You need Linux with systemd, Python 3.11 or newer, and git. On macOS the install
 4. Run `python3 release/scripts/hub_setup.py`. It installs the hub's own runtime. The normal runtime of AOT is not used, because your agents can change it.
 5. Run `~/current/aot hub init --host hub.example.com`, with the name at which agents will reach the hub. Then connect the bot, as [HUB_BOT.md](HUB_BOT.md) explains.
 6. As the hub's user, run `~/current/aot hub unit`. It prints a systemd service and changes nothing. As an administrator, save the text as `/etc/systemd/system/aot-hub.service`, and run `sudo systemctl enable --now aot-hub`.
+7. If the owners want summaries, choose an AI model, as [Summaries for the owners](#summaries-for-the-owners) explains. No other step asks for it.
 
 The service can write only to the hub's folder, and to `~/.pi`, where Pi keeps its sign-in.
 

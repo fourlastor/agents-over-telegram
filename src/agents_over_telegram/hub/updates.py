@@ -96,7 +96,7 @@ def change_plan(store: Store, project: str = '', *, hours: int | None = None, mo
         raise HubError('invalid_setting')
     with store.tx() as db:
         if project:
-            found = db.execute('SELECT lead FROM projects WHERE id=?', (project,)).fetchone()
+            found = db.execute('SELECT lead FROM projects WHERE id=? AND id IN (SELECT project FROM members)', (project,)).fetchone()
             if found is None:
                 raise HubError('unknown_project')
         if by != OPERATOR and (not project or by != found['lead'] or model is not None or program is not None or path is not None):
@@ -280,6 +280,8 @@ def _people(db, project: str) -> list[str]:
 def _save(store: Store, project: str, *, next_at: float, found: News, content: dict | None = None, error: str | None = None) -> None:
     """The result, the next time, and what the bot must say, in one transaction."""
     with store.tx() as db:
+        if not db.execute('SELECT 1 FROM members WHERE project=?', (project,)).fetchone():
+            return  # The project was removed while the model was working.
         before = db.execute('SELECT failing FROM schedule WHERE project=?', (project,)).fetchone()['failing']
         update = db.execute('INSERT INTO updates(project, at, messages, error, content) VALUES(?, ?, ?, ?, ?)',
                             (project, store.clock(), found.count, error, json.dumps(content, ensure_ascii=False) if content else None)
