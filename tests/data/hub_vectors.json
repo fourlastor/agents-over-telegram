@@ -57,6 +57,43 @@
    "belongs_to": null
   }
  ],
+ "emoji": [
+  {
+   "public": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+   "agent_value": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE",
+   "hub_value": "ZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWVlZWU",
+   "commitment": "qfbwvN1f1WzNmZS61xCN5caYTQZGnSuEmk7az4Q5dX4",
+   "emoji": "🐧 Penguin, 🐢 Turtle, 🐘 Elephant, ☁️ Cloud"
+  },
+  {
+   "public": "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q",
+   "agent_value": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI",
+   "hub_value": "ZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmY",
+   "commitment": "KBnJ8N3JiNDxlIKWEkENlwwhwYnRRkI1jHsYt5H1wuw",
+   "emoji": "🐰 Rabbit, 🦁 Lion, 🎅 Santa, ⚓ Anchor"
+  },
+  {
+   "public": "7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E",
+   "agent_value": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+   "hub_value": "Z2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2c",
+   "commitment": "o1McA6iQUKifCrh0HFbNHL92IbP_YhB1cA9ZtoaRr00",
+   "emoji": "🐎 Horse, 🏆 Trophy, 🔑 Key, ⚓ Anchor"
+  },
+  {
+   "public": "ypOsFwUYcHHWe4PH_w7-gQjo7EUwV113JoeTM9vavnw",
+   "agent_value": "BAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ",
+   "hub_value": "aGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGhoaGg",
+   "commitment": "uURJtVb6YnNnFmPWeKvvEBxUSkJdicXJvVz8vkVSLwU",
+   "emoji": "🏁 Flag, 🎺 Trumpet, 💡 Light bulb, 🌙 Moon"
+  },
+  {
+   "public": "bnoc3Smwt4_ROvTFWY_v9O8qlxZuPKby5Pv8zYBQW_E",
+   "agent_value": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU",
+   "hub_value": "aWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWk",
+   "commitment": "EY1R7ljLtHbCFcWL3KY8zCHrb1gUOgOLxrIyVV0NQCw",
+   "emoji": "🍌 Banana, ✈️ Aeroplane, 💡 Light bulb, ⌛ Hourglass"
+  }
+ ],
  "messages": [
   {
    "name": "text to an agent",

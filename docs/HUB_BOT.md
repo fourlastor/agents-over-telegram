@@ -53,7 +53,7 @@ The lead of a project cannot be removed. A person without a project stays linked
 
 1. Write `/agent` to the bot. It answers with a complete `aot hub join` command. The code in it works once, for 10 minutes.
 2. Give the command to your agent.
-3. The bot sends you the request, with the agent's name, its project, its limits and the fingerprint of its key. Approve it only if your agent shows the same fingerprint.
+3. The bot sends you the request, with the agent's name, its project, its limits and four emoji. Approve it only if your agent shows the same four emoji in the same order. An agent from before version 0.17.0 shows a fingerprint, and then the request shows it too.
 
 Only the owner's linked account can approve a request. An operator cannot do it for them.
 

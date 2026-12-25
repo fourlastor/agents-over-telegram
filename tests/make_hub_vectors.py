@@ -154,6 +154,11 @@ def build():
                       'owner_kind': kind, 'owner': owner,
                       'belongs_to': ['service', SERVICE] if kind == 'session' else None}
                      for number, (name, (key, kind, owner)) in enumerate(KEYS.items(), 1)],
+            'emoji': [{'public': identity.encode(key.public), 'agent_value': identity.encode(bytes([number]) * 32),
+                       'hub_value': identity.encode(bytes([number + 100]) * 32),
+                       'commitment': identity.encode(identity.check_commitment(HUB, key.public, bytes([number]) * 32)),
+                       'emoji': identity.check_emoji(HUB, key.public, bytes([number]) * 32, bytes([number + 100]) * 32)}
+                      for number, (key, _, _) in enumerate(KEYS.values(), 1)],
             'messages': messages(), 'requests': requests()}
 
 

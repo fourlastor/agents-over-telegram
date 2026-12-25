@@ -13,7 +13,7 @@ from agents_over_telegram.hub import HubError, dashboard, pages
 from agents_over_telegram.hub.identity import new_id
 from test_hub_bot import KIM, OPERATOR, STRANGER, chat, new  # noqa: F401
 from test_hub_server import Web
-from test_hub_store import close_stores, code, confirm, coordinators, enroll, hub, join, send  # noqa: F401
+from test_hub_store import close_stores, code, commitment, confirm, coordinators, enroll, hub, join, send  # noqa: F401
 from agents_over_telegram.hub.identity import SigningKey
 
 ORIGIN = 'https://hub.example.com'
@@ -345,6 +345,9 @@ def test_problems_are_listed(web, coordinators):
         with hub.store.tx() as db:
             db.execute('UPDATE agents SET seen=? WHERE id=?', (hub.clock.now, agent.id))
     assert 'There are no problems' in browser.get('/dashboard/problems') and 'Nothing needs you' in browser.get('/dashboard')
+    early = SigningKey.create()  # The bot does not ask about it before the agent shows its value.
+    enroll(hub.store, early, 'early', code=hub.store.setup_code(hub.anna), commitment=commitment(hub.store, early))
+    assert 'There are no problems' in browser.get('/dashboard/problems')
     enroll(hub.store, SigningKey.create(), 'newcomer', code=hub.store.setup_code(hub.anna))
     send(hub.store, hub.a1, hub.a2)
     hub.store.pause(hub.a2.id, hub.a3.id, by=hub.anna)

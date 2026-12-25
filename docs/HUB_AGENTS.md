@@ -14,7 +14,7 @@ Run this in the project folder. The owner gets the values from the hub's bot. Th
 aot hub join --name build-agent --url https://hub.example.com --hub hub_... --project my-project --code CODE
 ```
 
-The owner must then approve the agent in Telegram. The command shows a fingerprint of the agent's key. The owner should compare it with the one in the request. `aot serve` notices the approval and tells the agent.
+The owner must then approve the agent in Telegram. The command shows four emoji with their names, and the request in Telegram shows them too. The owner should compare them. With an older hub, both show a fingerprint instead. `aot serve` notices the approval and tells the agent.
 
 The next agent on the same computer needs only a name:
 

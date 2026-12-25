@@ -18,7 +18,7 @@ from agents_over_telegram.hub.bot import Bot
 from agents_over_telegram.hub.identity import SigningKey
 from agents_over_telegram.hub.store import Store
 from agents_over_telegram.transport import FakeTransport, TransportError
-from test_hub_store import Clock, close_stores, code, enroll, enroll_status, join, send  # noqa: F401
+from test_hub_store import Clock, close_stores, code, commitment, enroll, enroll_status, join, reveal, send  # noqa: F401
 from test_hub_store import STORES
 
 OPERATOR, KIM, STRANGER = 11, 22, 33
@@ -221,6 +221,20 @@ def test_the_owner_answers_a_request(chat, label, status):
     assert enroll_status(chat.store, key)['status'] == status
     # A second press changes nothing.
     assert chat.press(KIM, asked, label) is None and 'already answered' in chat.telegram.callback_answers[-1]['text']
+
+
+def test_the_owner_compares_four_emoji(chat):
+    store, key = chat.store, SigningKey.create()
+    kim = chat.user(KIM)
+    enroll(store, key, 'new', code=store.setup_code(kim), commitment=commitment(store, key))
+    assert chat.tell() == [] and 'You have no agents' in chat.write(KIM, '/agents')[0]['text']
+    wanted = reveal(store, key)
+    [asked] = chat.tell()
+    emoji = store.open_request(wanted['request'])['emoji']
+    assert f'Emoji: {emoji}\n' in asked['text'] and 'the same four emoji' in asked['text']
+    assert wanted['fingerprint'] not in asked['text']
+    chat.press(KIM, asked, 'Approve')
+    assert enroll_status(store, key)['status'] == 'approved'
 
 
 def test_an_answer_still_works_after_a_restart(chat):

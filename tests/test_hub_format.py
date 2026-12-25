@@ -208,3 +208,13 @@ def test_a_damaged_key_file_is_refused(tmp_path):
     identity.SigningKey.create().save(path)
     path.write_text('{"type":"aot-hub-key-v1","seed":"AAAA"}')
     assert code(identity.SigningKey.load, path) == 'invalid_key'
+
+
+def test_the_emoji_can_be_told_apart():
+    assert len(identity.EMOJI) == 64 == len({name for _, name in identity.EMOJI}) == len({sign for sign, _ in identity.EMOJI})
+    one = VECTORS['emoji'][0]
+    public, mine, theirs = (identity.decode(one[name], size=32) for name in ('public', 'agent_value', 'hub_value'))
+    shown = {identity.check_emoji(hub, key, agent, other) for hub, key, agent, other in (
+        (HUB, public, mine, theirs), ('hub_' + '9' * 32, public, mine, theirs), (HUB, bytes(32), mine, theirs),
+        (HUB, public, bytes(32), theirs), (HUB, public, mine, bytes(32)))}
+    assert len(shown) == 5 and one['emoji'] in shown

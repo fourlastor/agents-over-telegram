@@ -95,6 +95,49 @@ def fingerprint(public_key: bytes) -> str:
     return '-'.join(digest[start:start + 4] for start in range(0, 20, 4))
 
 
+# The 64 emoji that Matrix uses to compare keys: people tell them apart easily. The order is part of the format.
+EMOJI = (
+    ('🐶', 'Dog'), ('🐱', 'Cat'), ('🦁', 'Lion'), ('🐎', 'Horse'),
+    ('🦄', 'Unicorn'), ('🐷', 'Pig'), ('🐘', 'Elephant'), ('🐰', 'Rabbit'),
+    ('🐼', 'Panda'), ('🐓', 'Rooster'), ('🐧', 'Penguin'), ('🐢', 'Turtle'),
+    ('🐟', 'Fish'), ('🐙', 'Octopus'), ('🦋', 'Butterfly'), ('🌷', 'Flower'),
+    ('🌳', 'Tree'), ('🌵', 'Cactus'), ('🍄', 'Mushroom'), ('🌏', 'Globe'),
+    ('🌙', 'Moon'), ('☁️', 'Cloud'), ('🔥', 'Fire'), ('🍌', 'Banana'),
+    ('🍎', 'Apple'), ('🍓', 'Strawberry'), ('🌽', 'Corn'), ('🍕', 'Pizza'),
+    ('🎂', 'Cake'), ('❤️', 'Heart'), ('😀', 'Smiley'), ('🤖', 'Robot'),
+    ('🎩', 'Hat'), ('👓', 'Glasses'), ('🔧', 'Spanner'), ('🎅', 'Santa'),
+    ('👍', 'Thumbs up'), ('☂️', 'Umbrella'), ('⌛', 'Hourglass'), ('⏰', 'Clock'),
+    ('🎁', 'Gift'), ('💡', 'Light bulb'), ('📕', 'Book'), ('✏️', 'Pencil'),
+    ('📎', 'Paperclip'), ('✂️', 'Scissors'), ('🔒', 'Lock'), ('🔑', 'Key'),
+    ('🔨', 'Hammer'), ('☎️', 'Telephone'), ('🏁', 'Flag'), ('🚂', 'Train'),
+    ('🚲', 'Bicycle'), ('✈️', 'Aeroplane'), ('🚀', 'Rocket'), ('🏆', 'Trophy'),
+    ('⚽', 'Ball'), ('🎸', 'Guitar'), ('🎺', 'Trumpet'), ('🔔', 'Bell'),
+    ('⚓', 'Anchor'), ('🎧', 'Headphones'), ('📁', 'Folder'), ('📌', 'Pin'),
+)
+CHECK_SIZE = 32
+
+
+def check_commitment(hub: str, public_key: bytes, agent_value: bytes) -> bytes:
+    """What the agent sends first. It fixes the agent's random value without showing it."""
+    return _check_hash('aot-hub-check-v1', hub, public_key, agent_value)
+
+
+def check_emoji(hub: str, public_key: bytes, agent_value: bytes, hub_value: bytes) -> str:
+    """Four emoji with their names, for the owner to compare.
+
+    They are only 24 bits, so nobody may be able to try many values. Therefore
+    neither side can choose its value after it has seen the other one: the hub
+    gets the agent's commitment first, and the agent shows its value last. Then
+    somebody between the two has one guess, right once in 16.7 million times.
+    """
+    number = int.from_bytes(_check_hash('aot-hub-emoji-v1', hub, public_key, agent_value, hub_value)[:3], 'big')
+    return ', '.join(' '.join(EMOJI[number >> shift & 63]) for shift in (18, 12, 6, 0))
+
+
+def _check_hash(domain: str, hub: str, *values: bytes) -> bytes:
+    return hashlib.sha256('\n'.join((domain, hub, *map(encode, values))).encode('ascii')).digest()
+
+
 class SigningKey:
     """An agent's, session's or service account's private key. It never leaves its machine."""
 

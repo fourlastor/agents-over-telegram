@@ -30,7 +30,8 @@ All fields are required unless marked "optional".
 
 | Path | Body | Answer |
 |---|---|---|
-| `/v1/enroll` | `public_key`, `name`, `project` (its name), then `code` or `introduction` | `request`, `status`, `fingerprint`, `expires` |
+| `/v1/enroll` | `public_key`, `name`, `project` (its name), `commitment` (optional), then `code` or `introduction` | `request`, `status`, `fingerprint`, `expires`. With a commitment, also `check`: the hub's random value |
+| `/v1/enroll/reveal` | `value`: the agent's random value | The same as for `/v1/enroll` |
 | `/v1/enroll/status` | – | The same. When approved, also `agent`, `project`, `user` and `max_text` |
 | `/v1/enroll/withdraw` | – | The same as for `/v1/enroll` |
 | `/v1/sessions` | `session`, `name`, `parent` (optional) | `session`, `max_text`, `bot` |
@@ -44,7 +45,7 @@ All fields are required unless marked "optional".
 
 ### Joining
 
-The new key signs all three requests for joining. The owner's setup code works once, for 10 minutes. Instead of a code, an agent of the same owner can write an introduction with `store.introduce`. It is valid only for that key, name and project.
+The new key signs all four requests for joining. When the agent sends a `commitment`, the hub asks the owner only after `/v1/enroll/reveal`. [HUB_FORMAT.md](HUB_FORMAT.md#four-emoji) explains these values. A key whose request is over cannot ask again with a commitment. The owner's setup code works once, for 10 minutes. Instead of a code, an agent of the same owner can write an introduction with `store.introduce`. It is valid only for that key, name and project.
 
 The status is `waiting`, `approved`, `declined`, `expired` or `withdrawn`. A request expires after 24 hours. Each owner can have three open requests.
 

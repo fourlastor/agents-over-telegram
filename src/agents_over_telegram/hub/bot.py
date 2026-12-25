@@ -627,18 +627,22 @@ class Bot:
 
     def _request(self, wanted: str) -> Screen | None:
         request = self.store.open_request(wanted)
-        if request['status'] != 'waiting':
+        if request['status'] != 'waiting' or not request['ready']:
             return None
+        if request['emoji']:
+            shown, same = f"Emoji: {request['emoji']}", 'the same four emoji in the same order'
+        else:  # An agent from before version 0.17.0.
+            shown, same = f"Key fingerprint: {request['fingerprint']}", 'the same fingerprint'
         with self.store.tx() as db:
             limits = {name: self.store.setting(db, name) for name in SETTINGS}
         return Screen(
             f"A new agent wants to join.\n\nName: {request['name']}\nProject: {request['project_name']}\n"
-            f"Key fingerprint: {request['fingerprint']}\n\n"
+            f'{shown}\n\n'
             'If you approve it, it can write to your other agents in this project. Agents of other people can be reached '
             'only through coordinators.\n'
             f"Limits: {limits['agent_hour']} messages per hour in total, {limits['pair_hour']} per hour to one agent, "
             f"{limits['pair_day']} per day between two agents.\n\n"
-            'Approve it only if your agent shows the same fingerprint.',
+            f'Approve it only if your agent shows {same}.',
             'request', {'request': wanted, 'name': request['name']}, [('Approve', True), ('Decline', False)], cancel=None)
 
     def _on_request(self, user, details, approve):

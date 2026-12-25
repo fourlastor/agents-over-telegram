@@ -68,8 +68,22 @@ def _tool_arguments():
         return []
 
 
-def _emit(value):
-    print(json.dumps(value, indent=2, sort_keys=True))
+def _readable(value, **options):
+    """JSON with emoji and other letters as they are, or escaped when standard output cannot encode them.
+
+    On Windows a pipe often has an old encoding such as cp1252, and printing an emoji there is an error.
+    """
+    text = json.dumps(value, ensure_ascii=False, **options)
+    try:
+        text.encode(getattr(sys.stdout, "encoding", None) or "ascii")
+    except (UnicodeEncodeError, LookupError):
+        return json.dumps(value, **options)
+    return text
+
+
+def _emit(value, *, readable=False):
+    write = _readable if readable else json.dumps
+    print(write(value, indent=2, sort_keys=True))
 
 
 def _client(core, path, expected=None, *, allow_revoked=False):
@@ -878,6 +892,8 @@ ERROR_HINTS = {
                         "or withdraw it first with aot hub leave.",
     "hub_files_damaged": "The private hub files of this agent are missing or damaged. Run aot hub leave, then join "
                          "again with a new name.",
+    "other_key": "The hub has a request with another key than this agent's. Something between this computer and the hub may "
+                 "have replaced it. Tell the owner, and do not let them approve the request.",
     "hub_not_connected": "This agent does not use a hub.",
     "invalid_code": "The setup code is wrong, was used, or is older than 10 minutes. Ask the owner for a new one.",
     "name_taken": "Another agent on the hub has or had this name. Choose another one.",
@@ -929,13 +945,13 @@ def main():
                 print(human_status(value["connection"]))
                 print("Next: " + json.dumps(value["next_step"], ensure_ascii=True)[1:-1])
             elif args.command == "tool":
-                print(json.dumps(value, ensure_ascii=False, separators=(",", ":")), flush=True)
+                print(_readable(value, separators=(",", ":")), flush=True)
                 return 0 if value.get("ok") else 1
             elif args.command == "status" and args.human:
                 from .onboarding import human_status
                 print(human_status(value))
             else:
-                _emit(value)
+                _emit(value, readable=args.command == "hub")
         return 0
     except (CredentialError, CoreError, TransportError, HubError) as error:
         # Even custom/fake exceptions cannot smuggle URLs or response data out.
