@@ -125,6 +125,11 @@ CREATE TABLE notices (id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL NOT NULL, ki
     details TEXT NOT NULL);
 '''
 
+# Added after the first hubs were set up, so ``Store`` creates it when it is missing. An older version of the hub ignores it.
+# chat is the Telegram group that gets the summaries of the project. title is its name at that time.
+GROUPS = '''CREATE TABLE IF NOT EXISTS summary_groups (project TEXT PRIMARY KEY REFERENCES projects(id), chat INTEGER NOT NULL,
+    title TEXT NOT NULL)'''
+
 
 @dataclass(frozen=True)
 class Caller:
@@ -174,6 +179,7 @@ class Store:
             row = self._connection.execute('SELECT id, host FROM hub').fetchone()
             if self._connection.execute('PRAGMA user_version').fetchone()[0] != SCHEMA_VERSION or row is None:
                 raise HubError('unsupported_database')
+            self._connection.execute(GROUPS)
         except sqlite3.Error:
             self.close()
             raise HubError('unsupported_database') from None
@@ -448,7 +454,7 @@ class Store:
             db.execute('DELETE FROM messages WHERE project=?', (project,))
             db.execute('DELETE FROM conversations WHERE NOT EXISTS (SELECT 1 FROM messages WHERE conversation=conversations.id)')
             db.execute('DELETE FROM exchanges WHERE EXISTS (SELECT 1 FROM agents WHERE project=? AND instr(pair, id))', (project,))
-            for table in ('updates', 'watcher', 'schedule'):
+            for table in ('updates', 'watcher', 'schedule', 'summary_groups'):
                 db.execute(f'DELETE FROM {table} WHERE project=?', (project,))
             db.execute("DELETE FROM notices WHERE json_extract(details, '$.project')=?", (project,))
             # An invitation has only the name. It must not lead to a later project with the same one.

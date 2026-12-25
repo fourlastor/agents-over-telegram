@@ -357,11 +357,51 @@ def project_name(store: Store, project: str) -> str | None:
         return row[0] if row else None
 
 
-def update_for(store: Store, user: str, update: int) -> dict | None:
-    """A summary, if this person is still a member of the project."""
+# --- The Telegram group of a project ------------------------------------------
+
+def group_of(db, project: str) -> dict | None:
+    """The group that gets the summaries of a project instead of the private chats."""
+    row = db.execute('SELECT chat, title FROM summary_groups WHERE project=?', (project,)).fetchone()
+    return dict(row) if row else None
+
+
+def set_group(store: Store, project: str, chat: int | None, title: str = '', *, by: str) -> None:
+    """Only the lead decides who can read about the project. None means the private chats again."""
     with store.tx() as db:
-        row = db.execute('SELECT s.*, p.name AS project_name FROM updates s JOIN projects p ON p.id=s.project JOIN members m ON '
-                         'm.project=s.project WHERE s.id=? AND m.user=? AND s.content IS NOT NULL', (update, user)).fetchone()
+        if not db.execute('SELECT 1 FROM projects p JOIN members m ON m.project=p.id AND m.user=p.lead WHERE p.id=? AND p.lead=?',
+                          (project, by)).fetchone():
+            raise HubError('unknown_project')
+        if chat is None:
+            db.execute('DELETE FROM summary_groups WHERE project=?', (project,))
+        elif db.execute('SELECT 1 FROM summary_groups WHERE chat=? AND project<>?', (chat, project)).fetchone():
+            raise HubError('group_taken')
+        else:
+            db.execute('INSERT INTO summary_groups(project, chat, title) VALUES(?, ?, ?) ON CONFLICT(project) DO UPDATE SET '
+                       'chat=excluded.chat, title=excluded.title', (project, chat, title))
+        store.audit(db, by, 'summary_group_changed', project=project, chat=chat, title=title)
+
+
+def move_group(store: Store, old: int, new: int) -> None:
+    """Telegram gives a group another ID when it becomes a supergroup."""
+    with store.tx() as db:
+        db.execute('UPDATE summary_groups SET chat=? WHERE chat=?', (new, old))
+
+
+def lose_group(store: Store, chat: int) -> None:
+    """The bot cannot write there any more. The summaries go to the private chats again, and each lead learns about it."""
+    with store.tx() as db:
+        for row in db.execute('DELETE FROM summary_groups WHERE chat=? RETURNING *', (chat,)).fetchall():
+            lead = db.execute('SELECT lead FROM projects WHERE id=?', (row['project'],)).fetchone()[0]
+            store.audit(db, OPERATOR, 'summary_group_lost', project=row['project'], chat=chat, title=row['title'])
+            store.notify(db, 'group_lost', user=lead, project=row['project'], title=row['title'])
+
+
+def update_for(store: Store, user: str | None, update: int) -> dict | None:
+    """A summary, if this person is still a member of the project. Without a person, it is for the project's group."""
+    with store.tx() as db:
+        row = db.execute('SELECT s.*, p.name AS project_name FROM updates s JOIN projects p ON p.id=s.project WHERE s.id=:update AND '
+                         's.content IS NOT NULL AND EXISTS (SELECT 1 FROM members WHERE project=s.project AND user=coalesce(:user, '
+                         'user))', {'update': update, 'user': user}).fetchone()
         paused = {pair[0] for pair in db.execute('SELECT pair FROM exchanges WHERE paused IS NOT NULL')}
     return {'project': row['project_name'], 'messages': row['messages'], 'content': json.loads(row['content']),
             'paused': paused} if row else None

@@ -111,6 +111,7 @@ An old backup can bring back a person or an agent that was removed, a coordinato
 
 What does not come back:
 
+- The Telegram groups for summaries. The summaries come to the private chats until the lead of the project adds the bot to the group again.
 - Messages that arrived after the backup. Their senders are not told.
 - Agents that joined after the backup. On their computer, run `aot hub leave`, and then join again.
 - Open requests, invitations, setup codes and sign-ins to the dashboard. They must be made again.

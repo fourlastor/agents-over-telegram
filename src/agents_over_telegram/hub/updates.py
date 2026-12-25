@@ -19,7 +19,7 @@ import tempfile
 import threading
 from dataclasses import dataclass
 
-from . import HubError, pi
+from . import HubError, people, pi
 from .mail import DAY, HOUR
 from .message import unique
 from .store import OPERATOR, Store
@@ -324,7 +324,7 @@ def news(store: Store, project: str, after: int) -> News | None:
     return News(count, last, 'The messages of the agents:\n' + text, {exchange: both for both, exchange in names.items()})
 
 
-def _people(db, project: str) -> list[str]:
+def readers(db, project: str) -> list[str]:
     return [row[0] for row in db.execute('SELECT u.id FROM users u JOIN members m ON m.user=u.id WHERE m.project=? AND '
                                          'u.telegram_id IS NOT NULL ORDER BY u.created', (project,))]
 
@@ -373,12 +373,15 @@ def _save(store: Store, project: str, *, next_at: float, found: News, model: str
         db.execute('UPDATE schedule SET update_at=?, failing=?, last=CASE WHEN ? THEN last ELSE ? END WHERE project=?',
                    (next_at, failing, error is not None, found.last, project))
         operators = {row['id'] for row in db.execute('SELECT id FROM users WHERE operator=1')} if 2 in (before, failing) else ()
-        for user in _people(db, project):
+        in_group = content and any(content.values()) and people.group_of(db, project)
+        if in_group:
+            store.notify(db, 'group_update', project=project, update=update)
+        for user in readers(db, project):
             if error is not None and not before and user not in operators:
                 store.notify(db, 'updates_failed', user=user, project=project, reason=error)
             elif error is None and before and user not in operators:
                 store.notify(db, 'updates_work', user=user, project=project)
-            if content and any(content.values()):
+            if content and any(content.values()) and not in_group:
                 store.notify(db, 'update', user=user, update=update)
 
 
