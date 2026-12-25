@@ -242,7 +242,7 @@ def fetch(store: Store, caller: Caller, limit) -> dict:
                 'sender_name': sender['name'],
                 'key': {'public': encode(sender['public']), 'owner_kind': 'agent', 'owner': sender['agent'],
                         'belongs_to': None}})
-        return {'messages': answer, 'max_text': store.setting(db, 'max_text')}
+        return {'messages': answer, 'max_text': store.setting(db, 'max_text'), 'bot': store.bot_id}
 
 
 def _confirm(db, caller: Caller, name: str, state: str, now: float) -> str:

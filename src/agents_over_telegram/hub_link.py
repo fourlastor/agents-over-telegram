@@ -66,6 +66,9 @@ def _keep_limit(db, client_id, answer):
     if type(limit) is int and 0 < limit <= 1024 * 1024:
         db.execute('UPDATE hub_connections SET max_text=? WHERE client_id=? AND max_text IS NOT ?',
                    (limit, client_id, limit))
+    bot = answer.get('bot')
+    if type(bot) is int and bot > 0:  # An older hub does not send it.
+        db.execute('UPDATE hub_connections SET hub_bot=? WHERE client_id=? AND hub_bot IS NOT ?', (bot, client_id, bot))
 
 
 def _connection(db, client_id):

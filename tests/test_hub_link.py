@@ -9,6 +9,7 @@ from agents_over_telegram.core import Core, CoreError
 from agents_over_telegram.hub import HubError, identity, message
 from agents_over_telegram.hub_client import HubClient, HubRefused, HubUnavailable, check_url
 from agents_over_telegram.transport import FakeTransport
+from test_core import append, bind
 from fake_hub import LEASE, FakeHub, Refuse
 
 
@@ -392,3 +393,24 @@ def test_hub_addresses(url):
 def test_wrong_hub_addresses(url):
     with pytest.raises(HubError, match='invalid_hub_url'):
         check_url(url)
+
+
+def test_a_post_of_the_hubs_bot_in_a_group_wakes_nobody(hub, alice):
+    core, transport = alice.core, alice.core.transport
+    client, _ = bind(core, transport)  # Another agent of the same person, in a group with everybody allowed.
+    core.delivery_settings(client, auto_allow=True)
+
+    def post(text):
+        append(transport, text, sender=555, bot=True)
+        core.collect()
+        return [delivery['text'] for delivery in core.poll(client)['deliveries']]
+    alice.receive()  # The hub has no bot yet, or it is an older one.
+    assert post('any other bot') == ['any other bot']
+    hub.bot = 555
+    alice.receive()
+    # Also now that the bot is an allowed sender.
+    assert post('a summary') == []
+    assert core.history(client)['messages'][0]['context_reason'] == 'hub_summary'
+    append(transport, 'from a person', sender=202)
+    core.collect()
+    assert [delivery['text'] for delivery in core.poll(client)['deliveries']] == ['from a person']

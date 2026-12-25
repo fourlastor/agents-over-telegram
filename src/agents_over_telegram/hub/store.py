@@ -175,6 +175,7 @@ class Store:
         self.clock = clock
         # Called after a commit that may give an agent something to fetch.
         self.on_mail = lambda agent: None
+        self.bot_id = None  # The hub's bot sets it. Agents get it, so that its posts in a group do not wake them.
         self._mail: set[str] = set()
         self._lock = threading.RLock()
         self._connection = self._open()
@@ -706,7 +707,7 @@ class Store:
             db.execute('INSERT INTO sessions(id, agent, name, parent, created, seen) VALUES(?, ?, ?, ?, ?, ?) '
                        'ON CONFLICT(id) DO UPDATE SET name=excluded.name, seen=excluded.seen, ended=NULL',
                        (session, caller.agent, name, parent, now, now))
-            return {'session': session, 'max_text': self.setting(db, 'max_text')}
+            return {'session': session, 'max_text': self.setting(db, 'max_text'), 'bot': self.bot_id}
 
     def use_session(self, db, agent: str, session: str) -> None:
         if not db.execute('UPDATE sessions SET seen=? WHERE id=? AND agent=? AND ended IS NULL',

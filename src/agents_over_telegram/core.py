@@ -912,6 +912,9 @@ class Core:
             # The hub's own limit for the text of a message; NULL until it told us.
             if 'max_text' not in {row['name'] for row in db.execute('PRAGMA table_info(hub_connections)')}:
                 db.execute('ALTER TABLE hub_connections ADD COLUMN max_text INTEGER')
+            # The Telegram ID of the hub's own bot, as the hub told us. See _is_hub_bot.
+            if 'hub_bot' not in {row['name'] for row in db.execute('PRAGMA table_info(hub_connections)')}:
+                db.execute('ALTER TABLE hub_connections ADD COLUMN hub_bot INTEGER')
             # session_id is the session that writes. directory is the last list of agents, as JSON.
             for column, kind in (('session_id', 'TEXT'), ('directory', 'TEXT'), ('last_contact', 'REAL'),
                                  ('last_error', 'TEXT')):
@@ -2063,7 +2066,8 @@ class Core:
             self._unmatched(db, update_id, chat_id, 'unbound_destination', now)
             return
         allowed = db.execute('SELECT 1 FROM allowed_senders WHERE client_id=? AND sender_id=? AND is_bot=?', (binding['client_id'], sender_id, int(sender['is_bot']))).fetchone()
-        if not allowed:
+        hub_bot = self._is_hub_bot(db, sender)
+        if not allowed and not hub_bot:
             allowed = self._auto_allow(db, binding, sender, now)
         media_refused = []
         if attachments and not binding['accept_media']:
@@ -2074,7 +2078,7 @@ class Core:
             # instead of dropping it unseen. Only the media kinds are kept.
             media_refused = sorted({item['kind'] for item in attachments})
             attachments = []
-        if not allowed and not binding['capture_context']:
+        if not allowed and not hub_bot and not binding['capture_context']:
             self._unmatched(db, update_id, chat_id, 'sender_not_allowed', now)
             return
         if allowed and not sender['is_bot'] and sender_id == binding['owner_id'] and command_text.lower() == f'/pause@{account["username"]}'.lower() and kind == 'message':
@@ -2154,7 +2158,9 @@ class Core:
             db.execute('INSERT INTO conversations(id,window_reset_at) VALUES(?,?) '
                        'ON CONFLICT(id) DO UPDATE SET window_reset_at=excluded.window_reset_at',
                        (conversation, event_at))
-        if not allowed:
+        if hub_bot:
+            reason = 'hub_summary'
+        elif not allowed:
             reason = 'sender_not_allowed'
         elif binding['delivery_filter'] == 'addressed' and not edited_delivery and not payload['addressed']:
             reason = 'not_addressed'
@@ -2169,6 +2175,17 @@ class Core:
                 and not sender['is_bot'] and text.strip()):
             db.execute("INSERT OR IGNORE INTO judge_queue(inbox_id,client_id,status,created,updated) "
                        "VALUES(?,?,'queued',?,?)", (stored, binding['client_id'], now, now))
+
+    @staticmethod
+    def _is_hub_bot(db, sender):
+        """The bot of a hub that an agent of this state uses. It posts summaries of what the agents wrote.
+
+        They never wake an agent, also when the owner allowed the bot: each one
+        would cost a turn, and an answer leads to the next summary. This applies
+        to every agent here, because agents that share a group often share a state.
+        """
+        return sender['is_bot'] and db.execute('SELECT 1 FROM hub_connections WHERE connected=1 AND hub_bot=?',
+                                               (sender['id'],)).fetchone() is not None
 
     def _follows_up(self, db, client_id, msg, text, account, sender_id, chat_id, thread_id, update_id):
         """True when a person's message continues their own message to this agent.

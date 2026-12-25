@@ -80,6 +80,10 @@ def test_a_group_that_the_bot_is_in_already_can_be_linked(chat):
     assert answer['chat']['id'] == KIM and 'only the lead' in answer['text'] and labels(answer) == []
     [asked] = chat.write(OPERATOR, '/updates@Hub_Bot ', **place)
     assert asked['chat']['id'] == OPERATOR and asked['text'].startswith('You asked about the group "Old".')
+    chat.telegram.outcomes = ['rate_limit']
+    again = chat.press(OPERATOR, asked, 'project')
+    assert 'You asked about the group "Old".' in again['text']
+    asked = again if labels(again) else asked
     chat.press(OPERATOR, asked, 'project')
     assert group_of(chat) == {'chat': GROUP, 'title': 'Old'}
 
@@ -88,7 +92,8 @@ def test_a_group_where_the_bot_cannot_write_changes_nothing(chat):
     linked(chat)
     [asked] = member(chat, OPERATOR, 'member', group=-7, title='Other')
     chat.telegram.outcomes = ['reject']
-    assert 'Nothing was changed' in chat.press(OPERATOR, asked, 'project')['text']
+    answer = chat.press(OPERATOR, asked, 'project')['text']
+    assert 'Nothing was changed' in answer and '/updates@hub_bot' in answer
     assert group_of(chat) == {'chat': GROUP, 'title': 'Build team'}
 
 

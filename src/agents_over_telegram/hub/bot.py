@@ -136,6 +136,7 @@ class Bot:
     def __init__(self, store: Store, transport, *, bot_id: int, username: str):
         self.store, self.transport = store, transport
         self.bot_id, self.username = bot_id, username
+        store.bot_id = bot_id
         self.chooser = updates.Chooser(store)  # ``serve`` gives it the one of the dashboard.
         self.closing = threading.Event()
         self.failed_until: dict[int, float] = {}
@@ -257,7 +258,7 @@ class Bot:
         return Screen(
             f'{before}{start} Which project should send its summaries there?\n\nEverybody in the group can '
             'then read them, also people who are not in the project. The summaries stop coming to the private chats of the members. When an '
-            'exchange makes no progress, the owners of its agents still get a private message.', 'group', {'chat': chat, 'title': title},
+            'exchange makes no progress, the owners of its agents still get a private message.', 'group', {'chat': chat, 'title': title, 'added': added},
             [(project['name'], {'project': project['id'], 'name': project['name']}) for project in projects])
 
     def _on_group(self, user, details, project):
@@ -278,9 +279,10 @@ class Bot:
         except TransportError as error:
             people.set_group(self.store, project['project'], **before, by=user['id'])
             if not _is_final(error):
-                return self._ask_group(user, chat, title, 'Telegram did not answer, so nothing was changed. Please press the project again.\n\n')
-            return ('Nothing was changed, because I could not write in the group. Allow me to send messages there, then remove me from the '
-                    'group and add me again.')
+                return self._ask_group(user, chat, title, 'Telegram did not answer, so nothing was changed. Please press the project again.\n\n',
+                                       added=details['added'])
+            return ('Nothing was changed, because I could not write in the group. Allow me to send messages there. Then write '
+                    f'in the group: /updates@{self.username}')
         return f"The summaries of {project['name']} now go to the group \"{title}\". /updates can change that."
 
     def _moved(self, message: dict) -> None:

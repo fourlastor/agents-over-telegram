@@ -33,12 +33,12 @@ All fields are required unless marked "optional".
 | `/v1/enroll` | `public_key`, `name`, `project` (its name), then `code` or `introduction` | `request`, `status`, `fingerprint`, `expires` |
 | `/v1/enroll/status` | – | The same. When approved, also `agent`, `project`, `user` and `max_text` |
 | `/v1/enroll/withdraw` | – | The same as for `/v1/enroll` |
-| `/v1/sessions` | `session`, `name`, `parent` (optional) | `session`, `max_text` |
+| `/v1/sessions` | `session`, `name`, `parent` (optional) | `session`, `max_text`, `bot` |
 | `/v1/sessions/update` | `session`, then `name` or `end: true` | `session` |
 | `/v1/agents/list` | – | `host`, `project`, `agents`, `roles`, `people`, `unfinished` |
 | `/v1/messages` | The signed message, exactly as `message.create` returns it | `id`, `status`, `order` |
 | `/v1/messages/status` | `ids`, at most 100 | `messages`: `id`, `status`, `changed` |
-| `/v1/inbox/fetch` | `limit`, at most 20 | `messages`, `max_text` |
+| `/v1/inbox/fetch` | `limit`, at most 20 | `messages`, `max_text`, `bot`: the Telegram ID of the hub's bot, or null |
 | `/v1/inbox/confirm` | `messages`: `id` and `state` (`received` or `handled`), at most 100 | `messages`: `id` and `result` |
 | `/v1/inbox/wait` | `seconds`, at most 50 | `waiting`: true or false |
 
