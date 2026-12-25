@@ -96,7 +96,7 @@ def change_plan(store: Store, project: str = '', *, hours: int | None = None, mo
         raise HubError('invalid_setting')
     with store.tx() as db:
         if project:
-            found = db.execute('SELECT lead FROM projects WHERE id=?', (project,)).fetchone()
+            found = db.execute('SELECT lead FROM projects WHERE id=? AND id IN (SELECT project FROM members)', (project,)).fetchone()
             if found is None:
                 raise HubError('unknown_project')
         if by != OPERATOR and (not project or by != found['lead'] or model is not None or program is not None or path is not None):
@@ -280,6 +280,8 @@ def _people(db, project: str) -> list[str]:
 def _save(store: Store, project: str, *, next_at: float, found: News, content: dict | None = None, error: str | None = None) -> None:
     """The result, the next time, and what the bot must say, in one transaction."""
     with store.tx() as db:
+        if not db.execute('SELECT 1 FROM members WHERE project=?', (project,)).fetchone():
+            return  # The project was removed while the model was working.
         before = db.execute('SELECT failing FROM schedule WHERE project=?', (project,)).fetchone()['failing']
         update = db.execute('INSERT INTO updates(project, at, messages, error, content) VALUES(?, ?, ?, ?, ?)',
                             (project, store.clock(), found.count, error, json.dumps(content, ensure_ascii=False) if content else None)
@@ -333,7 +335,8 @@ class Watcher:
                 # After a restore no agent can connect, and an old role must not move before the operator has looked.
                 self.ready_at = now + SETTLE_SECONDS
                 return
-            for row in db.execute('SELECT id FROM projects WHERE id NOT IN (SELECT project FROM schedule)').fetchall():
+            for row in db.execute('SELECT id FROM projects WHERE id IN (SELECT project FROM members) AND '
+                                  'id NOT IN (SELECT project FROM schedule)').fetchall():
                 wait = now + (plan(db, row['id']).hours or DEFAULT_HOURS) * HOUR
                 db.execute('INSERT INTO schedule(project, check_at, update_at, last) VALUES(?, ?, ?, (SELECT coalesce(max(seq), 0) '
                            'FROM messages))', (row['id'], wait, wait))
@@ -364,6 +367,8 @@ class Watcher:
         # Before the model is asked, because each question costs money. When this cannot be saved, for example on a full
         # disk, nothing is asked. When only the result cannot be saved, the next question is not at once.
         with self.store.tx() as db:
+            if not db.execute('SELECT 1 FROM members WHERE project=?', (project,)).fetchone():
+                return  # Removed after its messages were read. The model must not get them.
             db.execute('UPDATE schedule SET update_at=? WHERE project=?',
                        (next_at if found is None else self.store.clock() + RETRY_SECONDS, project))
         if found is None:

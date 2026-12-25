@@ -197,7 +197,7 @@ def _updates(args, store) -> dict:
     from . import updates
     try:
         with store.tx() as db:
-            projects = {row['name']: row['id'] for row in db.execute('SELECT id, name FROM projects ORDER BY name')}
+            projects = {row['name']: row['id'] for row in db.execute('SELECT id, name FROM projects WHERE id IN (SELECT project FROM members) ORDER BY name')}
             current = updates.plan(db, projects.get(args.project, ''))
         if args.project is not None and args.project not in projects:
             raise HubError('unknown_project')

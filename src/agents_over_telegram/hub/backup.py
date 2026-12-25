@@ -195,7 +195,8 @@ def _set_aside(directory: Path, current: Path, now: float) -> Path | None:
 
 
 _IMPORTANT = ('agent_removed', 'exchange_paused', 'exchange_resumed', 'role_changed', 'role_ended', 'role_moved',
-              'agent_approved', 'user_added', 'operator_added', 'member_added', 'member_removed', 'project_added', 'setting_changed')
+              'agent_approved', 'user_added', 'operator_added', 'member_added', 'member_removed', 'project_added', 'project_removed',
+              'setting_changed')
 
 
 def _changes_since(current: Path, copy) -> list[dict] | None:

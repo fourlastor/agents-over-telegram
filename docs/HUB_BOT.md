@@ -31,6 +31,8 @@ A project decides who sees what:
 
 An operator creates a project with `/project NAME`. The name has only lowercase letters, digits and hyphens.
 
+To remove a project that you lead, write `/project` without a name and press the project's button. The bot asks once more. Then all agents, people and messages of the project are removed at once, and its name is free again. This cannot be undone. Backups keep the messages for up to 7 more days.
+
 ## Remove a person from a project
 
 An operator who is in the project writes `/people` and presses the person's button. The bot asks once more, and then:
@@ -61,6 +63,7 @@ Only the owner's linked account can approve a request. An operator cannot do it 
 | `/dashboard` | Get a link to the [dashboard](HUB_DASHBOARD.md) |
 | `/invite NAME` | Invite a person (operators only) |
 | `/project NAME` | Create a project, which you then lead (operators only) |
+| `/project` | Show your projects, or remove one that you lead (operators only) |
 | `/people` | Show who is in your projects, or remove a person from one (operators only) |
 | `/help` | Show the commands |
 

@@ -589,7 +589,7 @@ class _Visit:
                          tag('p', 'No summaries yet.', class_='panel empty'),
                          tag('p', 'An AI model writes the summaries, and they can be wrong. ', {0: 'They are turned off.'}.get(
                              plan.hours, f"They come every {count(plan.hours, 'hour')}, when there are new messages.")
-                             if plan.model else 'The operator has not chosen a model yet.', class_='note'),
+                             if plan.model else "There is no model yet. The operator chooses one on the hub's computer, with: aot hub updates --model PROVIDER/MODEL", class_='note'),
                          project=found, tab='Summaries')
 
     def message(self, name: str) -> bytes:

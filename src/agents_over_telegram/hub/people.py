@@ -197,6 +197,14 @@ def members_of(store: Store, project: str) -> list[dict]:
                                       'u.id', (project,))]
 
 
+def size_of(store: Store, project: str) -> tuple[int, int, int]:
+    """How many people, agents and messages a project has."""
+    with store.tx() as db:
+        return tuple(db.execute('SELECT (SELECT count(*) FROM members WHERE project=:p), (SELECT count(*) FROM agents WHERE '
+                                'project=:p AND removed IS NULL), (SELECT count(*) FROM messages WHERE project=:p)',
+                                {'p': project}).fetchone())
+
+
 def agents_of(store: Store, user: str, project: str | None = None) -> list[dict]:
     with store.tx() as db:
         online = store.clock() - ONLINE_SECONDS

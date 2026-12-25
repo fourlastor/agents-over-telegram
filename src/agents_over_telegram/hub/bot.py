@@ -32,7 +32,7 @@ COMMANDS = {
     'updates': 'Choose how often a summary comes',
     'dashboard': 'Open the dashboard in a browser',
     'invite': 'Invite a person (operators only)',
-    'project': 'Create a project (operators only)',
+    'project': 'Create or remove a project (operators only)',
     'people': 'Show who is in a project, or remove a person (operators only)',
     'help': 'What this bot can do',
 }
@@ -279,7 +279,8 @@ class Bot:
             return
         if found['joined']:
             self.show(chat, f"Your account is linked as {found['name']}. You are an operator of this hub, and the project is "
-                            f"{found['project']}.\n\n" + self._help(operator=True))
+                            f"{found['project']}.\n\n" + self._help(operator=True)
+                            + "\n\nSummaries need an AI model. Choose one on the hub's computer, with: aot hub updates --model PROVIDER/MODEL")
             return
         self.show(chat, 'Thank you. The operator of the hub must confirm your account now. You will get a message here.')
 
@@ -313,6 +314,8 @@ class Bot:
             return [*map(self._invitation, people.opened_invitations(self.store, by=user['id'])),
                     'Write the name of the person after the command, for example: /invite Kim']
         projects = people.projects_of(self.store, user['id'])
+        if not projects:
+            return ['You are not in a project yet. Use /project to create one.']
         if len(projects) == 1:
             return [self._on_invite(user, {'name': name}, projects[0]['name'])]
         return [Screen(f'Which project should {name[:100]} join?', 'invite', {'name': name},
@@ -329,9 +332,11 @@ class Bot:
         if not user['operator']:
             raise HubError('not_allowed')
         if not name:
-            mine = [project['name'] for project in people.projects_of(self.store, user['id'])]
-            return [f"Your projects: {', '.join(mine) or 'none'}.\n\nTo create one, write its name after the command, for "
-                    'example: /project website']
+            mine = people.projects_of(self.store, user['id'])
+            return [Screen(f"Your projects: {_listed([project['name'] for project in mine])}.\n\nTo create one, write its name "
+                           'after the command, for example: /project website', 'project', {},
+                           [(f"Remove {project['name']}", {'project': project['id'], 'name': project['name']})
+                            for project in mine if project['lead']])]
         try:
             self.store.add_project(name, user['id'], by=user['id'])
         except HubError as error:
@@ -342,6 +347,21 @@ class Bot:
             return [problem]
         return [f'The project {name} is ready, and you lead it. Nobody else is in it yet. Use /invite to add a person, also '
                 'one who already uses this hub.']
+
+    def _on_project(self, user, _details, project):
+        if project['project'] not in [mine['id'] for mine in people.projects_of(self.store, user['id']) if mine['lead']]:
+            raise HubError('unknown_project')
+        members, agents, messages = people.size_of(self.store, project['project'])
+        return Screen(f"Remove the project {project['name']}?\n\nPeople, with you: {members}\nAgents: {agents}\nMessages: "
+                      f'{messages}\n\nAll its agents and messages are removed at once, and nobody can open it any more. This '
+                      'cannot be undone, and no other agent can get the names of these agents. Backups keep the messages for up '
+                      'to 7 more days.', 'remove_project', project, [(f"Remove {project['name']}", True), ('Cancel', False)])
+
+    def _on_remove_project(self, user, details, remove):
+        if not remove:
+            return f"The project {details['name']} was not removed."
+        agents = self.store.remove_project(details['project'], by=user['id'])
+        return f"The project {details['name']} was removed. Removed agents: {_listed(agents)}."
 
     def _do_people(self, user, _rest):
         if not user['operator']:
@@ -541,7 +561,7 @@ class Bot:
             with self.store.tx() as db:
                 plan = updates.plan(db, project['id'])
             lines.append(f"{project['name']}: {_every(plan.hours)}"
-                         + ('' if plan.model else '. It does not work yet, because the operator has not chosen a model'))
+                         + ('' if plan.model else '. It does not work yet, because the operator has not chosen an AI model on the hub\'s computer'))
             if project['lead']:
                 buttons.append((f"Change: {project['name']}", {'project': project['id'], 'name': project['name']}))
         return [Screen('A summary of what your agents wrote to each other. Nothing comes when they wrote nothing.\n\n'
