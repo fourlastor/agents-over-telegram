@@ -18,7 +18,7 @@ import tempfile
 import threading
 from dataclasses import dataclass
 
-from . import HubError
+from . import HubError, pi
 from .mail import DAY, HOUR
 from .message import unique
 from .store import OPERATOR, Store
@@ -87,24 +87,38 @@ def plan(db, project: str) -> Plan:
     return Plan(DEFAULT_HOURS if hours is None else hours, value('model'), value('program'), value('path'))
 
 
+def _is_model(name: str) -> bool:
+    return re.fullmatch(r'[A-Za-z0-9][\w./:@+-]{0,199}', name, re.ASCII) is not None
+
+
 def change_plan(store: Store, project: str = '', *, hours: int | None = None, model: str | None = None,
-                program: str | None = None, path: str | None = None, by: str = OPERATOR) -> None:
-    """``project`` is '' for the defaults. Only the lead can change how often updates come, and nothing else."""
+                program: str | None = None, path: str | None = None, clear: tuple = (),
+                by: str = OPERATOR) -> None:
+    """``project`` is '' for the defaults. A lead who is no operator can only change how often updates come.
+
+    ``clear`` has 'hours' or 'model', for a project that follows the defaults again.
+    """
     if hours is not None and (type(hours) is not int or not 0 <= hours <= 168):
         raise HubError('invalid_setting')
-    if model is not None and not re.fullmatch(r'[A-Za-z0-9][\w./:@+-]{0,199}', model, re.ASCII):
+    if model is not None and not _is_model(model):
         raise HubError('invalid_setting')
     with store.tx() as db:
         if project:
-            found = db.execute('SELECT lead FROM projects WHERE id=? AND id IN (SELECT project FROM members)', (project,)).fetchone()
+            found = db.execute('SELECT name, lead FROM projects WHERE id=? AND id IN (SELECT project FROM members)', (project,)).fetchone()
             if found is None:
                 raise HubError('unknown_project')
-        if by != OPERATOR and (not project or by != found['lead'] or model is not None or program is not None or path is not None):
-            raise HubError('not_allowed')
+        if by != OPERATOR and not (store.may_manage(db, by, found['name']) if project else store.runs_hub(db, by)):
+            if not project or by != found['lead'] or 'model' in clear or (model, program, path) != (None, None, None):
+                raise HubError('not_allowed')
+        if 'hours' in clear:
+            db.execute('UPDATE watcher SET hours=NULL WHERE project=?', (project,))
+        if 'model' in clear:
+            db.execute('UPDATE watcher SET model=NULL, program=NULL, path=NULL WHERE project=?', (project,))
         db.execute('INSERT INTO watcher(project, hours, model, program, path) VALUES(?, ?, ?, ?, ?) ON CONFLICT(project) DO UPDATE SET '
                    'hours=coalesce(excluded.hours, hours), model=coalesce(excluded.model, model), '
                    'program=coalesce(excluded.program, program), path=coalesce(excluded.path, path)',
                    (project, hours, model, program, path))
+        hours = plan(db, project).hours if 'hours' in clear else hours
         if hours:
             db.execute("UPDATE schedule SET update_at=min(update_at, :next), check_at=min(check_at, :next) WHERE :project='' OR "
                        'project=:project', {'next': store.clock() + hours * HOUR, 'project': project})
@@ -144,7 +158,7 @@ class Model:
                     # The messages go through a pipe, because every user of the computer can see arguments.
                     process = self._process = subprocess.Popen(
                         [program, *self.OPTIONS, '--model', model, '--system-prompt', SYSTEM], cwd=empty,
-                        env={**os.environ, **({'PATH': path} if path else {})}, stdin=subprocess.PIPE,
+                        env=pi.environment(program, path), stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE, stderr=self._errors, start_new_session=os.name != 'nt')
                 except OSError:
                     raise HubError('model_not_started') from None
@@ -386,10 +400,97 @@ class Watcher:
             _save(self.store, project, next_at=next_at, found=found, content=content)
 
 
-def test_model(program: str, model: str) -> dict:
+def test_model(program: str, model: str, path: str | None = None, asker: Model | None = None) -> dict:
     """Ask for an update about two made-up messages, so that the operator sees at once whether it works."""
     text = json.dumps({'project': 'example', 'older_messages_left_out': 0, 'messages_in_24_hours': {'E1': 2}, 'messages': [
         {'exchange': 'E1', 'from': 'builder', 'to': 'reviewer', 'minutes_ago': 9, 'text': 'The login page is finished.'},
         {'exchange': 'E1', 'from': 'reviewer', 'to': 'builder', 'minutes_ago': 3,
          'text': 'It works. The owner must still choose the color of the button.'}]})
-    return read_answer(Model(show_errors=True).ask(program, model, 'The messages of the agents:\n' + text), {'E1': 'example'})
+    return read_answer((asker or Model(show_errors=True)).ask(program, model, 'The messages of the agents:\n' + text, path),
+                       {'E1': 'example'})
+
+
+class Chooser:
+    """Lets an operator choose the model in the bot or on the dashboard. It is saved only after a test, as in the terminal."""
+
+    LIST_SECONDS, KEEP_SECONDS = 20, 300
+
+    def __init__(self, store: Store, model=None):
+        self.store, self.model = store, model or Model()
+        self.pi = pi.Pi(store)
+        self.testing: dict | None = None
+        self.failed: dict[str, dict] = {}  # The last failed test of each project, until the next one.
+        self._lock, self._listing = threading.Lock(), threading.Lock()
+        self._models: tuple[float, tuple, list[str]] | None = None
+        self._thread: threading.Thread | None = None
+
+    def _program(self, project: str = '') -> tuple[str, str | None]:
+        with self.store.tx() as db:
+            current = plan(db, project)
+        return self.pi.program or find_program(current.program), current.path
+
+    def models(self) -> list[str]:
+        """What Pi offers without extensions. Empty when Pi is not signed in to a provider."""
+        with self._listing:
+            now = self.store.clock()
+            program, path = self._program()
+            source = program, self.pi.state().get('sha256'), tuple(self.pi.signed_in())
+            if self._models and 0 <= now - self._models[0] < self.KEEP_SECONDS and self._models[1] == source and self._models[2]:
+                return self._models[2]
+            try:
+                answer = subprocess.run([program, '--no-extensions', '--list-models'], stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=self.LIST_SECONDS,
+                                        env=pi.environment(program, path), check=True).stdout
+            except (OSError, subprocess.SubprocessError):
+                raise HubError('pi_not_working') from None
+            rows = [line.split() for line in answer.decode('utf-8', 'replace').splitlines()]
+            # The table starts with its titles. Without a sign-in there is only a text.
+            start = next((number for number, row in enumerate(rows) if row[:2] == ['provider', 'model']), len(rows))
+            found = [f'{row[0]}/{row[1]}' for row in rows[start + 1:] if len(row) >= 2]
+            self._models = now, source, [name for name in found if _is_model(name)]
+            return self._models[2]
+
+    def choose(self, project: str, model: str, *, by: str) -> None:
+        """Start the test. The result comes to the operator in Telegram, and is on the dashboard."""
+        if not _is_model(model):
+            raise HubError('invalid_setting')
+        with self.store.tx() as db:
+            found = db.execute('SELECT name FROM projects WHERE id=?', (project,)).fetchone()
+            if not (self.store.may_manage(db, by, found['name']) if found else not project and self.store.runs_hub(db, by)):
+                raise HubError('not_allowed')
+        program, path = self._program(project)
+        with self._lock:
+            if self.testing:
+                raise HubError('test_is_running')
+            self.testing = {'project': project, 'model': model}
+            self.failed.pop(project, None)
+            self._thread = threading.Thread(target=self._test, args=(project, model, program, path or os.environ.get('PATH'), by),
+                                            name='aot-hub-model-test', daemon=True)
+            self._thread.start()
+
+    def _test(self, project, model, program, path, by):
+        error = None
+        try:
+            test_model(program, model, path, self.model)
+            change_plan(self.store, project, model=model, program=program, path=path, by=by)
+        except Exception as problem:
+            error = getattr(problem, 'code', None) or 'unexpected'
+            LOG.warning('the test of a model failed: %s', error)
+        try:
+            with self.store.tx() as db:
+                self.store.notify(db, 'model_tested', user=by, project=project, model=model, error=error)
+        except Exception as problem:
+            LOG.error('the result of a model test was not stored: %s', getattr(problem, 'code', type(problem).__name__))
+        with self._lock:
+            if error:
+                self.failed[project] = {'model': model, 'error': error}
+            self.testing = None
+
+    def start(self) -> None:
+        self.pi.start()
+
+    def stop(self) -> None:
+        self.model.close()
+        self.pi.stop()
+        if self._thread:
+            self._thread.join(5)

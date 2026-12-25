@@ -429,9 +429,9 @@ def test_a_lead_removes_a_project_with_everything_in_it(chat):
 
     [mine] = chat.write(OPERATOR, '/project')
     [plans] = chat.write(OPERATOR, '/updates')
-    assert labels(mine) == ['Remove project', 'Remove website']
+    assert labels(mine) == ['project', 'website']
     [again] = chat.write(OPERATOR, '/project')
-    sure = chat.press(OPERATOR, mine, 'Remove project')
+    sure = chat.press(OPERATOR, chat.press(OPERATOR, mine, 'project'), 'Remove the project')
     assert 'People, with you: 2\nAgents: 3\nMessages: 1\n' in sure['text']
     assert code(chat.store.remove_project, project, by=kim) == 'not_allowed'
     assert chat.press(OPERATOR, sure, 'Remove project')['text'] == 'The project project was removed. Removed agents: his, one, two.'
@@ -447,7 +447,7 @@ def test_a_lead_removes_a_project_with_everything_in_it(chat):
             assert db.execute(f'SELECT count(*) FROM {table}').fetchone()[0] == count, table
         assert db.execute('PRAGMA foreign_key_check').fetchall() == []
     # Old buttons, links and agents do nothing.
-    assert 'no longer exists' in chat.press(OPERATOR, again, 'Remove project')['text']
+    assert 'no longer exists' in chat.press(OPERATOR, again, 'project')['text']
     hours = chat.press(OPERATOR, plans, 'Change: project')
     assert 'no longer exists' in chat.press(OPERATOR, hours, labels(hours)[0])['text']
     assert 'not valid' in chat.write(STRANGER, f'/start {link}')[0]['text']

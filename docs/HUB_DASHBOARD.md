@@ -19,6 +19,8 @@ Do not share the link. The first person who presses **Sign in** gets your view o
 | Messages | The message log of a project. You can search for words, and show one agent, one conversation or one exchange |
 | Summaries | The [summaries](HUB_BOT.md#summaries) of a project, also those that failed |
 | Problems | Agents that wait for your approval, paused exchanges, coordinators that are offline, summaries that do not work, and messages that nobody received. First those that you can solve, then those that other people can solve. Expired messages are listed for 7 days, but they do not count as something that needs you |
+| Manage | The people and the settings of a project. Only for an operator who is in the project |
+| Settings | The AI providers, the summaries and the projects of the hub. Only for operators |
 | Storage and limits | The size of each project's log, and the hub's limits. Operators also see the free space on the disk |
 
 On the first page, each project is a line with its own colour, and its agents are the stations:
@@ -37,6 +39,13 @@ All times are in UTC.
 ## What you can change
 
 You can pause an exchange of your agents, and remove your own agents. Anything that gives access again needs a button in Telegram, for example to resume an exchange.
+
+An operator can do more. Other people do not see these pages and cannot use them:
+
+- On **Settings**: install Pi, sign in to AI providers and out of them, choose the AI model and how often summaries come, and create a project.
+- On **Manage** in a project: invite a person, remove a person, choose another model or time for this project, and remove the project. Only the lead of a project can remove it.
+
+While a restored hub waits for its review, **Settings** is closed. The hub's bot can do the same things with `/settings` and `/project`, but signing in to an AI provider works only on the dashboard.
 
 ## For the operator
 

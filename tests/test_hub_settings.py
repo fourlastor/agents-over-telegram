@@ -1,0 +1,275 @@
+"""Settings, projects and Pi: only for the operator, in the bot and on the dashboard."""
+import hashlib
+import io
+import json
+import os
+import re
+import stat
+import sys
+import tarfile
+import time
+
+import pytest
+
+from agents_over_telegram.hub import people, pi, updates
+from test_hub_bot import KIM, OPERATOR, chat, labels, new  # noqa: F401
+from test_hub_dashboard import Browser, web  # noqa: F401
+from test_hub_store import close_stores, code, confirm, coordinators, hub, join, send  # noqa: F401
+from test_hub_updates import EMPTY, FakeModel
+
+needs_scripts = pytest.mark.skipif(os.name == 'nt', reason='a script with #! does not start on Windows')
+FAKE = f'''#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+home = Path(os.environ['PI_CODING_AGENT_DIR'])
+auth = home / 'auth.json'
+known = json.loads(auth.read_text()) if auth.exists() else {{}}
+words = sys.argv[1:]
+if words == ['--version']:
+    print('VERSION')
+elif words[:2] == ['auth', 'login']:
+    if words[2] == 'unknown-provider-name':
+        sys.exit(print('Providers: google, openai-codex', file=sys.stderr) or 1)
+    if '--api-key' in words:
+        value = {{'type': 'api_key', 'key': input('Enter API key: ')}}
+    else:
+        print('Open \\x1b[1mhttps://example.com/device?a=1\\x1b[0m and enter code: AB-CD', flush=True)
+        value = {{'type': 'oauth', 'access': input('Paste the address: ')}}
+    auth.write_text(json.dumps({{**known, words[2]: value}}))
+    print('Saved.')
+elif words[:2] == ['auth', 'logout']:
+    known.pop(words[2])
+    auth.write_text(json.dumps(known))
+elif '--list-models' in words:
+    if not known:
+        print('No models available. Use /login to log into a provider')
+    else:
+        print('provider  model   context  max-out  thinking  images')
+        for name in known:
+            print(name, 'small', '1M', '1K', 'yes', 'no')
+'''
+
+
+def eventually(check, seconds=10):
+    end = time.monotonic() + seconds
+    while not (found := check()):
+        assert time.monotonic() < end
+        time.sleep(0.02)
+    return found
+
+
+def archive(version='1.0.0', *, name='pi/pi', extra=None):
+    data, body = io.BytesIO(), FAKE.replace('VERSION', version).encode()
+    with tarfile.open(fileobj=data, mode='w:gz') as tar:
+        member = tarfile.TarInfo(name)
+        member.size, member.mode = len(body), 0o755
+        tar.addfile(member, io.BytesIO(body))
+        if extra:
+            tar.addfile(extra)
+    return data.getvalue()
+
+
+@pytest.fixture
+def release(monkeypatch):
+    """The releases of Pi, without the internet."""
+    files = {}
+
+    def publish(content, digest=None):
+        files['pi-linux-x64.tar.gz'] = content
+        files['SHA256SUMS'] = f"{digest or hashlib.sha256(content).hexdigest()}  pi-linux-x64.tar.gz\n".encode()
+
+    def download(name, target):
+        target.write(files[name])
+        return hashlib.sha256(files[name]).hexdigest()
+    monkeypatch.setattr(pi, '_asset', lambda: 'pi-linux-x64.tar.gz')
+    monkeypatch.setattr(pi, '_download', download)
+    publish(archive())
+    return publish
+
+
+@pytest.fixture
+def operator(web, coordinators):
+    with web.world.store.tx() as db:
+        db.execute('UPDATE users SET operator=1 WHERE id=?', (web.world.anna,))
+    web.app.dashboard.bot = 'hub_bot'
+    web.app.dashboard.chooser.model = FakeModel()
+    browser = Browser(web, web.world.anna)
+    browser.chooser, browser.world = web.app.dashboard.chooser, web.world
+    yield browser
+    browser.chooser.stop()
+
+
+# Who may do it
+
+CHANGES = [('/settings', {'hours': '3'}), ('/project-new', {'name': 'mine'}), ('/pi-install', {}), ('/pi-sign-in', {'provider': 'google'}),
+           ('/pi-answer', {'answer': 'x'}), ('/pi-sign-out', {'provider': 'google'}), ('/pi-cancel', {})]
+
+
+def test_only_an_operator_sees_and_uses_the_settings(web, hub, operator):
+    bruno, project = Browser(web, hub.bruno), hub.project
+    for page in ('/settings', '/settings/sign-in', f'/project/{project}/manage', f'/project/{project}/remove',
+                 f'/project/{project}/remove-person/{hub.bruno}'):
+        bruno.get('/dashboard' + page, 404)
+    assert '/dashboard/settings' not in bruno.get('/dashboard') and '/manage' not in bruno.get(f'/dashboard/project/{project}')
+    token = bruno.token()
+    for path, fields in [*CHANGES, ('/settings', {'project': project, 'hours': '3'}), ('/project-remove', {'project': project}),
+                         ('/person-remove', {'project': project, 'user': hub.anna}), ('/invite', {'project': project, 'name': 'Eve'})]:
+        assert bruno.post('/dashboard' + path, token=token, **fields).status == 404, path
+    # An operator needs a form of the own visit, from the same address.
+    for path, fields in CHANGES:
+        assert operator.post('/dashboard' + path, token=token, **fields).status == 403
+        assert operator.post('/dashboard' + path, origin='https://example.com', token=operator.token(), **fields).status == 403
+        assert Browser(web).post('/dashboard' + path, token=token, **fields).status == 401
+    assert '/dashboard/settings' in operator.get('/dashboard') and '/manage' in operator.get(f'/dashboard/project/{project}')
+    with hub.store.tx() as db:
+        assert db.execute('SELECT count(*) FROM watcher').fetchone()[0] == 0
+    # An operator who is not in a project, and everybody during a review.
+    other = hub.store.add_project('other', hub.bruno)
+    operator.get(f'/dashboard/project/{other}/manage', 404)
+    assert operator.post('/dashboard/project-remove', token=operator.token(), project=other).status == 404
+    token = operator.token()
+    with hub.store.tx() as db:
+        db.execute('UPDATE hub SET review=1')
+    assert operator.post('/dashboard/settings', token=token, hours='3').status == 404
+
+
+# Projects on the dashboard
+
+def test_projects_and_people_on_the_dashboard(web, hub, operator):
+    token = operator.token()
+    made = operator.post('/dashboard/project-new', token=token, name='website')
+    place = made.getheader('location')
+    assert made.status == 303 and 'is ready' in operator.get(place)
+    assert operator.post('/dashboard/project-new', token=token, name='website').status == 409
+    assert operator.post('/dashboard/project-new', token=token, name='My Site').status == 400
+    invited = operator.post('/dashboard/invite', token=token, project=hub.project, name='Eve <b>')
+    link = re.search(r'https://t\.me/hub_bot\?start=([\w-]+)', invited.text).group(1)
+    assert invited.status == 200 and 'Eve &lt;b&gt;' in invited.text and '<b>' not in invited.text.partition('Invitation for')[2][:20]
+    assert people.open_invitation(hub.store, link, 99, 'Telegram ID: 99')['joined'] is False
+    manage = operator.get(f'/dashboard/project/{hub.project}/manage')
+    assert f'/remove-person/{hub.bruno}' in manage and f'/remove-person/{hub.anna}' not in manage
+    assert 'Remove Bruno from' in operator.get(f'/dashboard/project/{hub.project}/remove-person/{hub.bruno}')
+    assert operator.post('/dashboard/person-remove', token=token, project=hub.project, user=hub.bruno).status == 303
+    assert [person['id'] for person in people.members_of(hub.store, hub.project)] == [hub.anna]
+    assert 'cannot be undone' in operator.get(f'/dashboard/project/{hub.project}/remove')
+    assert operator.post('/dashboard/project-remove', token=token, project=hub.project).getheader('location') == '/dashboard?done=project'
+    operator.get(f'/dashboard/project/{hub.project}', 404)
+
+
+# The model and the time
+
+def test_the_model_is_tested_and_then_saved(operator, hub):
+    chooser, token = operator.chooser, operator.token()
+    chooser.models = lambda: ['google/small', 'google/large']
+    chooser._program = lambda project='': (sys.executable, None)
+    assert 'value="google/large"' in operator.get('/dashboard/settings')
+
+    def plan(project=''):
+        with hub.store.tx() as db:
+            return updates.plan(db, project)
+    save = lambda **fields: operator.post('/dashboard/settings', token=token, **fields)  # noqa: E731
+    assert save(model='google/small', hours='3').getheader('location') == '/dashboard/settings?done=testing'
+    eventually(lambda: chooser.testing is None)
+    assert (plan().model, plan().hours) == ('google/small', 3) and plan().program == sys.executable
+    # A project with its own model, and back to the one of the hub.
+    assert save(project=hub.project, model='google/large', hours='').status == 303
+    eventually(lambda: chooser.testing is None)
+    assert (plan(hub.project).model, plan(hub.project).hours, plan().model) == ('google/large', 3, 'google/small')
+    assert save(project=hub.project, model='', hours='24').getheader('location').endswith('/manage?done=saved')
+    assert (plan(hub.project).model, plan(hub.project).hours) == ('google/small', 24)
+    # A model that does not work is not saved.
+    chooser.model.answer = 'nonsense'
+    save(model='google/large', hours='3')
+    eventually(lambda: chooser.testing is None)
+    assert plan().model == 'google/small' and 'google/large was not saved' in operator.get('/dashboard/settings')
+    told = [(notice['model'], notice['error']) for notice in hub.store.notices() if notice['kind'] == 'model_tested']
+    assert told == [('google/small', None), ('google/large', None), ('google/large', 'model_answer_invalid')]
+    for bad in ({'model': '--api-key', 'hours': '3'}, {'hours': '-1'}, {'hours': '999'}, {'hours': 'x'}, {'hours': ''}):
+        assert save(**bad).status == 400
+
+
+def test_settings_in_the_bot(chat, release):
+    chat.bot.chooser.model = FakeModel()
+    assert chat.write(KIM, '/settings')[0]['text'] == 'You may not do this.'
+    chat.bot.chooser.models = lambda: ['google/small', 'zai/glm']
+    chat.bot.chooser._program = lambda project='': (sys.executable, None)
+    [settings] = chat.write(OPERATOR, '/settings')
+    assert 'none yet' in settings['text'] and 'Install Pi' in labels(settings)
+    provider = chat.press(OPERATOR, settings, 'Choose the AI model')
+    assert labels(provider) == ['google', 'zai']
+    chat.press(OPERATOR, chat.press(OPERATOR, provider, 'google'), 'small')
+    eventually(lambda: chat.bot.chooser.testing is None)
+    assert 'google/small works' in chat.tell()[0]['text']
+    [settings] = chat.write(OPERATOR, '/settings')
+    assert 'google/small' in settings['text']
+    assert 'once a day' in chat.press(OPERATOR, chat.press(OPERATOR, settings, 'How often summaries come'), 'Once a day')['text']
+    [mine] = chat.write(OPERATOR, '/project')
+    manage = chat.press(OPERATOR, mine, 'project')
+    assert labels(manage) == ['Choose the AI model', 'How often summaries come', 'People', 'Remove the project']
+    hours = chat.press(OPERATOR, manage, 'How often summaries come')
+    # Old buttons of a person who is no operator any more.
+    with chat.store.tx() as db:
+        db.execute('UPDATE users SET operator=0')
+    assert 'Nothing was changed' in chat.press(OPERATOR, hours, 'Never')['text']
+
+
+# Pi
+
+@needs_scripts
+def test_pi_is_installed_updated_and_kept_when_a_new_one_is_damaged(hub, release):
+    manager = pi.Pi(hub.store)
+    assert manager.program is None and manager.update() is True
+    program = manager.program
+    assert manager.state()['version'] == '1.0.0' and manager.providers() == ['google', 'openai-codex'] and manager.update() is False
+    assert stat.S_IMODE((manager.root / 'agent').stat().st_mode) == 0o700
+    release(archive('1.1.0'))
+    assert manager.update() is True and manager.program == program and manager.state()['version'] == '1.1.0'
+    release(archive('1.2.0'))
+    manager.update()
+    assert len(list(manager.root.glob('version-*'))) == 2 and not list(manager.root.glob('new-*'))
+    link = tarfile.TarInfo('pi/link')
+    link.type, link.linkname = tarfile.SYMTYPE, '/etc/passwd'
+    release(archive('1.3.0'), digest='0' * 64)
+    assert code(manager.update) == 'pi_download_damaged'
+    for content in (archive('1.3.0', extra=link), archive('1.3.0', name='../pi'), b'no archive'):
+        release(content)
+        assert code(manager.update) == 'pi_download_damaged'
+    release(archive('not a version'))
+    assert code(manager.update) == 'pi_not_working'
+    assert manager.state()['version'] == '1.2.0' and not (manager.root.parent / 'pi' / 'new-').exists()
+
+
+@needs_scripts
+def test_install_pi_and_sign_in_on_the_dashboard(operator, hub, release):
+    chooser, token = operator.chooser, operator.token()
+    post = lambda path, **fields: operator.post('/dashboard' + path, token=token, **fields)  # noqa: E731
+    assert 'Install Pi' in operator.get('/dashboard/settings')
+    assert post('/pi-install').status == 303
+    eventually(lambda: not chooser.pi.working)
+    [told] = [notice for notice in hub.store.notices() if notice['kind'] == 'pi_installed']
+    assert (told['version'], told['error']) == ('1.0.0', None)
+    page = operator.get('/dashboard/settings')
+    assert 'not signed in to a provider' in page and 'value="openai-codex"' in page and 'first add an AI provider' in page
+    # With a key. It is never shown again, and never starts a command.
+    assert post('/pi-sign-in', provider='nobody', how='key').status == 404
+    assert post('/pi-sign-in', provider='google', how='key').getheader('location') == '/dashboard/settings/sign-in'
+    assert 'Enter API key' in operator.get('/dashboard/settings/sign-in')
+    assert post('/pi-answer', answer='!touch /tmp/x').status == 400
+    post('/pi-answer', answer='secret-key-123')
+    eventually(lambda: chooser.pi.sign_in.ended is not None)
+    page = operator.get('/dashboard/settings/sign-in')
+    assert 'is signed in now' in page and 'secret-key-123' not in page
+    page = operator.get('/dashboard/settings')
+    assert 'value="google/small"' in page and 'secret-key-123' not in page
+    # With an account.
+    post('/pi-sign-in', provider='openai-codex', how='account')
+    page = operator.get('/dashboard/settings/sign-in')
+    assert 'href="https://example.com/device?a=1"' in page and 'AB-CD' in page and '\x1b' not in page
+    first = chooser.pi.sign_in
+    post('/pi-cancel')
+    eventually(lambda: first.ended is not None)
+    operator.get('/dashboard/settings/sign-in', 404)
+    assert chooser.pi.signed_in() == {'google': 'key'}
+    assert post('/pi-sign-out', provider='google').status == 303 and chooser.pi.signed_in() == {}
+    assert json.loads((chooser.pi.root / 'agent' / 'auth.json').read_text()) == {}
+    assert EMPTY  # The model itself is tested above.
