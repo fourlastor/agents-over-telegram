@@ -387,7 +387,10 @@ class Store:
                                 (project, user)).fetchall()
             for agent in agents:
                 self._remove_agent(db, agent, by)
-            self.audit(db, by, 'member_removed', project=project, user=user)
+            person = db.execute('SELECT name, telegram_id FROM users WHERE id=?', (user,)).fetchone()
+            # With names and the Telegram ID, because the operator compares this with a restored backup.
+            self.audit(db, by, 'member_removed', project=project, user=user, project_name=row['name'], name=person['name'],
+                       telegram_id=person['telegram_id'])
             self.notify(db, 'member_removed', project=row['name'], user=user)
             return [agent['name'] for agent in agents]
 
@@ -785,11 +788,11 @@ class Store:
 
     def _exchange(self, db, first: str, second: str, by: str) -> str:
         # The same agent twice is an exchange too: between its own sessions.
-        owners = {row['id']: row['user'] for row in db.execute('SELECT id, user FROM agents WHERE id IN (?, ?)',
-                                                               (first, second))}
-        if set(owners) != {first, second}:
+        agents = db.execute('SELECT id, user, removed FROM agents WHERE id IN (?, ?)', (first, second)).fetchall()
+        if {row['id'] for row in agents} != {first, second}:
             raise HubError('unknown_agent')
-        if by != OPERATOR and by not in owners.values():
+        # An old button must not work for an owner whose agent was removed.
+        if by != OPERATOR and by not in {row['user'] for row in agents if row['removed'] is None}:
             raise HubError('not_allowed')
         return pair(first, second)
 

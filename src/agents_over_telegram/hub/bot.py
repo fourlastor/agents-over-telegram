@@ -293,7 +293,7 @@ class Bot:
 
     def _tell_invitation_opened(self, notice):
         for row in people.opened_invitations(self.store, notice['invitation']):
-            self._show_all(notice, people.operators(self.store), self._invitation(row))
+            self._show_all(notice, people.operators(self.store, row['project']), self._invitation(row))
 
     def _tell_invitation_answered(self, notice):
         self.show(notice['telegram_id'], f"Your account is linked as {notice['name']}. The project is {notice['project']}."
@@ -310,7 +310,7 @@ class Bot:
         if not user['operator']:
             raise HubError('not_allowed')
         if not name:
-            return [*map(self._invitation, people.opened_invitations(self.store)),
+            return [*map(self._invitation, people.opened_invitations(self.store, by=user['id'])),
                     'Write the name of the person after the command, for example: /invite Kim']
         projects = people.projects_of(self.store, user['id'])
         if len(projects) == 1:

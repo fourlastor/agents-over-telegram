@@ -359,6 +359,38 @@ def test_an_operator_who_left_a_project_cannot_use_old_buttons(chat):
     assert [row['name'] for row in people.members_of(chat.store, project)] == ['Olga', 'Lee']
 
 
+def test_an_operator_who_left_a_project_cannot_invite_to_it(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    project = people.projects_of(chat.store, olga)[0]['id']
+    chat.store.add_project('other', kim)
+    with chat.store.tx() as db:
+        db.execute('UPDATE users SET operator=1 WHERE id=?', (kim,))
+    [which] = chat.write(KIM, '/invite Me')
+    asked = chat.opened(STRANGER, 'Eve')
+    assert {message['chat']['id'] for message in asked} == {OPERATOR, KIM}
+    chat.store.remove_member(project, kim, by=olga)
+    chat.tell()
+    assert 'may not' in chat.press(KIM, which, 'project')['text']
+    [old] = [message for message in asked if message['chat']['id'] == KIM]
+    assert 'may not' in chat.press(KIM, old, 'Confirm')['text']
+    assert 'Eve' not in str(chat.write(KIM, '/invite')) and 'Eve' in str(chat.write(OPERATOR, '/invite'))
+    assert [message['chat']['id'] for message in chat.opened(44, 'Zoe')] == [OPERATOR]
+
+
+def test_old_exchange_buttons_do_not_work_after_the_agent_is_gone(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    project = people.projects_of(chat.store, olga)[0]['id']
+    one, boss = join(chat.store, kim, 'one'), join(chat.store, olga, 'boss')
+    for user, agent in ((kim, one), (olga, boss)):
+        chat.store.set_role({'name': 'user_coordinator', 'project': project, 'user': user}, agent.id, by=user)
+    send(chat.store, boss, one)
+    [listed] = chat.write(KIM, '/exchanges')
+    chat.store.remove_member(project, kim, by=olga)
+    chat.tell()
+    assert 'may not' in chat.press(KIM, listed, labels(listed)[0])['text']
+    assert chat.tell() == []
+
+
 def test_the_dashboard_stays_closed_until_a_restored_hub_is_reviewed(chat):
     with chat.store.tx() as db:
         db.execute('UPDATE hub SET review=1')

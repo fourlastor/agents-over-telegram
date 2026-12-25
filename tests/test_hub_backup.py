@@ -112,7 +112,12 @@ def test_after_a_restore_no_agent_is_accepted_until_the_operator_looked(hub):
     enroll(hub.store, waiting, 'waiting', code=hub.store.setup_code(hub.anna))
     hub.store.setup_code(hub.bruno)
     people.ask(hub.store, 5, 'request', {})
+    lee = hub.store.add_user('Lee', telegram_id=77)
+    with hub.store.tx() as db:
+        project = db.execute('SELECT id FROM projects').fetchone()[0]
+    hub.store.add_member(project, lee)
     copy = run(hub, 'backup')['backup']
+    hub.store.remove_member(project, lee, by=hub.anna)
     # Later: an agent is removed, an exchange is paused, and somebody new joins.
     hub.store.remove_agent(hub.a2.id, by=hub.anna)
     hub.store.pause(hub.a1.id, hub.b1.id, by=hub.anna)
@@ -123,6 +128,8 @@ def test_after_a_restore_no_agent_is_accepted_until_the_operator_looked(hub):
     told = [(change['what'], change['agents']) for change in result['changes_after_the_backup']]
     assert ('agent_removed', ['a2']) in told and ('agent_approved', ['late']) in told
     assert ('exchange_paused', sorted(('a1', 'b1'))) in told
+    [gone] = [change['details'] for change in result['changes_after_the_backup'] if change['what'] == 'member_removed']
+    assert (gone['name'], gone['telegram_id'], gone['project_name']) == ('Lee', 77, 'project')
     assert names(hub)[-1].startswith('replaced-')
 
     store = reopen(hub)
@@ -138,6 +145,7 @@ def test_after_a_restore_no_agent_is_accepted_until_the_operator_looked(hub):
         # The removed agent is back, and the operator sees it.
         shown = run(hub, 'review')
         assert shown['waits_for_review'] and 'a2' in [agent['name'] for agent in shown['agents']]
+        assert {'project': 'project', 'name': 'Lee', 'telegram_id': 77} in shown['members']
         assert shown['paused'] == [] and 'next_step' in shown
         shown = run(hub, 'review', remove='a2', accept=True)
         assert not shown['waits_for_review'] and 'a2' not in [agent['name'] for agent in shown['agents']]

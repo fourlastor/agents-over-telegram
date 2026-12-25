@@ -32,10 +32,18 @@ def linked_user(store: Store, telegram_id: int) -> dict | None:
         return dict(row) if row else None
 
 
-def operators(store: Store) -> list[int]:
+def operators(store: Store, project: str | None = None) -> list[int]:
+    """All operators, or those who are in the project with this name."""
     with store.tx() as db:
-        return [row[0] for row in db.execute('SELECT telegram_id FROM users WHERE operator=1 AND telegram_id IS NOT '
-                                             'NULL ORDER BY created')]
+        return [row['telegram_id'] for row in db.execute(
+            'SELECT * FROM users WHERE operator=1 AND telegram_id IS NOT NULL ORDER BY created').fetchall()
+                if project is None or _may_invite(db, row['id'], project)]
+
+
+def _may_invite(db, user: str, project: str) -> bool:
+    """Only an operator who is in the project. Else one who was removed from it could let themself in again."""
+    return db.execute('SELECT 1 FROM users u JOIN members m ON m.user=u.id JOIN projects p ON p.id=m.project '
+                      'WHERE u.id=? AND u.operator=1 AND p.name=?', (user, project)).fetchone() is not None
 
 
 # --- Invitations --------------------------------------------------------------
@@ -52,8 +60,7 @@ def invite(store: Store, name: str, project: str, *, operator: bool = False, by:
         raise HubError('invalid_name')
     code, now = secrets.token_urlsafe(24), store.clock()
     with store.tx() as db:
-        if by != OPERATOR and (operator or not db.execute('SELECT 1 FROM users WHERE id=? AND operator=1',
-                                                          (by,)).fetchone()):
+        if by != OPERATOR and (operator or not _may_invite(db, by, project)):
             raise HubError('not_allowed')
         if not operator:
             if not db.execute('SELECT 1 FROM users WHERE operator=1 AND telegram_id IS NOT NULL').fetchone():
@@ -88,20 +95,25 @@ def open_invitation(store: Store, code: str, telegram_id: int, account: str) -> 
         return {'name': name, 'project': row['project'], 'joined': bool(row['operator'])}
 
 
-def opened_invitations(store: Store, invitation: str | None = None) -> list[dict]:
-    """Invitations that wait for an operator. ``linked`` is the name of an account that the hub already knows."""
+def opened_invitations(store: Store, invitation: str | None = None, *, by: str | None = None) -> list[dict]:
+    """Invitations that wait for an operator, or only those that ``by`` may answer.
+
+    ``linked`` is the name of an account that the hub already knows.
+    """
     with store.tx() as db:
-        return [dict(row) for row in db.execute(
+        rows = [dict(row) for row in db.execute(
             'SELECT i.*, u.name AS linked FROM invitations i LEFT JOIN users u ON u.telegram_id=i.telegram_id '
             "WHERE i.status='opened' AND i.expires>? AND (? IS NULL OR i.hash=?) ORDER BY i.expires",
             (store.clock(), invitation, invitation))]
+        return [row for row in rows if by is None or _may_invite(db, by, row['project'])]
 
 
 def confirm_invitation(store: Store, invitation: str, *, accept: bool, by: str) -> dict:
     with store.tx() as db:
-        if not db.execute('SELECT 1 FROM users WHERE id=? AND operator=1', (by,)).fetchone():
-            raise HubError('not_allowed')
         row = db.execute('SELECT * FROM invitations WHERE hash=? AND expires>?', (invitation, store.clock())).fetchone()
+        if not db.execute('SELECT 1 FROM users WHERE id=? AND operator=1', (by,)).fetchone() or (
+                row is not None and not _may_invite(db, by, row['project'])):
+            raise HubError('not_allowed')
         if row is None or row['status'] != 'opened':
             raise HubError('request_closed')
         name = row['name']
