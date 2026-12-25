@@ -323,3 +323,11 @@ def test_turning_owner_notices_back_on_needs_the_owner(owner, monkeypatch):
     press(transport, result['approval_id'])
     core.collect()
     assert core.delivery_settings(client)['owner_notify'] is True
+
+
+def test_the_agent_can_read_what_the_owner_approved(owner):
+    core, transport, clock, client, _ = owner
+    press(transport, ask(core, client)['approval_id'])
+    core.collect()
+    delivery = core.poll(client)['deliveries'][-1]
+    assert '- auto_allow: on\n\nTurn on auto-allow.' in delivery['request'] and delivery['sender']['owner'] is True

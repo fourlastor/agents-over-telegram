@@ -348,6 +348,9 @@ def _refresh(core, client_id, api) -> dict:
                             for row in answer['agents'] if is_id(row['agent'], 'agent') and is_name(row['name'])],
                  'roles': [{'role': row['role'], 'agent': row['agent']} for row in answer['roles']
                            if isinstance(row['role'], dict) and isinstance(row['role'].get('name'), str)]}
+        value['people'] = [{'id': row['id'], 'name': str(row['name']), 'telegram': {
+            'id': int(row['telegram']['id']), 'username': row['telegram']['username'] and str(row['telegram']['username'])}
+            if row['telegram'] else None} for row in answer.get('people', [])]  # An older hub does not send it.
         # Not kept: it is of use only at this moment.
         unfinished = [{'from': str(row['from_name']), 'accepted': int(row['accepted']), 'text': str(row['text']),
                        'complete': row['complete'] is True} for row in answer.get('unfinished', [])]
@@ -503,7 +506,11 @@ def agent_list(core, client_id) -> dict:
     roles = [{'to': _role_address(row['role']), 'role': row['role']['name'],
               **({'owner': owners.get(row['role']['user'])} if row['role'].get('user') else {}),
               'held_by': names.get(row['agent'])} for row in directory['roles']]
-    value = {'project': directory['project']['name'], 'agents': agents, 'roles': roles}
+    mine = next((row['user']['id'] for row in directory['agents'] if row['agent'] == me), None)
+    people = [{'name': row['name'], 'telegram_id': (row['telegram'] or {}).get('id'),
+               'telegram_username': (row['telegram'] or {}).get('username'), 'your_owner': row['id'] == mine}
+              for row in directory.get('people', [])]
+    value = {'project': directory['project']['name'], 'agents': agents, 'roles': roles, 'people': people}
     if directory.get('unfinished'):
         value['unfinished'] = {'note': 'You are the backup and in charge now. The first coordinator has received these messages and '
                                        'may have started on them. The hub sent this list, and the signatures are not checked. '

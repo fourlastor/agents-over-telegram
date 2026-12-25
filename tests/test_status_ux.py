@@ -127,7 +127,8 @@ def test_connected_status_identifies_topic_and_numeric_allowlist(environment):
     core.allow_sender(client, 77)
     status = core.connection_status(client)
     assert status['state'] == 'connected'
-    assert status['destination'] == {'chat_id': -100, 'thread_id': 7, 'title': 'Group -100', 'owner_id': 101}
+    assert status['destination'] == {'chat_id': -100, 'thread_id': 7, 'title': 'Group -100', 'owner_id': 101,
+                                     'owner_username': None}
     assert status['allowed_senders'] == [
         {'sender_id': 55, 'is_bot': True}, {'sender_id': 77, 'is_bot': False}, {'sender_id': 101, 'is_bot': False}]
     assert status['intake']['last_success_at'] == 1000.0

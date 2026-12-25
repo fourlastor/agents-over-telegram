@@ -18,7 +18,7 @@ from pathlib import Path
 from .. import compat
 from ..credentials import private_directory
 from . import HubError
-from .store import DATABASE, GROUPS, OPERATOR, SCHEMA_VERSION, Store
+from .store import DATABASE, GROUPS, OPERATOR, SCHEMA_VERSION, TELEGRAM_NAMES, Store
 
 FOLDER = 'backups'
 LOCK = 'hub.lock'
@@ -149,7 +149,8 @@ def restore(directory, source, now: float) -> dict:
             db.row_factory = sqlite3.Row
             changes = _changes_since(current, db)
             db.execute('BEGIN')
-            db.execute(GROUPS)  # The backup can be older than this table.
+            for table in (GROUPS, TELEGRAM_NAMES):  # The backup can be older than these tables.
+                db.execute(table)
             for table in _FORGET:
                 db.execute(f'DELETE FROM {table}')
             db.execute("UPDATE requests SET status='expired' WHERE status='waiting'")

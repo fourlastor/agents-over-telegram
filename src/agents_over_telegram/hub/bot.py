@@ -195,6 +195,13 @@ class Bot:
                            'next_update=excluded.next_update', (self.bot_id, update['update_id'] + 1))
 
     def handle(self, update: dict) -> None:
+        self._handle(update)
+        for kind in ('message', 'callback_query'):  # After it, because /start can link the account.
+            sender = (update.get(kind) or {}).get('from') if isinstance(update.get(kind), dict) else None
+            if isinstance(sender, dict) and type(sender.get('id')) is int:
+                people.saw_account(self.store, sender)
+
+    def _handle(self, update: dict) -> None:
         if isinstance(update.get('callback_query'), dict):
             self._pressed(update['callback_query'])
         elif isinstance(update.get('my_chat_member'), dict):

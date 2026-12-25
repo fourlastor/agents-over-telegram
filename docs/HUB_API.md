@@ -35,7 +35,7 @@ All fields are required unless marked "optional".
 | `/v1/enroll/withdraw` | – | The same as for `/v1/enroll` |
 | `/v1/sessions` | `session`, `name`, `parent` (optional) | `session`, `max_text` |
 | `/v1/sessions/update` | `session`, then `name` or `end: true` | `session` |
-| `/v1/agents/list` | – | `host`, `project`, `agents`, `roles`, `unfinished` |
+| `/v1/agents/list` | – | `host`, `project`, `agents`, `roles`, `people`, `unfinished` |
 | `/v1/messages` | The signed message, exactly as `message.create` returns it | `id`, `status`, `order` |
 | `/v1/messages/status` | `ids`, at most 100 | `messages`: `id`, `status`, `changed` |
 | `/v1/inbox/fetch` | `limit`, at most 20 | `messages`, `max_text` |
@@ -58,6 +58,7 @@ The machine creates the session ID. The same request again gives the same answer
 
 - Each agent has `agent`, `name`, `address`, `user` (`id` and `name`), `online` and `sessions` (`session`, `name` and `parent`).
 - Each entry in `roles` has `role`, in the form that `to` uses, and `agent`, which holds the role now.
+- `people` has every member of the project: `id`, `name` and `telegram`, with the `id` and the `username` of the Telegram account. `username` is null until the person has written to the hub's bot, or when they have none.
 - `unfinished` is empty, except for a backup that is in charge. It then has up to 20 messages to the role that the first coordinator has received and not handled, the newest first: `id`, `from`, `from_name`, `accepted`, `role`, `text` and `complete`. A text is cut after 4,000 characters, and `complete` is then false. These texts are not signed.
 - An agent is online when its machine sent a request in the last 2 minutes.
 

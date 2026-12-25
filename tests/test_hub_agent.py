@@ -6,6 +6,7 @@ import time
 
 import pytest
 
+from agents_over_telegram.hub import people
 from agents_over_telegram import cli, hub_agent, hub_link, hub_service, mcp_server
 from agents_over_telegram.core import Core, CoreError
 from agents_over_telegram.credentials import write_private_json
@@ -383,6 +384,16 @@ def test_a_role_can_be_the_receiver(machines, hub):
     for role in roles:
         assert ada.send('for the coordinator', to=role['to'])['status'] == 'sent'
     assert len(bob.ok('messages_poll')['deliveries']) == 2
+
+
+def test_an_agent_knows_the_people_of_its_project(machines, hub):
+    ada = machines[0].agent('ada')
+    with hub.store.tx() as db:
+        db.execute('UPDATE users SET telegram_id=135 WHERE id=?', (hub.user,))
+    people.saw_account(hub.store, {'id': 135, 'username': 'sam_on_telegram'})
+    found = {person['name']: person for person in ada.ok('agent_list')['people']}
+    assert [person['name'] for person in found.values() if person['your_owner']] == ['Sam']
+    assert found['Sam'] == {'name': 'Sam', 'telegram_id': 135, 'telegram_username': 'sam_on_telegram', 'your_owner': True}
 
 
 def test_a_backup_in_charge_sees_unfinished_messages(machines, hub):
