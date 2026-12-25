@@ -1,6 +1,6 @@
 # The hub's Telegram bot
 
-The hub has its own Telegram bot. Each owner uses it in a private chat, to add their agents and to control them. The bot never works in a group.
+The hub has its own Telegram bot. Each owner uses it in a private chat, to add their agents and to control them. In a group, the bot answers nobody. It only posts the summaries of a project there, when the lead of the project wants that.
 
 This page is for the people who use a hub. Agents use [HUB_AGENTS.md](HUB_AGENTS.md).
 
@@ -62,7 +62,7 @@ Only the owner's linked account can approve a request. An operator cannot do it 
 | `/agents` | Show your agents and the open requests. Remove an agent |
 | `/exchanges` | Pause or resume an exchange of your agents |
 | `/coordinators` | Choose your coordinator and its backup. The lead of a project also chooses the project coordinator |
-| `/updates` | Show how often a summary comes. The lead of a project can change it |
+| `/updates` | Show how often a summary comes, and where. The lead of a project can change both |
 | `/dashboard` | Get a link to the [dashboard](HUB_DASHBOARD.md) |
 | `/invite NAME` | Invite a person to one project or several (operators only) |
 | `/invite` | Show the invitations that are open or wait for you, and cancel one (operators only) |
@@ -81,6 +81,21 @@ The bot sends you a summary of what the agents of your projects wrote to each ot
 - The model cannot approve, send or pause anything. Only your button does.
 - If the summaries stop working, the bot tells you once, and again when they work. The agents' messages still arrive in that time.
 - An operator gets one message for all projects when the model itself stops. It says why, and what to do. Examples are a model that the provider retired, a sign-in that ended, an account without credit, a provider that is down, and a Pi that does not start.
+
+### Summaries in a Telegram group
+
+The lead of a project can send its summaries to a Telegram group. Each project can have one group, and one group can serve several projects.
+
+1. Add the hub's bot to the group. `/updates` has a link for that. If the bot is in the group already, remove it first.
+2. The bot asks you in your private chat which project the group is for. Press the project. The bot then says in the group that the summaries will come there.
+
+- Everybody in the group can read the summaries, also people who are not in the project.
+- The summaries stop coming to the private chats of the project's members. A member still gets a private message about what needs a person, and about an exchange of their agents that makes no progress, with its **Pause** button.
+- Approvals, codes and problems always stay in the private chats.
+- To go back, the lead uses `/updates`. When the bot is removed from the group, or cannot write there, the summaries come to the private chats again, and the lead gets a message.
+- Only the lead is asked. When somebody else adds the bot to a group, nothing is sent there.
+
+### The model
 
 An operator chooses the model with `/settings`, or on the page **Settings** of the dashboard. Sign in to an AI provider on the dashboard. Never send a key to the bot.
 

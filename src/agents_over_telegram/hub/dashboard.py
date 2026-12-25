@@ -684,6 +684,12 @@ class _Visit:
         return tag('form', [tag('input', type='hidden', name=key, value=value) for key, value in {'token': self.token, **fields}.items()],
                    *inputs, tag('button', label, class_=class_), method='post', action=ROOT + target, class_='settings panel empty')
 
+    def _where(self, project: str):
+        group = people.group_of(self.db, project)
+        return tag('p', f"They go to the Telegram group “{group['title']}”. The lead can change that with /updates in the hub's bot." if group else
+                   "They go to each person's private chat with the hub's bot. To send them to a Telegram group, the lead adds the bot to that "
+                   'group.', class_='note')
+
     def _plan(self, project: str = '') -> list:
         """The form for the model and the time. An empty field of a project follows the hub."""
         own = self.db.execute('SELECT * FROM watcher WHERE project=?', (project,)).fetchone()
@@ -895,7 +901,7 @@ class _Visit:
                 tag('p', 'For several projects at once, and to cancel an invitation, use ', link(ROOT + '/people', 'People'), '.', class_='note')
                 if self.runs_hub else None]
             if self.bot_name else None,
-            tag('h2', 'Summaries'), self._plan(project),
+            tag('h2', 'Summaries'), self._plan(project), self._where(project),
             [tag('h2', 'Remove this project'), tag('p', 'This also removes its agents and messages.'),
              tag('div', link(f'{ROOT}/project/{project}/remove', f"Remove {found['name']}", class_='button'), class_='actions')] if lead else
             tag('p', 'Only the lead can remove this project.', class_='note'), project=found, tab='Manage')

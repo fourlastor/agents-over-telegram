@@ -1,0 +1,196 @@
+"""The summaries of a project in its Telegram group."""
+import contextlib
+import sqlite3
+
+import pytest
+
+from agents_over_telegram.hub import HubError, backup, people
+from agents_over_telegram.hub.store import DATABASE, Store
+from agents_over_telegram.transport import TransportError
+from test_hub_bot import KIM, OPERATOR, STRANGER, chat, labels, new  # noqa: F401
+from test_hub_dashboard import Browser, web  # noqa: F401
+from test_hub_store import close_stores, code, hub  # noqa: F401
+from test_hub_updates import EMPTY, busy, later, send  # noqa: F401
+
+GROUP, SUPERGROUP = -500, -100500
+
+
+def member(chat, person, now, before='left', group=GROUP, kind='group', title='Build "team"\n\u202e'):
+    """Telegram says that the bot's place in a chat changed. Returns what the bot wrote."""
+    count = len(chat.telegram.sent)
+    chat.update(my_chat_member={'chat': {'id': group, 'type': kind, 'title': title}, 'from': {'id': person},
+                                'old_chat_member': {'status': before}, 'new_chat_member': {'status': now}})
+    return chat.telegram.sent[count:]
+
+
+def project_of(chat):
+    return people.projects_of(chat.store, chat.user(OPERATOR))[0]['id']
+
+
+def group_of(chat):
+    project = project_of(chat)
+    with chat.store.tx() as db:
+        return people.group_of(db, project)
+
+
+def linked(chat):
+    [asked] = member(chat, OPERATOR, 'member')
+    return chat.press(OPERATOR, asked, 'project')
+
+
+def told(chat):
+    """Everything, also what the first notices lead to."""
+    return [(message['chat']['id'], message) for message in [*chat.tell(), *chat.tell()]]
+
+
+def test_the_lead_links_a_group_from_the_private_chat(chat):
+    [asked] = member(chat, OPERATOR, 'member')
+    assert asked['chat']['id'] == OPERATOR and 'the group "Build team"' in asked['text']
+    assert 'not in the project' in asked['text'] and labels(asked) == ['project'] and group_of(chat) is None
+    answer = chat.press(OPERATOR, asked, 'project')
+    assert 'now go to the group "Build team"' in answer['text']
+    assert chat.telegram.sent[-1]['chat']['id'] == GROUP and 'reply_markup' not in chat.telegram.sent[-1]
+    assert group_of(chat) == {'chat': GROUP, 'title': 'Build team'}
+    # A change of its rights is no new group.
+    assert member(chat, OPERATOR, 'administrator', before='member') == []
+
+
+def test_only_the_lead_can_link_a_group(chat):
+    assert member(chat, STRANGER, 'member') == []
+    [answer] = member(chat, KIM, 'member')
+    assert answer['chat']['id'] == KIM and labels(answer) == [] and 'only the lead' in answer['text']
+    assert member(chat, OPERATOR, 'member', kind='channel') == member(chat, OPERATOR, 'member', group=OPERATOR, kind='private') == []
+    with pytest.raises(HubError, match='unknown_project'):
+        people.set_group(chat.store, project_of(chat), GROUP, 'x', by=chat.user(KIM))
+    assert group_of(chat) is None
+
+
+def test_the_bot_answers_nobody_in_a_group(chat):
+    linked(chat)
+    assert chat.write(OPERATOR, '/start summaries', id=GROUP, type='group') == []
+    assert chat.write(OPERATOR, '/agent@hub_bot', id=GROUP, type='group') == []
+
+
+def test_a_group_where_the_bot_cannot_write_changes_nothing(chat):
+    linked(chat)
+    [asked] = member(chat, OPERATOR, 'member', group=-7, title='Other')
+    chat.telegram.outcomes = ['reject']
+    assert 'Nothing was changed' in chat.press(OPERATOR, asked, 'project')['text']
+    assert group_of(chat) == {'chat': GROUP, 'title': 'Build team'}
+
+
+def test_the_summary_goes_to_the_group_only(busy):
+    linked(busy)
+    busy.watcher.model.answer = {**EMPTY, 'done': ['o1 finished the build.']}
+    later(busy, busy.watcher)
+    [(where, message)] = told(busy)
+    assert where == GROUP and message['text'].startswith('project: 1 new message') and '• o1 finished the build.' in message['text']
+    assert '/dashboard' not in message['text'] and 'reply_markup' not in message
+
+
+def test_what_needs_a_person_also_comes_in_private(busy):
+    linked(busy)
+    third = busy.store.add_user('Third', telegram_id=77)
+    busy.store.add_member(project_of(busy), third, by=busy.user(OPERATOR))
+    busy.watcher.model.answer = {**EMPTY, 'done': ['o1 finished the build.'], 'stuck': [{'exchange': 'E1', 'why': 'They repeat.'}]}
+    later(busy, busy.watcher)
+    messages = dict(told(busy))
+    assert set(messages) == {GROUP, OPERATOR, KIM}  # The third person has no agent in the exchange.
+    assert 'They repeat.' in messages[GROUP]['text'] and labels(messages[GROUP]) == []
+    assert 'finished' not in messages[KIM]['text'] and len(labels(messages[KIM])) == 1
+    assert 'paused' in busy.press(KIM, messages[KIM], labels(messages[KIM])[0])['text']
+    assert code(send, busy.store, busy.k1, busy.o1) == 'exchange_paused'
+    busy.store.resume(busy.o1.id, busy.k1.id, by=busy.user(KIM))
+    send(busy.store, busy.o1, busy.k1, 'A question.')
+    busy.watcher.model.answer = {**EMPTY, 'decided': ['Blue.'], 'for_owner': ['k1 needs a key.']}
+    later(busy, busy.watcher)
+    messages = dict(told(busy))
+    assert set(messages) == {GROUP, OPERATOR, KIM, 77} and 'For a person\n• k1 needs a key.' in messages[GROUP]['text']
+    assert 'For you\n• k1 needs a key.' in messages[77]['text'] and 'Blue' not in messages[77]['text']
+
+
+def test_a_lost_group_gives_the_whole_summary_to_the_people(busy):
+    linked(busy)
+    busy.watcher.model.answer = {**EMPTY, 'done': ['o1 finished the build.']}
+    later(busy, busy.watcher)
+    busy.telegram.outcomes = ['reject']
+    messages = told(busy)
+    assert sorted(where for where, _ in messages) == [OPERATOR, OPERATOR, KIM] and group_of(busy) is None
+    texts = [message['text'] for where, message in messages if where == OPERATOR]
+    assert any('I cannot write in the group "Build team"' in text for text in texts)
+    assert sum('finished the build' in message['text'] for _, message in messages) == 2
+
+
+def test_a_short_problem_is_tried_again(busy):
+    linked(busy)
+    busy.watcher.model.answer = {**EMPTY, 'done': ['o1 finished the build.']}
+    later(busy, busy.watcher)
+    busy.telegram.outcomes = ['rate_limit']
+    assert told(busy) == [] and group_of(busy)
+    busy.clock.now += 31
+    assert [where for where, _ in told(busy)] == [GROUP]
+
+
+def test_a_group_that_becomes_a_supergroup_keeps_its_summaries(busy):
+    linked(busy)
+    busy.watcher.model.answer = {**EMPTY, 'done': ['o1 finished the build.']}
+    later(busy, busy.watcher)
+    busy.telegram.outcomes = [TransportError(400, migrate_to_chat_id=SUPERGROUP)]
+    assert [where for where, _ in told(busy)] == [SUPERGROUP] and group_of(busy)['chat'] == SUPERGROUP
+
+
+def test_removing_the_bot_from_the_group(chat):
+    linked(chat)
+    assert member(chat, STRANGER, 'kicked', before='member') == [] and group_of(chat) is None
+    [(where, message)] = told(chat)
+    assert where == OPERATOR and 'private chats' in message['text']
+    member(chat, STRANGER, 'left', before='member')
+    assert told(chat) == []
+
+
+def test_the_lead_goes_back_to_private_chats(chat):
+    [before] = chat.write(OPERATOR, '/updates')
+    assert labels(before) == ['Change: project'] and 'https://t.me/hub_bot?startgroup=summaries' in before['text']
+    linked(chat)
+    [shown] = chat.write(OPERATOR, '/updates')
+    assert 'in the group "Build team"' in shown['text']
+    [kim] = chat.write(KIM, '/updates')
+    assert labels(kim) == [] and 'startgroup' not in kim['text']
+    assert 'private chats' in chat.press(OPERATOR, shown, 'Not in the group: project')['text'] and group_of(chat) is None
+
+
+def test_the_dashboard_says_where_summaries_go(hub, web):
+    with hub.store.tx() as db:
+        db.execute('UPDATE users SET operator=1 WHERE id=?', (hub.anna,))
+        project, lead = db.execute("SELECT id, lead FROM projects WHERE name='project'").fetchone()
+    page = f'/dashboard/project/{project}/manage'
+    browser = Browser(web, hub.anna)
+    assert 'private chat with the hub' in browser.get(page)
+    people.set_group(hub.store, project, GROUP, '<b>Team</b>', by=lead)
+    assert 'Telegram group “&lt;b&gt;Team&lt;/b&gt;”' in browser.get(page)
+
+
+def test_a_removed_project_has_no_group(chat):
+    linked(chat)
+    chat.store.remove_project(project_of(chat), by=chat.user(OPERATOR))
+    with chat.store.tx() as db:
+        assert db.execute('SELECT count(*) FROM summary_groups').fetchone()[0] == 0
+
+
+def test_a_hub_from_before_groups_gets_the_table_and_a_restore_forgets_groups(chat):
+    linked(chat)
+    path, now = chat.path, chat.clock.now
+    chat.store.close()
+    old = backup.make(path, now)
+    backup.restore(path, old, now)
+    with contextlib.closing(sqlite3.connect(path / DATABASE)) as db:
+        assert db.execute('SELECT count(*) FROM summary_groups').fetchone()[0] == 0
+        db.execute('DROP TABLE summary_groups')
+    old = backup.make(path, now + 1)
+    backup.restore(path, old, now + 1)
+    with contextlib.closing(sqlite3.connect(path / DATABASE)) as db:
+        db.execute('DROP TABLE summary_groups')
+    store = Store(path, clock=chat.clock)
+    with store.tx() as db:
+        assert db.execute('SELECT count(*) FROM summary_groups').fetchone()[0] == 0
+    store.close()

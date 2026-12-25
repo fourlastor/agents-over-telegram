@@ -18,7 +18,7 @@ from pathlib import Path
 from .. import compat
 from ..credentials import private_directory
 from . import HubError
-from .store import DATABASE, OPERATOR, SCHEMA_VERSION, Store
+from .store import DATABASE, GROUPS, OPERATOR, SCHEMA_VERSION, Store
 
 FOLDER = 'backups'
 LOCK = 'hub.lock'
@@ -28,7 +28,7 @@ KEEP_SECONDS = 7 * DAY
 _NAME = re.compile(r'(?:hub|replaced)-([0-9]{8}-[0-9]{6})\.sqlite3')
 _SIDE_FILES = ('-wal', '-shm', '-journal')
 # These could let somebody in, or ask an old question again.
-_FORGET = ('codes', 'invitations', 'questions', 'notices', 'dashboard_links', 'dashboard_visits')
+_FORGET = ('summary_groups', 'codes', 'invitations', 'questions', 'notices', 'dashboard_links', 'dashboard_visits')
 
 
 def _stamp(now: float) -> str:
@@ -149,6 +149,7 @@ def restore(directory, source, now: float) -> dict:
             db.row_factory = sqlite3.Row
             changes = _changes_since(current, db)
             db.execute('BEGIN')
+            db.execute(GROUPS)  # The backup can be older than this table.
             for table in _FORGET:
                 db.execute(f'DELETE FROM {table}')
             db.execute("UPDATE requests SET status='expired' WHERE status='waiting'")
