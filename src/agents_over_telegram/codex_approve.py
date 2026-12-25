@@ -128,7 +128,9 @@ class Codex:
                 raise ValueError
         except (KeyError, TypeError, AttributeError, ValueError):
             raise Problem('this version of Codex cannot do this. Use /hooks in Codex there') from None
-        if not all(_shown(hook['command']) and _shown(hook['event']) for hook in found.values() if not hook['approved']):
+        # The question shows all hooks of a computer that needs an approval, also the approved ones.
+        if not all(hook['approved'] for hook in found.values()) and not all(
+                _shown(hook['command']) and _shown(hook['event']) for hook in found.values()):
             raise Problem('a hook cannot be shown completely here, so it cannot be approved here. Use /hooks in Codex there')
         return [found[name] for name in sorted(found)]
 

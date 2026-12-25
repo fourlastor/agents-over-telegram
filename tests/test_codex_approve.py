@@ -116,8 +116,10 @@ def test_a_computer_with_a_problem_does_not_stop_the_others(computers, capsys):
 
 
 @pytest.mark.parametrize('command', [None, '', '  ', 'python3\x1b[2J', 'python3\nrm x', 'python3 \u202e', 'x' * 2001, 7])
-def test_a_command_that_cannot_be_shown_exactly_is_not_approved(computers, capsys, command):
-    computers.add(None, [hook(), hook('session_start', command=command)])
+@pytest.mark.parametrize('trusted', [False, True])
+def test_a_command_that_cannot_be_shown_exactly_is_not_approved(computers, capsys, command, trusted):
+    other = hook('session_start', command=command)
+    computers.add(None, [hook(), other], trusted={other['key']: other['currentHash']} if trusted else {})
     with pytest.raises(CredentialError, match='hooks_not_approved_everywhere'):
         computers.run()
     out = capsys.readouterr().out
