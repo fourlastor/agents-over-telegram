@@ -329,6 +329,12 @@ class TelegramTransport:
             raise TransportError("invalid_chat_member")
         return _chat_member(result)
 
+    def get_chat(self, chat_id):
+        result = self._call("getChat", {"chat_id": chat_id})
+        if not isinstance(result, dict) or result.get("id") != chat_id:
+            raise TransportError("invalid_chat")
+        return _chat_openness(result)
+
     def download_file(self, file_id, max_bytes):
         """Resolve a file with getFile, then read at most max_bytes; no redirects."""
         result = self._call("getFile", {"file_id": file_id})
@@ -400,6 +406,18 @@ def _chat_member(value):
     return member
 
 
+def _chat_openness(value):
+    """Keep only what says whether strangers can write in the group."""
+    return {key: value[key] for key in ("username", "active_usernames", "linked_chat_id", "location") if value.get(key)}
+
+
+def _fake_chat(chats, chat_id):
+    chat = chats.get(str(chat_id))
+    if chat is None:
+        raise TransportError(403)
+    return _chat_openness(chat)
+
+
 def _fake_chat_member(members, chat_id, user_id):
     # Telegram answers 400/403 when the bot cannot see the chat. Model that for
     # chats with no explicit entry, so tests fail closed like the real API.
@@ -425,6 +443,7 @@ class FakeTransport:
         self.forwards = []
         self.poll_offsets = []
         self.chat_members = {}  # {str(chat_id): {str(user_id): ChatMember dict}}
+        self.chats = {}  # {str(chat_id): ChatFullInfo dict}
         self.files = {}  # {file_id: {"content": bytes}}
         self.callback_answers = []
         self.edits = []
@@ -636,6 +655,10 @@ class FakeTransport:
         with self._lock:
             return _fake_chat_member(self.chat_members, chat_id, user_id)
 
+    def get_chat(self, chat_id):
+        with self._lock:
+            return _fake_chat(self.chats, chat_id)
+
     def download_file(self, file_id, max_bytes):
         with self._lock:
             return _fake_file(self.files, file_id, max_bytes)
@@ -838,6 +861,10 @@ class FileFakeTransport:
     def get_chat_member(self, chat_id, user_id):
         with self._data() as data:
             return _fake_chat_member(data.get("chat_members", {}), chat_id, user_id)
+
+    def get_chat(self, chat_id):
+        with self._data() as data:
+            return _fake_chat(data.get("chats", {}), chat_id)
 
     def download_file(self, file_id, max_bytes):
         with self._data() as data:

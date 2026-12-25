@@ -19,7 +19,7 @@ from .transport import FakeTransport, TelegramTransport, TransportError, make_tr
 # Every Telegram call Core makes. A method missing here fails as AttributeError,
 # which Core records as an unknown send without ever reaching Telegram.
 LAZY_METHODS = frozenset({"get_me", "get_webhook_info", "get_updates", "send_message", "send_photo", "send_video", "send_media_group",
-                          "send_document", "forward_message", "set_message_reaction", "get_chat_member",
+                          "send_document", "forward_message", "set_message_reaction", "get_chat_member", "get_chat",
                           "download_file", "answer_callback_query", "edit_message_text", "send_widget",
                           "answer_widget_query", "edit_message_widget_data", "edit_ephemeral_message_text",
                           "set_my_commands", "delete_message"})
@@ -620,8 +620,10 @@ def run(args):
     if args.command == "pair-confirm":
         if not args.confirm:
             return core.pairing_status(args.pairing_id)
-        from .onboarding import _owner_start_step
-        return {**core.confirm_pairing(args.pairing_id), 'next_step': _owner_start_step(core)}
+        from .onboarding import _open_group_step, _owner_start_step
+        client_id = core.confirm_pairing(args.pairing_id)['client_id']
+        open_group = _open_group_step(core, client_id)
+        return {**core.connection_status(client_id), 'next_step': open_group + _owner_start_step(core)}
     if args.command == "collect":
         return core.collect()
     if args.command == "unassigned":

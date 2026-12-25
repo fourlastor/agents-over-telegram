@@ -211,15 +211,17 @@ To stop accepting a sender, run `allow-sender --sender-id 123456 --remove`. The 
 | Group | Who may write after the connection |
 |---|---|
 | Private group or topic | Everybody who posts there, people and bots |
-| Public group (it has a public username) | Only the owner |
+| Group that strangers can write in: it has a public username or a location, or it is the discussion group of a channel | Only the owner |
 
-This is the setting *auto-allow*. The owner can change it at any time in the settings panel, or with a command. To accept only chosen people in a private group, turn it off directly after the connection:
+AOT asks Telegram (`getChat`) before it opens a group. Until the answer arrives, only the owner may write. When Telegram refuses to answer, the group stays closed.
+
+This is the setting *auto-allow*. The setup says when it is on. The owner can change it at any time in the settings panel, or with a command. To accept only chosen people in a private group, turn it off directly after the connection:
 
 ```sh
 "$AOT_BIN" --state-dir "$AOT_STATE" delivery-settings --client-file "$AOT_STATE/clients/alpha.json" --auto-allow off
 ```
 
-When a private group gets a public username later, AOT turns this default off at the next message from a new sender. It stays on when the owner turned it on. A connection from a version before this default keeps its setting.
+AOT asks again every hour. When strangers can write in the group later, AOT turns this default off and sends the owner a private notice. People who wrote in the group before that stay allowed. Remove them with `allow-sender --remove` where needed. When the owner turned auto-allow on, it stays on. A connection from a version before this default keeps its setting.
 
 To turn auto-allow on:
 

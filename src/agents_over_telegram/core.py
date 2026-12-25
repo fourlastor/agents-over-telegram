@@ -129,8 +129,13 @@ def _telegram_message_keys(payload):
 
 
 def _private_group(chat):
-    """A group without a public username: nobody finds it, and somebody lets each member in."""
-    return not chat.get('username') and not chat.get('active_usernames')
+    """Whether only people whom somebody let in can write in this group.
+
+    Strangers can find a group with a public username or a location. In the
+    discussion group of a channel they can comment without joining. Only
+    getChat shows that link, so a message alone cannot prove that a group is private.
+    """
+    return not any(chat.get(key) for key in ('username', 'active_usernames', 'linked_chat_id', 'location'))
 
 
 def _mapping(value: Any) -> dict:
@@ -1004,6 +1009,10 @@ class Core:
             # connection to a private group starts with. Older connections stay off.
             if 'auto_allow' not in binding_columns:
                 db.execute('ALTER TABLE bindings ADD COLUMN auto_allow INTEGER NOT NULL DEFAULT 0')
+            # 1 while getChat must still confirm that the group is private; closed until then.
+            if 'private_check' not in binding_columns:
+                db.execute('ALTER TABLE bindings ADD COLUMN private_check INTEGER NOT NULL DEFAULT 0')
+                db.execute('ALTER TABLE bindings ADD COLUMN private_probed REAL')
             # Whether the group had no public username when the owner posted the code.
             if 'private' not in {row['name'] for row in db.execute('PRAGMA table_info(pairings)')}:
                 db.execute('ALTER TABLE pairings ADD COLUMN private INTEGER NOT NULL DEFAULT 0')
@@ -1262,8 +1271,9 @@ class Core:
             raise CoreError('destination_already_bound')
         # New connections accept media (a refused photo is easy to miss) and may
         # send owner notices (owners often mute agent groups). In a private group
-        # somebody let everyone in, so all of them may write to the agent.
-        db.execute('INSERT INTO bindings(client_id,chat_id,thread_id,owner_id,title,created,accept_media,owner_notify,auto_allow) VALUES(?,?,?,?,?,?,1,1,?)', (row['client_id'], row['chat_id'], row['thread_id'], row['sender_id'], row['title'], now, self.PRIVATE_DEFAULT if row['private'] else 0))
+        # somebody let everyone in, so all of them may write to the agent, as
+        # soon as check_private_groups has confirmed that it is private.
+        db.execute('INSERT INTO bindings(client_id,chat_id,thread_id,owner_id,title,created,accept_media,owner_notify,private_check) VALUES(?,?,?,?,?,?,1,1,?)', (row['client_id'], row['chat_id'], row['thread_id'], row['sender_id'], row['title'], now, int(row['private'])))
         db.execute('INSERT INTO allowed_senders(client_id,sender_id,is_bot) VALUES(?,?,0)', (row['client_id'], row['sender_id']))
         db.execute('UPDATE pairings SET consumed=1 WHERE id=?', (row['id'],))
 
@@ -1314,16 +1324,70 @@ class Core:
     # posts, anonymous admins), so they never become senders automatically.
     SERVICE_SENDERS = frozenset({777000, 1087968824, 136817688})
 
-    # The value of ``auto_allow`` that the owner did not choose. It stops when the
-    # group gets a public username, because then anybody can join and post.
+    # The value of ``auto_allow`` that the owner did not choose. It ends when
+    # strangers can write in the group (see _private_group).
     PRIVATE_DEFAULT = 2
+    PRIVATE_RETRY = 600
+    PRIVATE_RECHECK = 3600
+    PRIVATE_ENDED_KEY = 'aot-group-open:'
 
-    def _auto_allow(self, db, binding, sender, chat, now):
+    def check_private_groups(self, client_id=None):
+        """Ask Telegram whether one group is private; never fails.
+
+        A new connection stays closed until the answer says so. An open one is
+        asked about again every hour, because no update tells the bot that the
+        group was linked to a channel. At most one request per call, like
+        _probe_bot_admin.
+        """
+        now = self.clock()
+        with self._db() as db:
+            row = db.execute('SELECT b.client_id,b.chat_id,b.private_check FROM bindings b JOIN clients c ON c.id=b.client_id '
+                             'WHERE b.connected=1 AND c.active=1 AND (? IS NULL OR b.client_id=?) AND ('
+                             '(b.private_check=1 AND (b.private_probed IS NULL OR b.private_probed<=?)) OR '
+                             '(b.auto_allow=? AND (b.private_probed IS NULL OR b.private_probed<=?))) '
+                             'ORDER BY b.private_check DESC,b.private_probed LIMIT 1',
+                             (client_id, client_id, now - self.PRIVATE_RETRY, self.PRIVATE_DEFAULT,
+                              now - self.PRIVATE_RECHECK)).fetchone()
+        if row is None:
+            return
+        private = None
+        try:
+            private = _private_group(self.transport.get_chat(row['chat_id']))
+        except TransportError as error:
+            if isinstance(error.code, int) and 400 <= error.code < 500 and error.code != 429 and row['private_check']:
+                private = False
+        except Exception:
+            pass
+        with self._tx() as db:
+            now = self.clock()
+            db.execute('UPDATE bindings SET private_probed=? WHERE client_id=? AND connected=1', (now, row['client_id']))
+            if private is False:
+                self._end_private_default(db, row['chat_id'], now)
+            elif private and row['private_check']:
+                # Only if nothing changed meanwhile, such as the owner's own choice.
+                db.execute('UPDATE bindings SET auto_allow=?,private_check=0 WHERE client_id=? AND chat_id=? AND connected=1 '
+                           'AND private_check=1', (self.PRIVATE_DEFAULT, row['client_id'], row['chat_id']))
+
+    def _end_private_default(self, db, chat_id, now):
+        """Strangers can write in this group: close it for new senders, and tell each owner why."""
+        rows = db.execute('SELECT b.client_id,b.owner_id,b.title,c.label FROM bindings b JOIN clients c ON c.id=b.client_id '
+                          'WHERE b.chat_id=? AND b.connected=1 AND b.auto_allow=?', (chat_id, self.PRIVATE_DEFAULT)).fetchall()
+        db.execute('UPDATE bindings SET private_check=0 WHERE chat_id=? AND private_check=1', (chat_id,))
+        for row in rows:
+            db.execute('UPDATE bindings SET auto_allow=0 WHERE client_id=? AND connected=1', (row['client_id'],))
+            title = ' '.join(str(row['title']).split())
+            text = (f'[Agents over Telegram | {title}]\n'
+                    f'People who are not in this group can now write there: it is public, or it belongs to a channel. '
+                    f'So new people cannot give the agent "{row["label"]}" work any more. Everybody who wrote there before '
+                    'still can. To let everybody in, or to check who is allowed, send /settings here.')
+            db.execute("INSERT INTO owner_outbox(id,client_id,owner_id,text,idempotency_key,request_hash,status,"
+                       "created,updated,due) VALUES(?,?,?,?,?,?,'queued',?,?,?)",
+                       ('owner_' + secrets.token_hex(12), row['client_id'], row['owner_id'], text,
+                        self.PRIVATE_ENDED_KEY + str(int(now)), _digest(json.dumps([text])), now, now, now))
+
+    def _auto_allow(self, db, binding, sender, now):
         """Add a sender who posted in an auto-allow destination; True when allowed now."""
         sender_id = sender['id']
-        if binding['auto_allow'] == self.PRIVATE_DEFAULT and not _private_group(chat):
-            db.execute('UPDATE bindings SET auto_allow=0 WHERE client_id=?', (binding['client_id'],))
-            return False
         if (not binding['auto_allow'] or sender_id in self.SERVICE_SENDERS
                 or db.execute('SELECT 1 FROM blocked_senders WHERE client_id=? AND sender_id=?',
                               (binding['client_id'], sender_id)).fetchone()):
@@ -1476,6 +1540,8 @@ class Core:
             if value is not None:
                 db.execute(f'UPDATE bindings SET {name}=? WHERE client_id=? AND connected=1',
                            (int(value) if type(value) is bool else value, client_id))
+        if changes.get('auto_allow') is not None:
+            db.execute('UPDATE bindings SET private_check=0 WHERE client_id=? AND connected=1', (client_id,))
 
     def _delivery_settings_view(self, row):
         return {'delivery_filter': row['delivery_filter'], 'capture_context': bool(row['capture_context']),
@@ -1733,6 +1799,7 @@ class Core:
                             'owner_notify': bool(row['owner_notify']),
                             'model_judge': bool(row['model_judge']),
                             'auto_allow': bool(row['auto_allow']),
+                            'checking_if_private': bool(row['private_check']),
                             'keep_alive': bool(row['keep_alive']),
                             'approvals_in': row['approvals_in']} if row else None,
                 'reactions': self._reaction_capability(row) if row else None,
@@ -1831,7 +1898,7 @@ class Core:
                     _digest(json.dumps([text])), now, now, now))
 
     def _send_queue_full_notices(self):
-        """Send queued full-queue and upgrade notices from the collector.
+        """Send the runtime's own queued notices from the collector.
 
         Other owner notices go out with their agent's own tool calls, but an
         agent whose queue filled is often not running, and the upgrade notice
@@ -1839,8 +1906,9 @@ class Core:
         """
         with self._db() as db:
             notes = db.execute("SELECT id FROM owner_outbox WHERE status='queued' AND due<=? "
-                               'AND (idempotency_key LIKE ? OR idempotency_key LIKE ?) ORDER BY created,rowid LIMIT 5',
-                               (self.clock(), self.QUEUE_FULL_NOTICE_KEY + '%', self.NOTICES_ON_KEY + '%')).fetchall()
+                               'AND (idempotency_key LIKE ? OR idempotency_key LIKE ? OR idempotency_key LIKE ?) ORDER BY created,rowid LIMIT 5',
+                               (self.clock(), self.QUEUE_FULL_NOTICE_KEY + '%', self.NOTICES_ON_KEY + '%',
+                                self.PRIVATE_ENDED_KEY + '%')).fetchall()
         if not notes:
             return
         with self._lock('sender') as acquired:
@@ -2013,6 +2081,9 @@ class Core:
         if not _integer(chat_id) or not _integer(thread_id) or thread_id < 0 or chat.get('type') not in ('group', 'supergroup'):
             self._unmatched(db, update_id, None, 'unsupported_destination', now)
             return
+        if msg.get('is_automatic_forward') is True or not _private_group(chat):
+            # A channel's post arrives in its discussion group before the first comment.
+            self._end_private_default(db, chat_id, now)
         # Telegram announces a group's upgrade to a supergroup twice: in the old
         # group (migrate_to_chat_id) and in the new supergroup
         # (migrate_from_chat_id). Either one moves the bindings.
@@ -2059,7 +2130,7 @@ class Core:
             return
         allowed = db.execute('SELECT 1 FROM allowed_senders WHERE client_id=? AND sender_id=? AND is_bot=?', (binding['client_id'], sender_id, int(sender['is_bot']))).fetchone()
         if not allowed:
-            allowed = self._auto_allow(db, binding, sender, chat, now)
+            allowed = self._auto_allow(db, binding, sender, now)
         media_refused = []
         if attachments and not binding['accept_media']:
             if not allowed:
@@ -2817,6 +2888,7 @@ class Core:
                     except Exception:
                         pass
                 self._probe_bot_admin(account)
+                self.check_private_groups()
                 mark = step('admin_probe', mark)
                 try:
                     self._set_bot_menu()
