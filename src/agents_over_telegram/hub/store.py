@@ -22,7 +22,7 @@ from typing import Mapping
 from .. import compat
 from ..credentials import private_directory
 from . import HubError, request
-from .identity import (Address, KnownKey, SigningKey, decode, encode, fingerprint, is_host, is_id, is_name, key_id,
+from .identity import (CHECK_SIZE, Address, KnownKey, SigningKey, check_commitment, check_emoji, decode, encode, fingerprint, is_host, is_id, is_name, key_id,
                        new_id, signed_by)
 
 DATABASE = 'hub.sqlite3'
@@ -133,6 +133,11 @@ GROUPS = '''CREATE TABLE IF NOT EXISTS summary_groups (project TEXT PRIMARY KEY 
 # The username of each linked account, as the bot saw it last. Also added later.
 TELEGRAM_NAMES = '''CREATE TABLE IF NOT EXISTS telegram_names (user TEXT PRIMARY KEY REFERENCES users(id), username TEXT NOT NULL)'''
 
+# The random values behind the emoji of a request (identity.check_emoji). agent_value is NULL until the agent
+# shows it, and the owner is asked only then. A request of an older agent has no row. Also added later.
+CHECKS = '''CREATE TABLE IF NOT EXISTS request_checks (request TEXT PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE,
+    commitment BLOB NOT NULL, hub_value BLOB NOT NULL, agent_value BLOB)'''
+
 
 @dataclass(frozen=True)
 class Caller:
@@ -185,6 +190,7 @@ class Store:
                 raise HubError('unsupported_database')
             self._connection.execute(GROUPS)
             self._connection.execute(TELEGRAM_NAMES)
+            self._connection.execute(CHECKS)
         except sqlite3.Error:
             self.close()
             raise HubError('unsupported_database') from None
@@ -489,9 +495,13 @@ class Store:
         db.execute("UPDATE requests SET status='expired' WHERE status='waiting' AND expires<=?", (self.clock(),))
         return db.execute('SELECT * FROM requests WHERE key=? ORDER BY rowid DESC LIMIT 1', (key,)).fetchone()
 
-    def _request_answer(self, row) -> dict:
+    def _request_answer(self, db, row) -> dict:
+        check = self._check_of(db, row['id'])
         return {'request': row['id'], 'status': row['status'], 'fingerprint': fingerprint(row['public']),
-                'expires': int(row['expires'])}
+                'expires': int(row['expires']), **({'check': encode(check['hub_value'])} if check else {})}
+
+    def _check_of(self, db, wanted: str):
+        return db.execute('SELECT * FROM request_checks WHERE request=?', (wanted,)).fetchone()
 
     def enroll(self, headers: Mapping[str, str], *, target: str, method: str, body: bytes, fields: dict) -> dict:
         """Ask to add an agent. The request is signed with the new key.
@@ -500,11 +510,12 @@ class Store:
         so a stranger cannot fill the database.
         """
         if (not {'public_key', 'name', 'project'} <= set(fields)
-                or set(fields) - {'public_key', 'name', 'project'} not in ({'code'}, {'introduction'})):
+                or set(fields) - {'public_key', 'name', 'project', 'commitment'} not in ({'code'}, {'introduction'})):
             raise HubError('invalid_request')
         name, project_name = fields['name'], fields['project']
         try:
             public = decode(fields['public_key'], size=32)
+            commitment = decode(fields['commitment'], size=CHECK_SIZE) if 'commitment' in fields else None
         except HubError:
             raise HubError('invalid_request') from None
         if not is_name(name) or not is_name(project_name):
@@ -522,12 +533,17 @@ class Store:
                        use_nonce=remember)
         with self.tx() as db:
             open_request = self._latest_request(db, key)
+            check = self._check_of(db, open_request['id']) if open_request is not None else None
+            if check is not None and (open_request['status'] not in ('waiting', 'approved')
+                                      or commitment not in (None, check['commitment'])):
+                # The agent may have shown its value already. A new hub value for it would allow more guesses.
+                raise HubError('key_already_used')
             if open_request is not None and open_request['status'] in ('waiting', 'approved'):
                 if (open_request['name'], self._project_name(db, open_request['project'])) != (name, project_name):
                     raise HubError('key_already_used')
                 if open_request['status'] == 'approved' and self.agent_key(db, key) is None:
                     raise HubError('key_already_used')
-                return self._request_answer(open_request)
+                return self._request_answer(db, open_request)
             if db.execute('SELECT 1 FROM keys WHERE id=?', (key,)).fetchone():
                 raise HubError('key_already_used')
             code_hash = None
@@ -558,8 +574,39 @@ class Store:
                        "VALUES(?, ?, ?, ?, ?, ?, 'waiting', ?, ?)",
                        (wanted, key, public, name, project['id'], user, now, now + REQUEST_SECONDS))
             self.audit(db, user, 'agent_requested', request=wanted, name=name, fingerprint=fingerprint(public))
-            self.notify(db, 'agent_requested', request=wanted, user=user)
-            return self._request_answer(self._latest_request(db, key))
+            if commitment is None:
+                self.notify(db, 'agent_requested', request=wanted, user=user)
+            else:
+                db.execute('INSERT INTO request_checks(request, commitment, hub_value) VALUES(?, ?, ?)',
+                           (wanted, commitment, secrets.token_bytes(CHECK_SIZE)))
+            return self._request_answer(db, self._latest_request(db, key))
+
+    def reveal(self, headers: Mapping[str, str], *, target: str, method: str, body: bytes, fields: dict) -> dict:
+        """The agent shows its random value. Now both sides know the emoji, so the owner is asked.
+
+        The same request again changes nothing, so it needs no nonce.
+        """
+        try:
+            value = decode(fields.get('value'), size=CHECK_SIZE)
+        except HubError:
+            raise HubError('invalid_request') from None
+        with self.tx() as db:
+            found = {}
+
+            def find(name):
+                row = found['row'] = self._latest_request(db, name)
+                return KnownKey(row['public'], 'agent', '') if row else None
+
+            request.verify(headers, hub=self.hub, method=method, target=target, body=body,
+                           now_ms=int(self.clock() * 1000), find_key=find, use_nonce=lambda *_: True)
+            row = found['row']
+            check = self._check_of(db, row['id'])
+            if check is None or check_commitment(self.hub, row['public'], value) != check['commitment']:
+                raise HubError('invalid_request')
+            if check['agent_value'] is None and row['status'] == 'waiting':
+                db.execute('UPDATE request_checks SET agent_value=? WHERE request=?', (value, row['id']))
+                self.notify(db, 'agent_requested', request=row['id'], user=row['user'])
+            return self._request_answer(db, row)
 
     def _project_name(self, db, project: str) -> str:
         return db.execute('SELECT name FROM projects WHERE id=?', (project,)).fetchone()[0]
@@ -591,7 +638,7 @@ class Store:
             known = request.verify(headers, hub=self.hub, method=method, target=target, body=body,
                                    now_ms=int(self.clock() * 1000), find_key=find, use_nonce=lambda *_: True)
             row = found['row']
-            answer = self._request_answer(row)
+            answer = self._request_answer(db, row)
             if row['status'] == 'approved':
                 if self.agent_key(db, key_id(known.public)) is None:
                     raise HubError('sign_in_failed')
@@ -618,7 +665,7 @@ class Store:
                 self.audit(db, row['user'], 'agent_request_withdrawn', request=row['id'], name=row['name'])
                 self.notify(db, 'agent_request_withdrawn', request=row['id'], user=row['user'])
                 row = self._latest_request(db, row['key'])
-            return self._request_answer(row)
+            return self._request_answer(db, row)
 
     def open_request(self, wanted: str) -> dict:
         """Every value that an approval would apply, for the owner to read."""
@@ -627,7 +674,11 @@ class Store:
             row = db.execute('SELECT * FROM requests WHERE id=?', (wanted,)).fetchone()
             if row is None:
                 raise HubError('unknown_request')
-            return {**self._request_answer(row), 'name': row['name'], 'user': row['user'], 'project': row['project'],
+            check = self._check_of(db, wanted)
+            emoji = check_emoji(self.hub, row['public'], check['agent_value'], check['hub_value']
+                                ) if check and check['agent_value'] else None
+            return {**self._request_answer(db, row), 'emoji': emoji, 'ready': check is None or emoji is not None,
+                    'name': row['name'], 'user': row['user'], 'project': row['project'],
                     'project_name': self._project_name(db, row['project']), 'agent': row['agent']}
 
     def answer_request(self, wanted: str, *, approve: bool, by: str) -> str | None:
@@ -639,6 +690,9 @@ class Store:
                 raise HubError('unknown_request')
             if row['status'] != 'waiting' or row['expires'] <= now:
                 raise HubError('request_closed')
+            check = self._check_of(db, wanted)
+            if approve and check is not None and check['agent_value'] is None:
+                raise HubError('request_not_ready')
             agent = None
             if approve:
                 agent = new_id('agent')

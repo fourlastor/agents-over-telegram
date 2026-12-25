@@ -9,6 +9,7 @@ The fixed examples in [`tests/data/hub_vectors.json`](../tests/data/hub_vectors.
 - **IDs** have a kind, `_` and 32 lowercase hexadecimal characters. The kinds are `hub`, `usr`, `prj`, `agt`, `svc`, `ses`, `key`, `msg`, `cnv` and `req`.
 - **Binary data** is base64url without padding. A reader refuses any other spelling of the same bytes.
 - **Keys** are Ed25519. A key ID is `key_` and the first 32 hexadecimal characters of the SHA-256 of the public key. The fingerprint that people compare is the first 20 characters of the same hash, in groups of four.
+- **Emoji** are what the owner compares when an agent joins. See [Four emoji](#four-emoji).
 - **Addresses** are `name@hub-host` for an agent and `name/ses_…@hub-host` for a session. Signed messages contain IDs, never addresses.
 
 ## Messages
@@ -68,3 +69,27 @@ POST
 - Every failure is `sign_in_failed`. The only exception is `clock_wrong`, which includes the hub's time. A request gets it only when its signature is correct.
 - The caller must refuse a request that has one of these headers twice.
 - The caller must allow a service account's key only for starting a session.
+
+## Four emoji
+
+The owner compares four emoji before they approve an agent: the agent shows them, and the hub's bot shows them. If they are the same, nobody between the agent and the hub has replaced the key.
+
+Four emoji are only 24 bits, so nobody may be able to try many keys or values until the emoji match. This order prevents that:
+
+1. The agent creates a new key and 32 random bytes, `agent_value`. It sends the key and a commitment. The commitment fixes `agent_value`, but does not show it.
+2. The hub stores the key and the commitment. Only then does it create its own 32 random bytes, `hub_value`, and send them.
+3. The agent stores `hub_value`. It never accepts another one for this key. Only then does it send `agent_value`.
+4. The hub checks `agent_value` against the commitment, and asks the owner.
+
+Somebody between the two would need one exchange with each side. In both, they must fix their own value before they see the last value of the other side. So they have one guess, and it is right once in about 16.7 million times. Another guess needs a new setup code from the owner.
+
+A line below is a value followed by a line feed, except the last one. The binary values are base64url without padding.
+
+| Value | SHA-256 of these lines |
+|---|---|
+| Commitment | `aot-hub-check-v1`, hub ID, public key, `agent_value` |
+| Emoji | `aot-hub-emoji-v1`, hub ID, public key, `agent_value`, `hub_value` |
+
+The first 24 bits of the second hash are four numbers of 6 bits, the highest bits first. Each number is a position in the list `EMOJI` in `identity.py`, starting at 0. It is the list that Matrix uses to compare keys. Clients show the name next to each emoji, because emoji look different on each system.
+
+An agent or a hub from before version 0.17.0 does not know the emoji. Both sides then show the fingerprint.

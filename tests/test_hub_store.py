@@ -7,7 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from agents_over_telegram.hub import HubError, mail, message, request, store as store_module
-from agents_over_telegram.hub.identity import KnownKey, SigningKey, decode, encode, new_id
+from agents_over_telegram.hub.identity import (KnownKey, SigningKey, check_commitment, check_emoji, decode, encode,
+                                               new_id)
 from agents_over_telegram.hub.store import OPERATOR, Caller, Store, introduce
 
 NOW = 1_798_000_000
@@ -191,6 +192,63 @@ def test_an_agent_joins_with_a_code_after_the_owner_approves(hub):
     assert (answer['status'], answer['agent'], answer['user']) == ('approved', agent, hub.anna)
     headers, rest = signed_request(store, key, '/v1/agents/list', {})
     assert store.sign_in(headers, **rest) == Caller(agent, key.id)
+
+
+def commitment(store, key, value=b'v' * 32):
+    return encode(check_commitment(store.hub, key.public, value))
+
+
+def reveal(store, key, value=b'v' * 32, **extra):
+    fields = {'value': encode(value), **extra}
+    headers, rest = signed_request(store, key, '/v1/enroll/reveal', fields)
+    return store.reveal(headers, fields=fields, **rest)
+
+
+def test_the_owner_is_asked_after_both_random_values_are_fixed(hub):
+    store, key = hub.store, SigningKey.create()
+    secret, fixed = store.setup_code(hub.anna), commitment(store, key)
+    wanted = enroll(store, key, 'new', code=secret, commitment=fixed)
+    told = len(store.notices())
+    # A lost answer: the same hub value again, also without the commitment.
+    assert enroll(store, key, 'new', code=secret, commitment=fixed) == wanted == enroll_status(store, key)
+    assert enroll(store, key, 'new', code=secret) == wanted
+    shown = store.open_request(wanted['request'])
+    assert (shown['ready'], shown['emoji']) == (False, None)
+    assert code(store.answer_request, wanted['request'], approve=True, by=hub.anna) == 'request_not_ready'
+    # Another value than the one that the commitment fixed.
+    assert code(reveal, store, key, b'w' * 32) == 'invalid_request' and len(store.notices()) == told
+    assert reveal(store, key) == wanted == reveal(store, key)
+    assert [notice['kind'] for notice in store.notices()[told:]] == ['agent_requested']
+    shown = store.open_request(wanted['request'])
+    assert shown['ready'] and shown['emoji'] == check_emoji(store.hub, key.public, b'v' * 32,
+                                                            decode(wanted['check'], size=32))
+    assert store.answer_request(wanted['request'], approve=True, by=hub.anna)
+
+
+def test_a_key_gets_only_one_hub_value(hub):
+    store, key = hub.store, SigningKey.create()
+    fixed = commitment(store, key)
+    enroll(store, key, 'new', code=store.setup_code(hub.anna), commitment=fixed)
+    secret = store.setup_code(hub.anna)
+    assert code(enroll, store, key, 'new', code=secret, commitment=commitment(store, key, b'w' * 32)) == 'key_already_used'
+    withdraw(store, key)
+    assert store.notices() == [] or store.notices()[-1]['kind'] != 'agent_requested'
+    for proof in ({'commitment': fixed}, {}):
+        assert code(enroll, store, key, 'new', code=secret, **proof) == 'key_already_used'
+    # The setup code still works for a new key.
+    other = SigningKey.create()
+    assert enroll(store, other, 'new', code=secret, commitment=commitment(store, other))['status'] == 'waiting'
+
+
+def test_a_wrong_commitment_or_value_is_refused(hub):
+    store, key = hub.store, SigningKey.create()
+    secret = store.setup_code(hub.anna)
+    for wrong in (None, 5, '', encode(b'v' * 31)):
+        assert code(enroll, store, key, 'new', code=secret, commitment=wrong) == 'invalid_request'
+    enroll(store, key, 'new', code=secret)  # As an agent from before the emoji.
+    assert code(reveal, store, key) == 'invalid_request'
+    assert code(reveal, store, SigningKey.create()) == 'sign_in_failed'
+    assert store.open_request(store.notices()[-1]['request'])['ready']
 
 
 def test_only_the_named_owner_can_answer_and_only_once(hub):

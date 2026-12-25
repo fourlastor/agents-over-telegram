@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import time
 from pathlib import Path
 
@@ -15,7 +16,8 @@ from . import hub_inbox, hub_link
 from .core import CoreError
 from .credentials import CredentialError, read_private_json, write_private_json
 from .hub import HubError
-from .hub.identity import SigningKey, encode, is_id, is_name, parse_address
+from .hub.identity import (CHECK_SIZE, SigningKey, check_commitment, check_emoji, decode, encode, is_id, is_name,
+                           parse_address)
 from .hub_client import HubClient, HubRefused, HubUnavailable, check_url
 
 DIRECTORY = 'hub'
@@ -152,28 +154,45 @@ def join(core, client_id, *, name, url=None, hub=None, project=None, code=None) 
         if any(old[field] != wanted[field] for field in ('hub', 'name', 'project')):
             # The owner can still approve the first request, and only this key can use it.
             raise CoreError('hub_request_open')
-        key = load_key(state, old)
+        key, reused = load_key(state, old), True
     else:
-        key = SigningKey.create()
+        key, old_key = SigningKey.create(), old and old['key']
         key.save(_key_path(state, key.id))
-    # Stored before the first attempt: after a lost answer, the next attempt must use the same key.
-    profile = _write(state, client_id, {**wanted, 'status': 'asked', 'key': key.id})
-    if old and old['key'] != key.id:
-        _forget_key(state, old)
+        # The check belongs to this key and is never used for another one.
+        old = {'check': {'mine': encode(secrets.token_bytes(CHECK_SIZE))}}
+        reused = False
+    # Stored before the first attempt: after a lost answer, the next attempt must use the same key and check.
+    profile = _write(state, client_id, {**wanted, 'status': 'asked', 'key': key.id,
+                                        **{field: old[field] for field in ('check', 'emoji') if field in old}})
+    if not reused and old_key:
+        _forget_key(state, {'key': old_key})
     body = {'public_key': encode(key.public), 'name': name, 'project': project}
+    if 'check' in profile:
+        body['commitment'] = encode(check_commitment(hub, key.public, decode(profile['check']['mine'], size=CHECK_SIZE)))
     if code is not None:
         body['code'] = code
     else:
         from .hub.store import introduce
         body['introduction'] = introduce(load_key(state, helper), hub=hub, public_key=key.public, name=name,
                                          project=project)
+    api = HubClient(url, hub, key, timeout=TOOL_TIMEOUT)
     try:
-        answer = HubClient(url, hub, key, timeout=TOOL_TIMEOUT).call('/v1/enroll', body)
+        try:
+            answer = api.call('/v1/enroll', body)
+        except HubRefused as error:
+            if error.code != 'invalid_request' or 'commitment' not in body:
+                raise
+            # A hub from before version 0.17.0 does not know the emoji. Its owner compares the fingerprint.
+            del body['commitment']
+            answer = api.call('/v1/enroll', body)
     except HubRefused as error:
         if error.final:
             # The hub has no request with this key, so nothing is waiting for an answer.
             _path(state, client_id).unlink(missing_ok=True)
             _forget_key(state, profile)
+            if reused and error.code == 'key_already_used':
+                # The first request is over, and its key cannot ask again. Once more, now with a new key.
+                return join(core, client_id, name=name, url=url, hub=hub, project=project, code=code)
         raise
     _answered(core, client_id, profile, answer)
     return check(core, client_id)
@@ -187,6 +206,16 @@ def _answered(core, client_id, profile, answer) -> dict:
     for name, kind in (('fingerprint', str), ('expires', int)):
         if type(answer.get(name)) is kind:
             changes[name] = answer[name]
+    check = profile.get('check')
+    if check and 'hub' not in check and 'check' in answer:
+        # Only the first value counts. After this machine has shown its own value, another one could be chosen to fit.
+        try:
+            value = decode(answer['check'], size=CHECK_SIZE)
+        except HubError:
+            raise HubUnavailable('invalid_answer') from None
+        changes['check'] = {**check, 'hub': answer['check']}
+        changes['emoji'] = check_emoji(profile['hub'], load_key(core.state_dir, profile).public,
+                                       decode(check['mine'], size=CHECK_SIZE), value)
     if any(profile.get(name) != value for name, value in changes.items()):
         profile = _write(core.state_dir, client_id, {**profile, **changes})
     return profile
@@ -200,7 +229,9 @@ def check(core, client_id) -> dict:
         raise CoreError('hub_not_connected')
     if profile['status'] == 'waiting':
         try:
-            answer = connect(state, profile).call('/v1/enroll/status', {})
+            api = connect(state, profile)
+            shown = _show_value(api, profile)
+            answer = api.call('/v1/enroll/status', {})
         except HubRefused as error:
             if error.code != 'sign_in_failed' or core.clock() <= profile.get('expires', 0):
                 raise
@@ -210,6 +241,8 @@ def check(core, client_id) -> dict:
         if current is None or current['status'] != 'waiting' or current['key'] != profile['key']:
             # Another process left the hub in the meantime.
             return status(core, client_id)
+        if shown:
+            profile = _write(state, client_id, {**profile, 'check': {**profile['check'], 'shown': True}})
         profile = _answered(core, client_id, profile, answer)
         if answer['status'] == 'approved':
             if not is_id(answer.get('agent'), 'agent'):
@@ -221,6 +254,18 @@ def check(core, client_id) -> dict:
             # Last, so a crash before this line only means that the same steps run again.
             _write(state, client_id, {**profile, 'status': 'approved'})
     return status(core, client_id)
+
+
+def _show_value(api, profile) -> bool:
+    """Show this machine's random value, only after the hub's value is stored here. The hub then asks the owner."""
+    check = profile.get('check') or {}
+    if 'hub' not in check or check.get('shown'):
+        return False
+    try:
+        api.call('/v1/enroll/reveal', {'value': check['mine']})
+    except HubRefused:
+        return False  # The status request that follows gives the reason.
+    return True
 
 
 def _open_session(core, client_id, name) -> None:
@@ -298,6 +343,8 @@ _NEXT = {
     'asked': 'The hub has not answered yet. Run the same aot hub join command again.',
     'waiting': ('The owner must approve this agent in their private chat with the hub\'s bot. Tell them the '
                 'fingerprint, so that they can compare it. AOT notices the approval by itself.'),
+    'emoji': ('The owner must approve this agent in their private chat with the hub\'s bot. Show them the four emoji with '
+              'their names, so that they can compare them. AOT notices the approval by itself.'),
     'declined': 'The owner declined this agent. Ask them before you try again.',
     'expired': 'Nobody approved this agent in time. Ask the owner for a new setup code, then run aot hub join again.',
     'withdrawn': 'This agent has no open request any more, and does not use the hub.',
@@ -310,11 +357,13 @@ def status(core, client_id) -> dict | None:
     profile = read(core.state_dir, client_id)
     if profile is None:
         return None
-    value = {name: profile.get(name) for name in ('status', 'url', 'hub', 'name', 'project', 'fingerprint')}
+    emoji = profile.get('emoji') if profile['status'] in OPEN else None
+    value = {name: profile.get(name) for name in ('status', 'url', 'hub', 'name', 'project')}
+    value.update({'emoji': emoji} if emoji else {'fingerprint': profile.get('fingerprint')})
     if profile['status'] in OPEN:
         value['expires_at'] = profile.get('expires')
     if profile['status'] != 'approved':
-        return {**value, 'next_step': _NEXT.get(profile['status'])}
+        return {**value, 'next_step': _NEXT.get('emoji' if emoji and profile['status'] == 'waiting' else profile['status'])}
     with core._db() as db:
         core._client(db, client_id)
         row = db.execute('SELECT * FROM hub_connections WHERE client_id=?', (client_id,)).fetchone()

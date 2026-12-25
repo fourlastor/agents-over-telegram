@@ -68,8 +68,14 @@ def _tool_arguments():
         return []
 
 
-def _emit(value):
-    print(json.dumps(value, indent=2, sort_keys=True))
+def _emit(value, *, readable=False):
+    """``readable`` keeps emoji as they are when the terminal can show them. Otherwise they are escaped."""
+    text = json.dumps(value, indent=2, sort_keys=True, ensure_ascii=not readable)
+    try:
+        text.encode(getattr(sys.stdout, "encoding", None) or "ascii")
+    except (UnicodeEncodeError, LookupError):
+        text = json.dumps(value, indent=2, sort_keys=True)
+    print(text)
 
 
 def _client(core, path, expected=None, *, allow_revoked=False):
@@ -935,7 +941,7 @@ def main():
                 from .onboarding import human_status
                 print(human_status(value))
             else:
-                _emit(value)
+                _emit(value, readable=args.command == "hub")
         return 0
     except (CredentialError, CoreError, TransportError, HubError) as error:
         # Even custom/fake exceptions cannot smuggle URLs or response data out.

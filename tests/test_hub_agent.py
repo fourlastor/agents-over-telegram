@@ -166,10 +166,10 @@ def test_an_agent_joins_after_the_owner_approves(machines, hub):
     machine.serve()
     ada = machine.agent('ada', approve=False)
     status = hub_agent.status(ada.core, ada.client)
-    assert status['status'] == 'waiting' and 'fingerprint' in status['next_step']
+    assert status['status'] == 'waiting' and 'four emoji' in status['next_step']
     with hub.store.tx() as db:
         wanted = db.execute('SELECT id FROM requests').fetchone()['id']
-    assert hub.store.open_request(wanted)['fingerprint'] == status['fingerprint']
+    assert hub.store.open_request(wanted)['emoji'] == status['emoji'] and status['emoji'].count(', ') == 3
     assert ada.tool('agent_list')['error']['code'] == 'hub_not_connected'
     hub.answer(status)
     notice, = until(lambda: hub_agent.uses_hub(machine.path, ada.client) and ada.take())
@@ -538,6 +538,69 @@ def test_an_agent_can_leave_a_hub_that_is_gone(machines, hub, approve):
     assert hub_agent.leave(ada.core, ada.client, force=True)['status'] == 'left'
 
 
+def spy(monkeypatch, change):
+    """Somebody between the agent and the hub. ``change`` gets every request and a function that passes it on."""
+    real, seen = hub_agent.HubClient.call, []
+
+    def call(self, path, body=None, **kwargs):
+        seen.append((path, body))
+        return change(path, body, lambda new=body: real(self, path, new, **kwargs))
+    monkeypatch.setattr(hub_agent.HubClient, 'call', call)
+    return seen
+
+
+def test_the_agent_never_accepts_a_second_hub_value(machines, hub, monkeypatch):
+    first, second = 'A' * 43, 'A' * 42 + 'E'
+
+    def change(path, body, forward):
+        # The value changes after the agent has shown its own.
+        return {**forward(), 'check': first if path == '/v1/enroll' else second}
+    seen = spy(monkeypatch, change)
+    ada = machines[0].agent('ada', approve=False)
+    shown = hub_agent.status(ada.core, ada.client)['emoji']
+    assert hub_agent.check(ada.core, ada.client)['emoji'] == shown
+    paths = [path for path, _ in seen]
+    assert paths.index('/v1/enroll') < paths.index('/v1/enroll/reveal') and paths.count('/v1/enroll/reveal') == 1
+    # The first request must not contain the agent's value.
+    value = next(body['value'] for path, body in seen if path == '/v1/enroll/reveal')
+    assert value not in json.dumps(seen[0][1])
+    with hub.store.tx() as db:
+        wanted = db.execute('SELECT id FROM requests').fetchone()['id']
+    assert hub.store.open_request(wanted)['emoji'] != shown
+
+
+def test_an_older_hub_shows_the_fingerprint(machines, hub, monkeypatch):
+    def change(path, body, forward):
+        if 'commitment' in (body or {}):
+            raise hub_agent.HubRefused(400, 'invalid_request', {})
+        return forward()
+    seen = spy(monkeypatch, change)
+    ada = machines[0].agent('ada', approve=False)
+    status = hub_agent.status(ada.core, ada.client)
+    assert 'emoji' not in status and 'fingerprint' in status['next_step'] and status['fingerprint']
+    assert '/v1/enroll/reveal' not in [path for path, _ in seen]
+    hub.answer(status)
+    assert hub_agent.check(ada.core, ada.client)['status'] == 'approved'
+
+
+def test_a_lost_reveal_is_sent_again(machines, hub, monkeypatch):
+    lost = [True]
+
+    def change(path, body, forward):
+        if path == '/v1/enroll/reveal' and lost:
+            lost.pop()
+            raise hub_agent.HubUnavailable('lost')
+        return forward()
+    spy(monkeypatch, change)
+    with pytest.raises(hub_agent.HubUnavailable):
+        machines[0].agent('ada', approve=False)
+    [client] = hub_agent.clients(machines[0].path)
+    core = machines[0].core
+    assert hub.store.notices() == [] and hub_agent.status(core, client)['emoji']
+    assert hub_agent.check(core, client)['status'] == 'waiting'
+    assert [notice['kind'] for notice in hub.store.notices()] == ['agent_requested']
+
+
 def test_a_check_that_was_under_way_does_not_undo_leaving(machines, hub, monkeypatch):
     ada = machines[0].agent('ada', approve=False)
     hub.answer({'name': 'ada'})
@@ -707,3 +770,13 @@ def test_the_hub_address_must_be_safe(machines, hub):
         hub_agent.join(machines[0].core, client, name='ada', url='http://hub.example.com', hub=hub.store.hub,
                        project='project', code='x')
     assert error.value.code == 'invalid_hub_url'
+
+
+@pytest.mark.parametrize('encoding, shown', [('utf-8', '🐶 Dog'), ('cp1252', '\\ud83d\\udc36 Dog')])
+def test_a_terminal_without_emoji_still_shows_the_names(monkeypatch, encoding, shown):
+    import io
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, 'stdout', io.TextIOWrapper(raw, encoding=encoding))
+    cli._emit({'emoji': '🐶 Dog'}, readable=True)
+    sys.stdout.flush()
+    assert shown in raw.getvalue().decode(encoding)

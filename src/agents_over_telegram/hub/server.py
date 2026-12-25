@@ -205,6 +205,8 @@ class Hub:
         store = self.store
         if target == '/v1/enroll':
             return await asyncio.to_thread(store.enroll, headers, fields=_fields(body), **signed)
+        if target == '/v1/enroll/reveal':
+            return await asyncio.to_thread(store.reveal, headers, fields=_only(_fields(body), {'value'}), **signed)
         if joining:
             _only(_fields(body), set())
             answer = store.enroll_status if target == '/v1/enroll/status' else store.withdraw_request
@@ -238,7 +240,7 @@ class Hub:
         return {'messages': mail.confirm(self.store, caller, _only(fields, {'messages'})['messages'])}
 
     _PATHS = {
-        '/v1/enroll': None, '/v1/enroll/status': None, '/v1/enroll/withdraw': None, '/v1/inbox/wait': None,
+        '/v1/enroll': None, '/v1/enroll/status': None, '/v1/enroll/withdraw': None, '/v1/enroll/reveal': None, '/v1/inbox/wait': None,
         '/v1/sessions': _start_session, '/v1/sessions/update': _update_session, '/v1/agents/list': _list_agents,
         '/v1/messages': _send, '/v1/messages/status': _status, '/v1/inbox/fetch': _fetch,
         '/v1/inbox/confirm': _confirm,
