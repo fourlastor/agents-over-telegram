@@ -16,6 +16,8 @@
     "scripts/bootstrap_runtime.py",
     "docs/",
     "src/agents_over_telegram/**/*.py",
+    "src/agents_over_telegram/hub/live.js",
+    "src/agents_over_telegram/hub/font/",
     "pyproject.toml",
     "uv.lock",
     "requirements/runtime.txt",
