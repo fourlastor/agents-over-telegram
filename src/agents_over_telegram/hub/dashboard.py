@@ -268,7 +268,8 @@ def problems(db, user: dict, known: dict, now: float, bot: str = 'the hub bot') 
     def add(icon: str, project: str, title: str, text, target: str | None = '', *, mine: bool = True, past: bool = False):
         answer.append({'icon': icon, 'project': project, 'title': title, 'text': text, 'target': target, 'mine': mine, 'past': past})
 
-    for found in db.execute("SELECT name, project, created, expires FROM requests WHERE user=? AND status='waiting' AND expires>? ORDER BY created",
+    for found in db.execute("SELECT name, project, created, expires FROM requests WHERE user=? AND status='waiting' AND expires>? AND id NOT IN "
+                            '(SELECT request FROM request_checks WHERE agent_value IS NULL) ORDER BY created',
                             (user['id'], now)):
         add('alert', found['project'], f"{found['name']} waits for your approval", [
             f"It asked {ago(found['created'], now)}, and the request ends in {left(found['expires'], now)}. Write /agents to ", bot, ' in Telegram.'], None)

@@ -92,4 +92,4 @@ A line below is a value followed by a line feed, except the last one. The binary
 
 The first 24 bits of the second hash are four numbers of 6 bits, the highest bits first. Each number is a position in the list `EMOJI` in `identity.py`, starting at 0. It is the list that Matrix uses to compare keys. Clients show the name next to each emoji, because emoji look different on each system.
 
-An agent or a hub from before version 0.17.0 does not know the emoji. Both sides then show the fingerprint.
+An agent or a hub from before version 0.17.0 does not know the emoji. Both sides then show the fingerprint. Each side computes it from the key that it has. The agent never shows a fingerprint from an answer, and refuses an answer with another one.

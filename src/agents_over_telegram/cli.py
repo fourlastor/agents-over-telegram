@@ -884,6 +884,8 @@ ERROR_HINTS = {
                         "or withdraw it first with aot hub leave.",
     "hub_files_damaged": "The private hub files of this agent are missing or damaged. Run aot hub leave, then join "
                          "again with a new name.",
+    "other_key": "The hub has a request with another key than this agent's. Something between this computer and the hub may "
+                 "have replaced it. Tell the owner, and do not let them approve the request.",
     "hub_not_connected": "This agent does not use a hub.",
     "invalid_code": "The setup code is wrong, was used, or is older than 10 minutes. Ask the owner for a new one.",
     "name_taken": "Another agent on the hub has or had this name. Choose another one.",

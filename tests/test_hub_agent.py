@@ -11,6 +11,7 @@ from agents_over_telegram import cli, hub_agent, hub_link, hub_service, mcp_serv
 from agents_over_telegram.core import Core, CoreError
 from agents_over_telegram.credentials import write_private_json
 from agents_over_telegram.hub import HubError, server
+from agents_over_telegram.hub.identity import SigningKey, encode, fingerprint
 from agents_over_telegram.hub.store import Store
 from agents_over_telegram.hub_client import HubRefused, HubUnavailable
 from agents_over_telegram.transport import FakeTransport
@@ -273,7 +274,7 @@ def test_a_second_agent_needs_no_code(machines, hub):
 def test_private_keys_are_private_and_not_in_the_profile(machines):
     ada = machines[0].agent('ada')
     folder = machines[0].path / 'hub'
-    assert len(list(folder.iterdir())) == 2
+    assert len(list(folder.iterdir())) == 4  # The profile, the key and the two values behind the emoji.
     if sys.platform != 'win32':
         assert all(path.stat().st_mode & 0o077 == 0 for path in folder.iterdir())
     assert 'seed' not in (folder / f'{ada.client}.json').read_text()
@@ -581,6 +582,70 @@ def test_an_older_hub_shows_the_fingerprint(machines, hub, monkeypatch):
     assert '/v1/enroll/reveal' not in [path for path, _ in seen]
     hub.answer(status)
     assert hub_agent.check(ada.core, ada.client)['status'] == 'approved'
+
+
+@pytest.mark.parametrize('honest', [True, False])
+def test_a_replaced_key_never_looks_right(machines, hub, monkeypatch, honest):
+    # It makes the agent fall back to the fingerprint, sends its own key to the hub, and passes the answers on.
+    machine, other = machines[0], SigningKey.create()
+    secret = hub.store.setup_code(hub.user)
+    real = hub_agent.HubClient.call
+
+    def call(self, path, body=None, **kwargs):
+        if 'commitment' in (body or {}):
+            raise HubRefused(400, 'invalid_request', {})
+        self.key = other
+        if path == '/v1/enroll':
+            body = {**body, 'public_key': encode(other.public)}
+        answer = real(self, path, body, **kwargs)
+        return answer if honest else {name: value for name, value in answer.items() if name != 'fingerprint'}
+    monkeypatch.setattr(hub_agent.HubClient, 'call', call)
+    client = machine.core.create_client('ada')['client_id']
+    details = {'name': 'ada', 'url': hub.url, 'hub': hub.store.hub, 'project': 'project', 'code': secret}
+    if honest:
+        with pytest.raises(HubRefused, match='other_key'):
+            hub_agent.join(machine.core, client, **details)
+    else:
+        hub_agent.join(machine.core, client, **details)
+    with hub.store.tx() as db:
+        wanted = db.execute('SELECT id FROM requests').fetchone()['id']
+    assert hub.store.open_request(wanted)['fingerprint'] == fingerprint(other.public)
+    shown = hub_agent.status(machine.core, client)['fingerprint']
+    assert shown is None if honest else shown == fingerprint(hub_agent.load_key(
+        machine.path, hub_agent.read(machine.path, client)).public) != fingerprint(other.public)
+
+
+def test_two_processes_keep_the_same_hub_value(machines, hub, monkeypatch):
+    # The hub's value is missing in the first answer. Then one process waits with an old copy of the profile
+    # while another one stores the first value and shows the agent's.
+    first, second = 'A' * 43, 'A' * 42 + 'E'
+    values, inner = [], []
+
+    def change(path, body, forward):
+        answer = forward()
+        answer.pop('check', None)
+        if path != '/v1/enroll/status':
+            return answer
+        if not values:
+            return answer
+        if not inner:
+            inner.append(True)
+            hub_agent.check(ada.core, ada.client)
+            hub_agent.check(ada.core, ada.client)
+            shown.append(hub_agent.status(ada.core, ada.client)['emoji'])
+            return {**answer, 'check': second}
+        return {**answer, 'check': first}
+    seen, shown = spy(monkeypatch, change), []
+    ada = machines[0].agent('ada', approve=False)
+    values.append(True)
+    assert hub_agent.check(ada.core, ada.client)['emoji'] == shown[0]
+    assert '/v1/enroll/reveal' in [path for path, _ in seen]
+    # Joining again also starts from an old copy, and keeps the value too.
+    assert machines[0].core and hub_agent.join(
+        ada.core, ada.client, name='ada', url=hub.url, hub=hub.store.hub, project='project', code='any')['emoji'] == shown[0]
+    # Leaving removes the key and both values.
+    hub_agent.leave(ada.core, ada.client)
+    assert not list((machines[0].path / 'hub').glob('key_*'))
 
 
 def test_a_lost_reveal_is_sent_again(machines, hub, monkeypatch):
