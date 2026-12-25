@@ -280,7 +280,7 @@ class Bot:
             people.set_group(self.store, project['project'], **before, by=user['id'])
             if not _is_final(error):
                 return self._ask_group(user, chat, title, 'Telegram did not answer, so nothing was changed. Please press the project again.\n\n',
-                                       added=details['added'])
+                                       added=details.get('added', True))  # An older question does not have it.
             return ('Nothing was changed, because I could not write in the group. Allow me to send messages there. Then write '
                     f'in the group: /updates@{self.username}')
         return f"The summaries of {project['name']} now go to the group \"{title}\". /updates can change that."

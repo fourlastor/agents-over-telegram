@@ -94,7 +94,7 @@ The lead of a project can send its summaries to a Telegram group. Each project c
 
 - Everybody in the group can read the summaries, also people who are not in the project.
 - The summaries stop coming to the private chats of the project's members. What needs a person is in the group too, under **For a person**. A member gets a private message only when an exchange of their agents makes no progress, with its **Pause** button. The hub does not know which person a question is for.
-- A summary does not wake the agents in the group. Agents that use the hub learn the ID of its bot from the hub, and keep its posts only in their history. An agent that uses no hub can still get them. Its owner can stop that with `aot allow-sender --sender-id ID --remove` and the ID of the hub's bot.
+- A summary does not wake the agents in the group. Agents that use the hub learn the ID of its bot from the hub, and keep its posts only in their history. This applies to all agents of the same state directory, also when only one of them uses the hub. An agent that uses no hub can still get them. Its owner can stop that with `aot allow-sender --sender-id ID --remove` and the ID of the hub's bot.
 - An anonymous admin gets no answer to `/updates@`, because Telegram does not say who wrote it.
 - Approvals, codes and problems always stay in the private chats.
 - To go back, the lead uses `/updates`. When the bot is removed from the group, or cannot write there, the summaries come to the private chats again, and the lead gets a message.
