@@ -26,7 +26,7 @@ from .identity import is_id
 from .mail import DAY, HOUR, NOT_PAUSED
 from .pages import (FONT, FONT_PATH, POLICY, Markup, ago, bullet, count, form, hidden, icon, join, left, line, link, mark, moment,
                     page, size, table, tag)
-from .pi import REASONS
+from .pi import ACCOUNTS, NO_KEYS, REASONS
 from .store import ONLINE_SECONDS, SETTINGS, Store, pair
 
 LOG = logging.getLogger(__name__)
@@ -375,6 +375,7 @@ class _Visit:
         done = {'removed': 'The agent was removed.', 'saved': 'Saved.', 'added': 'The project is ready, and you lead it.',
                 'person': 'The person was removed from the project.', 'project': 'The project was removed.',
                 'out': 'The hub is signed out of this provider.',
+                'in': 'The hub is signed in. Next, choose a model under Summaries.',
                 'testing': 'The hub tests the model now, and saves it if it works.'}.get(self.query.get('done'))
         return page(title, self._notice(done) if done else None,
                     None if project else tag('h1', title), *content, top=join(*top), live=live)
@@ -680,22 +681,33 @@ class _Visit:
         own = self.db.execute('SELECT * FROM watcher WHERE project=?', (project,)).fetchone()
         hub, model, hours = updates.plan(self.db, ''), own and own['model'], own and own['hours']
         testing, failed = self.chooser.testing, self.chooser.failed.get(project)
+        problem = updates.stopped(self.db, model)
         choices = [(str(value), every(value)) for value in sorted({*updates.EVERY, *([hours] if hours else [])} - {0})] + [('0', 'Never')]
         if project:
             choices.insert(0, ('', f'The same as the hub ({every(hub.hours).lower()})'))
         chosen = str(hours) if hours is not None else '' if project else str(hub.hours)
         state = None
         if testing and testing['project'] == project:
-            state = tag('p', f"The hub is testing {testing['model']}. This can take a few minutes.", class_='before warn', role='status')
-        elif failed:
+            state = tag('p', f"The hub is testing {testing['model']}. This page shows the result.", class_='before warn', role='status',
+                        data_soon=True)
+        elif failed and failed['model'] != model:
             state = tag('p', f"{failed['model']} was not saved, because {updates.reason(failed['error'])}.", class_='before bad', role='status')
+        elif problem:
+            state = tag('p', f"{model} {'still does not work' if failed else 'stopped working'}, because "
+                             f"{updates.reason(failed['error'] if failed else problem)}. To test it now, press Save.",
+                        class_='before bad', role='status')
         help_ = self.models if isinstance(self.models, str) else None
+        names, groups = [] if help_ else self.models or [], {}
+        for name in names:
+            groups.setdefault(name.partition('/')[0], []).append(name)
+        first = f"The same as the hub ({hub.model or 'none'})" if project else None if model else 'Choose a model'
+        options = [tag('option', first, value='', selected=not model) if first else None,
+                   tag('option', f'{model} (not in the list now)', value=model, selected=True) if model and model not in names else None,
+                   [tag('optgroup', [tag('option', name.partition('/')[2], value=name, selected=name == model) for name in found],
+                        label=provider) for provider, found in groups.items()]]
         return [state, tag('p', help_, class_='before') if help_ else None, self._fields(
             '/settings', 'Save', {'project': project},
-            tag('label', 'AI model for summaries', tag(
-                'input', name='model', value=model or '', list='models', maxlength='200', autocomplete='off', spellcheck='false',
-                placeholder=f"The same as the hub ({hub.model or 'none'})" if project else 'None yet')),
-            tag('datalist', [tag('option', value=name) for name in self.models or ()], id='models') if not help_ else None,
+            tag('label', 'AI model for summaries', tag('select', options, name='model')) if names or model else None,
             tag('label', 'How often summaries come', tag('select', [
                 tag('option', text, value=value, selected=value == chosen) for value, text in choices], name='hours'))),
             tag('p', "The provider of the model gets the text of the agents' messages. The hub tests a new model with two example "
@@ -706,7 +718,8 @@ class _Visit:
         failed = tag('p', f"Pi was not installed or updated, because {REASONS.get(pi.error, 'of an unexpected error')}.",
                      class_='bad') if pi.error else None
         if pi.working:
-            return [tag('p', 'The hub is installing Pi now. This can take a few minutes.', class_='panel empty', role='status')]
+            return [tag('p', 'The hub is installing Pi now. This page shows when it is ready.', class_='panel empty', role='status',
+                        data_soon=True)]
         if not pi.program:
             return [failed, tag('div', tag('p', tag('b', 'The hub needs the program Pi to ask an AI model.')), tag(
                 'p', 'It downloads Pi from the releases of Pi on GitHub, about 60 MB, into its own folder. After that it looks for a new '
@@ -724,9 +737,11 @@ class _Visit:
                                                                          class_='panel empty'),
                 [tag('h3', 'Add a provider'), self._fields(
                     '/pi-sign-in', 'Continue', {}, tag('label', 'Provider', tag('select', [
-                        tag('option', name, value=name) for name in providers], name='provider')),
-                    tag('label', 'How to sign in', tag('select', tag('option', 'With a key', value='key'), tag(
-                        'option', 'With an account, for example a subscription', value='account'), name='how')))]
+                        tag('option', 'Choose a provider', value='', selected=True),
+                        tag('optgroup', [tag('option', f'{name} ({ACCOUNTS[name]})', value=f'account:{name}')
+                                         for name in providers if name in ACCOUNTS], label='With an account'),
+                        tag('optgroup', [tag('option', name, value=f'key:{name}')
+                                         for name in providers if name not in NO_KEYS], label='With a key')], name='how', required=True)))]
                 if providers else tag('p', 'Pi did not list its providers.', class_='bad'),
                 tag('p', f"Pi {pi.state().get('version', '')}. The hub updates it by itself. The keys stay in the hub's folder on its "
                     'computer, and are not in its backups.', class_='note')]
@@ -735,27 +750,45 @@ class _Visit:
         one = self.chooser.pi.sign_in
         if one is None:
             raise HubError('not_found')
+        settings = link(ROOT + '/settings', 'Back to the settings', class_='button')
+        if one.ended == 0:
+            return self.page(f'Signed in to {one.provider}', tag('p', 'Next, choose the model that writes the summaries.', class_='lead'), tag(
+                'div', link(ROOT + '/settings#summaries', 'Choose a model', class_='button main'), class_='actions'), here='Settings')
+        text, question = one.shown, None
+        if one.answered and one.ended is None:
+            text = 'One moment, please.'
+        elif text.endswith((':', '?')) and one.ended is None:  # Then the last line is a question, and it becomes the name of the field.
+            text, _, question = text.rpartition('\n')
+            question = question.rstrip(':')
+        elif one.ended is None and one.key:
+            text = text or 'One moment, please.'
         lines = []
-        for part in re.split(r'(https://[^\s<>"]+)', one.shown):
+        for part in re.split(r'(https://[^\s<>"]+)', text.strip()):
             lines.append(link(part, part, rel='noreferrer', target='_blank') if part.startswith('https://') else part)
         if one.ended is not None:
-            end = [tag('p', 'The hub is signed in now. You can choose a model.' if one.ended == 0 else 'The sign-in did not work.',
-                       class_='good' if one.ended == 0 else 'bad', role='status'),
-                   tag('div', link(ROOT + '/settings', 'Back to the settings', class_='button'), class_='actions')]
-        else:
-            end = [self._fields('/pi-answer', 'Send', {}, tag('label', 'Your answer, if Pi asks for one', tag(
-                'input', name='answer', type='password' if one.key else 'text', required=True, maxlength='4000', autocomplete='off',
-                spellcheck='false'))),
-                tag('p', 'If Pi waits for you to sign in on another page, do that there. This page then updates itself. A sign-in can '
-                    'take at most 15 minutes.', class_='note'),
-                tag('div', self.form('/pi-cancel', 'Cancel', {}), class_='actions')]
-        return self.page(f'Sign in to {one.provider}', tag('div', lines or 'Pi is starting.', class_='panel empty text'), end, here='Settings')
+            return self.page(f'The sign-in to {one.provider} did not work', tag('p', 'Pi, the program that signs in, wrote this:',
+                                                                              class_='lead'),
+                             tag('div', lines, class_='panel empty text'),
+                             tag('div', self.form('/pi-sign-in', 'Try again', {
+                                 'how': f"{'key' if one.key else 'account'}:{one.provider}"}, class_='main'), settings,
+                                 class_='actions'), here='Settings')
+        secret = one.key or bool(re.search('key|token|secret|password', question or '', re.IGNORECASE))
+        field = self._fields('/pi-answer', 'Continue', {}, tag(
+            'label', question or 'Code or address from the other page, only if you are asked for it', tag(
+                'input', name='answer', type='password' if secret else 'text', required=True, maxlength='4000', autocomplete='off',
+                spellcheck='false')))
+        end = [field if question or not one.key else None,
+               tag('p', "The hub keeps this only in Pi's folder on its computer, and never shows a key again." if secret else
+                   'Sign in on the other page. This page then goes on by itself.', class_='note'),
+               tag('div', self.form('/pi-cancel', 'Cancel', {}), class_='actions')]
+        return self.page(f'Sign in to {one.provider}', tag('div', lines, class_='panel empty text') if text.strip() else None,
+                         tag('div', end, class_='steps', data_soon=True), here='Settings')
 
     def settings(self) -> bytes:
         rows = [tag('li', tag('div', link(f"{ROOT}/project/{project['id']}/manage", tag('b', project['name'])),
                               tag('div', 'Lead: ', project['lead'], class_='soft small')), data_key=project['id'])
                 for project in self.projects.values() if self.store.may_manage(self.db, self.user['id'], project['name'])]
-        return self.page('Settings', tag('h2', 'AI providers'), self._pi(), tag('h2', 'Summaries'), self._plan(), tag('h2', 'Projects'),
+        return self.page('Settings', tag('h2', 'AI providers'), self._pi(), tag('h2', 'Summaries', id='summaries'), self._plan(), tag('h2', 'Projects'),
                          tag('ul', rows, class_='panel') if rows else tag('p', 'You are not in a project yet.', class_='panel empty'),
                          tag('h2', 'New project'), self._fields('/project-new', 'Create project', {}, tag(
                              'label', 'Name, with lowercase letters, digits and hyphens', tag(
@@ -1005,14 +1038,17 @@ class Dashboard:
             case '/pi-cancel':
                 pi.cancel()
             case '/pi-sign-in':
-                pi.begin(provider, key=fields.get('how') != 'account')
+                how, _, provider = fields.get('how', '').partition(':')
+                if how not in ('account', 'key'):
+                    raise HubError('unknown_provider')
+                pi.begin(provider, key=how == 'key')
                 return self._go('/settings/sign-in')
             case '/pi-answer':
                 if pi.sign_in is None:
                     raise HubError('sign_in_over')
                 pi.sign_in.answer(fields.get('answer', ''))
                 pi.sign_in.settle()
-                return self._go('/settings/sign-in')
+                return self._go('/settings?done=in' if pi.sign_in.ended == 0 else '/settings/sign-in')
             case _:
                 raise HubError('not_found')
         return self._go('/settings')
@@ -1023,12 +1059,13 @@ class Dashboard:
             raise HubError('invalid_setting')
         with self.store.read() as db:
             own = db.execute('SELECT * FROM watcher WHERE project=?', (project,)).fetchone()
-        old = (own and own['model']) or ''
-        if model and model != old:
+            old = (own and own['model']) or ''
+            test = bool(model) and (model != old or updates.stopped(db, model) is not None)
+        if test:
             self.chooser.choose(project, model, by=user)
         updates.change_plan(self.store, project, hours=int(hours) if hours else None, by=user, clear=(
             *(() if hours else ('hours',)), *(('model',) if project and old and not model else ())))
-        return 'testing' if model and model != old else 'saved'
+        return 'testing' if test else 'saved'
 
     def _change(self, path: str, fields: dict, secret: str):
         if path == '/sign-in':

@@ -76,6 +76,8 @@ What the hub does with Pi:
 
 You can also use a Pi that you installed yourself, if the hub has not installed its own. Sign in with `pi auth login PROVIDER` as the operating system user of the hub, and run `aot hub updates --model PROVIDER/MODEL`. The hub does not update that Pi. If the hub runs as a service and `~/.pi` did not exist when it started, restart it.
 
+If the model stops working, the hub's bot tells all operators the reason and what to do. The hub asks the model a small test question when there was no summary for a day, so you also hear it while the agents are quiet. After a failure it tries again every 15 minutes if messages wait for a summary, and otherwise every hour. If its own Pi does not start, the hub installs it again.
+
 A model that a Pi extension adds does not work here, because the hub starts Pi without extensions.
 
 - **The provider of the model gets the text of the agents' messages.** Tell the owners which one you use.

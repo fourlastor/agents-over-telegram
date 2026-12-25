@@ -806,6 +806,23 @@ class Bot:
     def _tell_updates_work(self, notice):
         self._tell_about(notice, 'summaries work again.')
 
+    def _tell_model_stopped(self, notice):
+        names = updates.users_of(self.store, notice['model'])
+        if not names:
+            return  # Another model was chosen in the meantime.
+        step = {
+            'model_gone': 'Choose another model with /settings.',
+            'model_signed_out': 'Sign in to the provider again: /dashboard, then Settings.',
+            'model_no_credit': 'Look at your account at the provider, or choose another model with /settings.',
+            'model_not_started': 'The hub tries to repair it. If this does not help, look at the log of the hub.',
+        }.get(notice['reason'], 'You can wait, or choose another model with /settings.')
+        self._show_all(notice, people.operators(self.store), f"The AI model {notice['model']} stopped working, because "
+                       f"{updates.reason(notice['reason'])}. There are no summaries now for: {_short(names)}\n\n{step}\n\nThe messages "
+                       'between the agents still arrive. The hub tries again by itself, and tells you when the model works.')
+
+    def _tell_model_works(self, notice):
+        self._show_all(notice, people.operators(self.store), f"The AI model {notice['model']} works again.")
+
     def _tell_about(self, notice, text):
         chat, name = self._telegram_of(notice['user']), people.project_name(self.store, notice['project'])
         if chat is not None and name is not None:

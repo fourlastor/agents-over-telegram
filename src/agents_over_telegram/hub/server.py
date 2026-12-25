@@ -305,7 +305,7 @@ def serve(store: Store, *, port: int, bot=None) -> None:
     chooser = hub.dashboard.chooser
     if bot is not None:
         bot.chooser = chooser
-    helpers = [chooser, Watcher(store, can_tell=bot is not None), *([bot] if bot is not None else [])]
+    helpers = [chooser, Watcher(store, can_tell=bot is not None, repair=chooser.pi.repair), *([bot] if bot is not None else [])]
 
     class Server(uvicorn.Server):
         async def startup(self, sockets=None):

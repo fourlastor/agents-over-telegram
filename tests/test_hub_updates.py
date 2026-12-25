@@ -269,6 +269,60 @@ def two_projects(ready):
     return join(ready.store, ready.anna, 'c1', 'other'), join(ready.store, ready.anna, 'c2', 'other')
 
 
+def test_operators_hear_once_when_the_model_stops_and_when_it_works(ready):
+    hub, repaired = ready, []
+    c1, c2 = two_projects(hub)
+    with hub.store.tx() as db:
+        db.execute('UPDATE users SET operator=1 WHERE id=?', (hub.anna,))
+    watcher = watch(hub, HubError('provider_down'), repair=lambda: repaired.append(1))
+    send(hub.store, hub.a1, hub.b1)
+    send(hub.store, c1, c2)
+    later(hub, watcher)
+    later(hub, watcher, 2 * RETRY_SECONDS)
+    # One message for two projects. Bruno is no operator, and hears it for his project.
+    assert [notice['reason'] for notice in notices(hub, 'model_stopped')] == ['provider_down']
+    assert [notice['user'] for notice in notices(hub, 'updates_failed')] == [hub.bruno]
+    assert set(updates.users_of(hub.store, 'some/model')) == {'project', 'other'}
+    # A reason that needs a person is told too, and one that does not is not.
+    for reason in ('model_not_started', 'model_busy'):
+        watcher.model.answer = HubError(reason)
+        later(hub, watcher, RETRY_SECONDS)
+    assert [notice['reason'] for notice in notices(hub, 'model_stopped')] == ['provider_down', 'model_not_started'] and repaired
+    watcher.model.answer = {**EMPTY, 'done': ['Something.']}
+    later(hub, watcher, RETRY_SECONDS)
+    assert len(notices(hub, 'model_works')) == 1
+    assert [notice['user'] for notice in notices(hub, 'updates_work')] == [hub.bruno]
+
+
+def test_a_quiet_hub_also_notices_that_the_model_is_gone(ready):
+    watcher = watch(ready)
+    later(ready, watcher, updates.DAY + HOUR)
+    assert len(watcher.model.asked) == 1 and not notices(ready, 'model_stopped')
+    watcher.model.answer = HubError('model_gone')
+    later(ready, watcher, updates.DAY + 2 * HOUR)
+    assert [notice['model'] for notice in notices(ready, 'model_stopped')] == ['some/model']
+    assert len(watcher.model.asked) == 4  # Then every hour.
+    # Another model was tested and chosen, so the old problem is forgotten.
+    updates.change_plan(ready.store, model='other/model')
+    with ready.store.tx() as db:
+        assert updates.stopped(db, 'some/model') is None
+    assert updates.users_of(ready.store, 'some/model') == []
+
+
+@pytest.mark.parametrize('text, reason', [
+    ('Warning: Model "x" not found for provider "y". Using custom model id.\n400: {"message":"Model x isn\'t included in OpenCode Go."}',
+     'model_gone'),
+    ('Warning: Model "x" not found for provider "y". Using custom model id.\n401: {"type":"authentication_error"}', 'model_signed_out'),
+    ('Error: Model "x/y" not found. Use --list-models to see available models.', 'model_gone'),
+    ('No API key found for google.\n\nUse /login to log into a provider', 'model_signed_out'),
+    ('402: insufficient credits', 'model_no_credit'), ('429: You exceeded your current quota', 'model_no_credit'),
+    ('429: slow down', 'model_busy'), ('503: overloaded', 'provider_down'), ('TypeError: fetch failed', 'provider_down'),
+    ('something else', 'model_failed')])
+def test_the_reason_comes_from_what_pi_says(text, reason):
+    assert updates._why(1, text) == reason
+    assert updates._why(127, text) == updates._why(-9, text) == 'model_not_started'
+
+
 def test_a_failed_save_does_not_ask_the_model_again_at_once(ready, monkeypatch):
     c1, c2 = two_projects(ready)
     watcher = watch(ready)
@@ -475,6 +529,7 @@ def test_what_can_go_wrong_with_pi(tmp_path, monkeypatch):
     def ask(body):
         return code(updates.Model().ask, program(tmp_path, body), 'some/model', 'x' * 200_000)
     assert ask('sys.exit(1)') == 'model_failed'
+    assert ask('sys.exit("401: refused")') == 'model_signed_out'
     assert ask('print("x" * 100_000)') == 'model_answer_invalid'
     assert code(updates.Model().ask, str(tmp_path / 'missing'), 'm', 'x') == 'model_not_started'
     monkeypatch.setattr(updates, 'MODEL_SECONDS', 0.5)

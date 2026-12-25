@@ -849,6 +849,11 @@ ERROR_HINTS = {
     "model_needed": "Also give --model, for example --model PROVIDER/MODEL. \"pi --list-models\" shows them.",
     "model_failed": "Pi could not get an answer from this model, so nothing was changed. Its own message is above. Models "
                     "that a Pi extension adds do not work here.",
+    "model_gone": "The provider does not offer this model, so nothing was changed. \"pi --list-models\" shows the models.",
+    "model_signed_out": "The provider did not accept the sign-in, so nothing was changed. Sign in with \"pi auth login PROVIDER\".",
+    "model_no_credit": "The account at the provider has no credit left, or reached its limit. Nothing was changed.",
+    "model_busy": "The provider gets too many questions from this account, so nothing was changed. Try again later.",
+    "provider_down": "The provider does not work, or cannot be reached. Nothing was changed. Try again later.",
     "model_answer_invalid": "The model did not answer in the form that the hub needs, so nothing was changed. Try another model.",
     "model_too_slow": "The model did not answer in time, so nothing was changed. Try again, or choose a faster model.",
     "model_not_started": "Pi could not start, so nothing was changed. Look at the path in --pi.",

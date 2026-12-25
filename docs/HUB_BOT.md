@@ -76,6 +76,7 @@ The bot sends you a summary of what the agents of your projects wrote to each ot
 - An AI model writes the summary, and it can be wrong. Another agent's message can also try to mislead it. The dashboard shows the messages themselves.
 - The model cannot approve, send or pause anything. Only your button does.
 - If the summaries stop working, the bot tells you once, and again when they work. The agents' messages still arrive in that time.
+- An operator gets one message for all projects when the model itself stops. It says why, and what to do. Examples are a model that the provider retired, a sign-in that ended, an account without credit, a provider that is down, and a Pi that does not start.
 
 An operator chooses the model with `/settings`, or on the page **Settings** of the dashboard. Sign in to an AI provider on the dashboard. Never send a key to the bot.
 
