@@ -356,6 +356,36 @@ class Store:
             if db.execute('INSERT OR IGNORE INTO members(project, user) VALUES(?, ?)', (project, user)).rowcount:
                 self.audit(db, by, 'member_added', project=project, user=user)
 
+    def remove_member(self, project: str, user: str, *, by: str) -> list[str]:
+        """Take a person out of a project, with all of their agents in it. Returns the names of these agents.
+
+        The account stays linked, also when no project is left. The messages stay in the project's log.
+        """
+        with self.tx() as db:
+            row = db.execute('SELECT * FROM projects WHERE id=?', (project,)).fetchone()
+            if row is None:
+                raise HubError('unknown_project')
+            if by not in (OPERATOR, row['lead']) and not db.execute('SELECT 1 FROM users WHERE id=? AND operator=1',
+                                                                    (by,)).fetchone():
+                raise HubError('not_allowed')
+            if user == row['lead']:
+                raise HubError('project_lead')
+            if not db.execute('DELETE FROM members WHERE project=? AND user=?', (project, user)).rowcount:
+                raise HubError('unknown_user')
+            # First the roles, so that no agent gets one that ends a moment later.
+            for role in db.execute('DELETE FROM roles WHERE project=? AND user=? RETURNING *', (project, user)).fetchall():
+                self.audit(db, by, 'role_ended', role=self._role(role))
+            for wanted in db.execute("UPDATE requests SET status='declined' WHERE project=? AND user=? AND status='waiting' "
+                                     'RETURNING id, name', (project, user)).fetchall():
+                self.audit(db, by, 'agent_declined', request=wanted['id'], agent=None, name=wanted['name'])
+            agents = db.execute('SELECT * FROM agents WHERE project=? AND user=? AND removed IS NULL ORDER BY name',
+                                (project, user)).fetchall()
+            for agent in agents:
+                self._remove_agent(db, agent, by)
+            self.audit(db, by, 'member_removed', project=project, user=user)
+            self.notify(db, 'member_removed', project=row['name'], user=user)
+            return [agent['name'] for agent in agents]
+
     # Joining
 
     def setup_code(self, user: str) -> str:
@@ -638,30 +668,33 @@ class Store:
 
     def remove_agent(self, agent: str, *, by: str) -> None:
         """Stop an agent at once. Messages to and from it that nobody has received are withdrawn."""
-        now = self.clock()
         with self.tx() as db:
             row = self.active_agent(db, agent)
             if row is None:
                 raise HubError('unknown_agent')
             if by not in (OPERATOR, row['user']):
                 raise HubError('not_allowed')
-            db.execute('UPDATE agents SET removed=? WHERE id=?', (now, agent))
-            db.execute('UPDATE keys SET ended=? WHERE agent=? AND ended IS NULL', (now, agent))
-            db.execute('UPDATE sessions SET ended=? WHERE agent=? AND ended IS NULL', (now, agent))
-            for role in db.execute('SELECT * FROM roles WHERE holder=? OR backup=?', (agent, agent)).fetchall():
-                left = role['backup'] if role['holder'] == agent else role['holder']
-                if left is None:
-                    db.execute('DELETE FROM roles WHERE project=? AND name=? AND user=?',
-                               (role['project'], role['name'], role['user']))
-                    self.audit(db, by, 'role_ended', role=self._role(role))
-                    self.notify(db, 'role_ended', role=self._role(role), user=row['user'])
-                else:
-                    self._save_role(db, self._role(role), left, None, left)
-                    if left != role['current']:
-                        self.audit(db, by, 'role_moved', role=self._role(role), current=left)
-            db.execute("UPDATE deliveries SET status='withdrawn', changed=? WHERE status='queued' AND (receiver=? OR "
-                       "seq IN (SELECT seq FROM messages WHERE sender=?))", (now, agent, agent))
-            self.audit(db, by, 'agent_removed', agent=agent, name=row['name'])
+            self._remove_agent(db, row, by)
+
+    def _remove_agent(self, db, row, by: str) -> None:
+        now, agent = self.clock(), row['id']
+        db.execute('UPDATE agents SET removed=? WHERE id=?', (now, agent))
+        db.execute('UPDATE keys SET ended=? WHERE agent=? AND ended IS NULL', (now, agent))
+        db.execute('UPDATE sessions SET ended=? WHERE agent=? AND ended IS NULL', (now, agent))
+        for role in db.execute('SELECT * FROM roles WHERE holder=? OR backup=?', (agent, agent)).fetchall():
+            left = role['backup'] if role['holder'] == agent else role['holder']
+            if left is None:
+                db.execute('DELETE FROM roles WHERE project=? AND name=? AND user=?',
+                           (role['project'], role['name'], role['user']))
+                self.audit(db, by, 'role_ended', role=self._role(role))
+                self.notify(db, 'role_ended', role=self._role(role), user=row['user'])
+            else:
+                self._save_role(db, self._role(role), left, None, left)
+                if left != role['current']:
+                    self.audit(db, by, 'role_moved', role=self._role(role), current=left)
+        db.execute("UPDATE deliveries SET status='withdrawn', changed=? WHERE status='queued' AND (receiver=? OR "
+                   "seq IN (SELECT seq FROM messages WHERE sender=?))", (now, agent, agent))
+        self.audit(db, by, 'agent_removed', agent=agent, name=row['name'])
 
     # Coordinators
 

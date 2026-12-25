@@ -88,12 +88,12 @@ The running hub copies its database once a day to the folder `backups`, inside t
 
 ## Restore a backup
 
-An old backup can bring back an agent that was removed, a coordinator that was replaced, or an exchange that was paused. The hub therefore accepts no agent after a restore until you have looked.
+An old backup can bring back a person or an agent that was removed, a coordinator that was replaced, or an exchange that was paused. The hub therefore accepts no agent after a restore until you have looked.
 
 1. Stop the hub.
 2. Run `aot hub restore FILE`. It keeps the replaced database in `backups`, also for 7 days. When it can read that database, it lists what changed after the backup.
 3. Run `aot hub review`. It shows all people, agents, coordinators and paused exchanges. Compare them with the list of changes.
-4. Remove a wrong agent with `aot hub review --remove NAME`. To pause an exchange again or to change a coordinator, start the hub and use its bot. The bot works before the review is finished.
+4. Remove a wrong agent with `aot hub review --remove NAME`. To remove a person, to pause an exchange again or to change a coordinator, start the hub and use its bot. The bot works before the review is finished.
 5. When everything is correct, run `aot hub review --accept`. A running hub accepts the agents at once.
 
 What does not come back:

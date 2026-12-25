@@ -280,6 +280,68 @@ def test_an_agent_is_removed_after_a_second_question(chat):
     assert people.agents_of(chat.store, agent.user) == []
 
 
+def test_an_operator_creates_a_project_and_invites_someone_who_is_already_linked(chat):
+    assert 'Your projects: project.' in chat.write(OPERATOR, '/project')[0]['text']
+    assert 'lowercase' in chat.write(OPERATOR, '/project My Site')[0]['text']
+    assert 'already has a project' in chat.write(OPERATOR, '/project project')[0]['text']
+    assert 'you lead it' in chat.write(OPERATOR, '/project website')[0]['text']
+    assert chat.write(KIM, '/project mine')[0]['text'] == chat.write(KIM, '/people')[0]['text'] == 'You may not do this.'
+    assert [row['name'] for row in people.projects_of(chat.store, chat.user(KIM))] == ['project']
+    [which] = chat.write(OPERATOR, '/invite Kim')
+    link = re.search(r'start=(\S+)', chat.press(OPERATOR, which, 'website')['text']).group(1)
+    chat.write(KIM, f'/start {link}')
+    chat.press(OPERATOR, chat.tell()[0], 'Confirm')
+    assert [row['name'] for row in people.projects_of(chat.store, chat.user(KIM))] == ['project', 'website']
+
+
+def test_a_person_is_removed_from_one_project_with_their_agents(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    here, elsewhere = people.projects_of(chat.store, olga)[0]['id'], chat.store.add_project('website', olga)
+    chat.store.add_member(elsewhere, kim)
+    first, second, boss = (join(chat.store, user, name) for user, name in ((kim, 'first'), (kim, 'second'), (olga, 'boss')))
+    join(chat.store, kim, 'other', project='website')
+    for user, agent, backup in ((kim, first, second.id), (olga, boss, None)):
+        chat.store.set_role({'name': 'user_coordinator', 'project': here, 'user': user}, agent.id, backup, by=user)
+    send(chat.store, boss, first)
+    enroll(chat.store, SigningKey.create(), 'late', code=chat.store.setup_code(kim))
+    waiting = chat.tell()[-1]
+
+    mine, _ = chat.write(OPERATOR, '/people')
+    assert 'Olga (lead): 1 agent\nKim: 2 agents' in mine['text'] and labels(mine) == ['Remove Kim']
+    sure = chat.press(OPERATOR, mine, 'Remove Kim')
+    assert f'Telegram ID: {KIM}\nAgents: first, second\n' in sure['text'] and len(people.agents_of(chat.store, kim)) == 3
+    assert chat.press(OPERATOR, sure, 'Remove Kim')['text'] == 'Kim was removed from project. Removed agents: first, second.'
+    [told] = chat.tell()  # Nothing about a coordinator that Kim should choose.
+    assert told['chat']['id'] == KIM and 'no longer in the project project' in told['text']
+
+    assert [row['name'] for row in people.agents_of(chat.store, kim)] == ['other']
+    assert [row['name'] for row in people.projects_of(chat.store, kim)] == ['website']
+    assert set(people.roles_of(chat.store, here)) == {olga}
+    assert code(send, chat.store, boss, first) == 'agent_removed'
+    assert 'already over' in chat.press(KIM, waiting, 'Approve')['text']
+    assert code(enroll, chat.store, SigningKey.create(), 'again', code=chat.store.setup_code(kim)) == 'unknown_project'
+    # The same person can come back.
+    chat.store.add_member(here, kim)
+    enroll(chat.store, SigningKey.create(), 'again', code=chat.store.setup_code(kim))
+
+
+def test_who_can_remove_whom(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    project = people.projects_of(chat.store, olga)[0]['id']
+    lee = chat.store.add_user('Lee', telegram_id=STRANGER)
+    chat.store.add_member(project, lee)
+    assert code(chat.store.remove_member, project, lee, by=kim) == 'not_allowed'
+    assert code(chat.store.remove_member, project, olga, by=olga) == 'project_lead'
+    [listed] = chat.write(OPERATOR, '/people')
+    sure = chat.press(OPERATOR, listed, 'Remove Lee')
+    assert chat.press(OPERATOR, sure, 'Cancel')['text'] == 'Lee was not removed.'
+    [listed] = chat.write(OPERATOR, '/people')
+    sure = chat.press(OPERATOR, listed, 'Remove Lee')
+    chat.store.remove_member(project, lee, by=olga)
+    assert 'no longer in the project' in chat.press(OPERATOR, sure, 'Remove Lee')['text']
+    assert [row['name'] for row in people.members_of(chat.store, project)] == ['Olga', 'Kim']
+
+
 def test_exchanges_can_be_paused_and_resumed(chat):
     one, two = join(chat.store, chat.user(KIM), 'one'), join(chat.store, chat.user(KIM), 'two')
     chat.tell()

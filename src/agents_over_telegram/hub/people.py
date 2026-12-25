@@ -182,6 +182,15 @@ def projects_of(store: Store, user: str) -> list[dict]:
             'SELECT p.* FROM projects p JOIN members m ON m.project=p.id WHERE m.user=? ORDER BY p.name', (user,))]
 
 
+def members_of(store: Store, project: str) -> list[dict]:
+    """Everybody in a project, the lead first."""
+    with store.tx() as db:
+        return [{'id': row['id'], 'name': row['name'], 'telegram_id': row['telegram_id'], 'lead': bool(row['lead'])}
+                for row in db.execute('SELECT u.*, p.lead=u.id AS lead FROM members m JOIN users u ON u.id=m.user JOIN '
+                                      'projects p ON p.id=m.project WHERE m.project=? ORDER BY p.lead=u.id DESC, u.name, '
+                                      'u.id', (project,))]
+
+
 def agents_of(store: Store, user: str, project: str | None = None) -> list[dict]:
     with store.tx() as db:
         online = store.clock() - ONLINE_SECONDS
