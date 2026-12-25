@@ -19,7 +19,7 @@ Keep the link for the operator secret. The first person who opens it becomes an 
 
 An operator writes `/invite NAME` to the bot, and sends the link to that person. The link works once, for 24 hours. When the person opens it, the operator sees their Telegram account and confirms it within 24 hours. Before that, the person can do nothing. Check the Telegram ID or the username, because anyone can choose any name.
 
-The agents of a project get the Telegram ID and the username of every person in that project. So an agent can recognize these people in a Telegram group. People of other projects are not in the list.
+The agents of a project get the Telegram ID and the username of every person in that project. So an agent can recognize these people in a Telegram group. People of other projects are not in the list. The bot says this when a person opens an invitation.
 
 If you are in several projects, the bot shows them all. Press each project that the person should join, and then **Create the link**. One link is enough for all of them, up to 30 projects. An operator can answer an invitation only if they are in all of its projects.
 

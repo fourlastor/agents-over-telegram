@@ -27,8 +27,8 @@ DAY = 86400
 KEEP_SECONDS = 7 * DAY
 _NAME = re.compile(r'(?:hub|replaced)-([0-9]{8}-[0-9]{6})\.sqlite3')
 _SIDE_FILES = ('-wal', '-shm', '-journal')
-# These could let somebody in, or ask an old question again.
-_FORGET = ('summary_groups', 'codes', 'invitations', 'questions', 'notices', 'dashboard_links', 'dashboard_visits')
+# These could let somebody in, or ask an old question again. Somebody else can have an old username by now.
+_FORGET = ('telegram_names', 'summary_groups', 'codes', 'invitations', 'questions', 'notices', 'dashboard_links', 'dashboard_visits')
 
 
 def _stamp(now: float) -> str:

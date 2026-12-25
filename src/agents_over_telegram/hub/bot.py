@@ -199,7 +199,11 @@ class Bot:
         for kind in ('message', 'callback_query'):  # After it, because /start can link the account.
             sender = (update.get(kind) or {}).get('from') if isinstance(update.get(kind), dict) else None
             if isinstance(sender, dict) and type(sender.get('id')) is int:
-                people.saw_account(self.store, sender)
+                try:
+                    people.saw_account(self.store, sender)
+                except HubError:
+                    # The work is done, and an error here would do it again. The next message brings the name too.
+                    pass
 
     def _handle(self, update: dict) -> None:
         if isinstance(update.get('callback_query'), dict):
@@ -383,7 +387,8 @@ class Bot:
                             + '\n\nThe hub can summarize what the agents write. For that it needs an AI model: choose one with '
                               '/settings.')
             return
-        self.show(chat, 'Thank you. The operator of the hub must confirm your account now. You will get a message here.')
+        self.show(chat, 'Thank you. The operator of the hub must confirm your account now. You will get a message here.\n\n'
+                        'The people and agents of your projects can see your Telegram ID and username.')
 
     @staticmethod
     def _invitation(row: dict) -> Screen:

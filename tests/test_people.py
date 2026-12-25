@@ -1,4 +1,6 @@
 """An agent knows which Telegram account belongs to its own user, and to the people in its hub project."""
+from agents_over_telegram.hub import HubError, backup, people
+from agents_over_telegram.hub.store import Store
 from agents_over_telegram.mcp_server import call_tool
 from agents_over_telegram.onboarding import human_status
 from test_core import append, bind, env  # noqa: F401
@@ -60,3 +62,25 @@ def test_the_owner_hint_comes_with_the_owners_message(env):
     append(transport, 'from the owner', sender=101)
     core.collect()
     assert 'your own user' in call_tool(core, client, 'messages_poll', {})['result']['owner_guidance']
+
+
+def test_a_busy_database_does_not_repeat_a_command(chat, monkeypatch):
+    def busy(*args):
+        raise HubError('storage_busy')
+    monkeypatch.setattr(people, 'saw_account', busy)
+    before = len(chat.telegram.sent)
+    chat.update(message={'message_id': 1, 'chat': {'id': OPERATOR, 'type': 'private'}, 'text': '/help',
+                         'from': {'id': OPERATOR, 'is_bot': False}})
+    chat.bot.read()
+    assert len(chat.telegram.sent) == before + 1
+
+
+def test_a_restore_forgets_usernames(chat):
+    people.saw_account(chat.store, {'id': KIM, 'username': 'kim'})
+    path, now = chat.path, chat.clock.now
+    chat.store.close()
+    backup.restore(path, backup.make(path, now), now)
+    store = Store(path, clock=chat.clock)
+    with store.tx() as db:
+        assert db.execute('SELECT count(*) FROM telegram_names').fetchone()[0] == 0
+    store.close()

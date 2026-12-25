@@ -107,6 +107,7 @@ def test_the_first_operator_and_an_invited_person(new):
     [wait] = new.write(KIM, f'/start {link}')
     [asked] = new.tell()
     assert wait['chat']['id'] == KIM and asked['chat']['id'] == OPERATOR
+    assert 'can see your Telegram ID and username' in wait['text']
     assert 'Invited: Kim' in asked['text'] and f'Telegram ID: {KIM}\nUsername: none\nName in Telegram: P{KIM}\n' in asked['text']
     # Nothing works before the confirmation, and the link is used up.
     assert people.linked_user(new.store, KIM) is None and new.write(KIM, '/agent') == []
