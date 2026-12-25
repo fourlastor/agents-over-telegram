@@ -602,42 +602,69 @@ class Bot:
     # --- Coordinators ---
 
     def _do_coordinators(self, user, _rest):
-        lines, buttons = [], []
-        for project in people.projects_of(self.store, user['id']):
-            roles = people.roles_of(self.store, project['id'])
-            known = people.names(self.store, [agent for row in roles.values() for agent in
-                                              (row['holder'], row['backup'], row['current']) if agent])
-            for owner, title in ((user['id'], 'Your coordinator'), ('', 'Project coordinator')):
-                row = roles.get(owner)
-                text = 'nobody'
-                if row:
-                    backup = known[row['backup']]['name'] if row['backup'] else 'none'
-                    text = f"{known[row['holder']]['name']}, backup: {backup}"
-                    if row['current'] != row['holder']:
-                        text += f" (now: {known[row['current']]['name']})"
-                lines.append(f"{title} in {project['name']}: {text}")
-                if owner or project['lead']:
-                    role = {'name': 'user_coordinator' if owner else 'project_coordinator', 'project': project['id'],
-                            **({'user': owner} if owner else {})}
-                    buttons.append((f"Choose: {title.lower()}, {project['name']}",
-                                    {'role': role, 'title': title, 'project': project['name']}))
-        if not buttons:
+        projects = people.projects_of(self.store, user['id'])
+        if not projects:
             return ['You are not in a project yet.']
-        return [_overview('A coordinator can write to the coordinators of other people. The backup takes over while the first '
-                       'one is offline.\n\n' + _short(lines), 'role', buttons)]
+        about = 'A coordinator can write to the coordinators of other people. The backup takes over while the first one is offline.\n\n'
+        if len(projects) == 1:
+            return [self._roles(user, projects[0], about)]
+        lines = [f"{project['name']}: {self._holders(user, project)[0]}" for project in projects]
+        return [_overview(f'{about}Your coordinators:\n{_short(lines)}\n\nWhich project?', 'coordinators',
+                          [(project['name'], {'id': project['id']}) for project in projects])]
 
-    def _on_role(self, user, _details, choice):
-        agents = people.agents_of(self.store, user['id'], choice['role']['project'])
+    def _on_coordinators(self, user, _details, choice):
+        for project in people.projects_of(self.store, user['id']):
+            if project['id'] == choice['id']:
+                return self._roles(user, project)
+        raise HubError('unknown_project')
+
+    def _holders(self, user, project) -> list[str]:
+        """Who is the coordinator of this person, and who is the project coordinator."""
+        roles = people.roles_of(self.store, project['id'])
+        known = people.names(self.store, [agent for row in roles.values() for agent in
+                                          (row['holder'], row['backup'], row['current']) if agent])
+        texts = []
+        for owner in (user['id'], ''):
+            row, text = roles.get(owner), 'nobody'
+            if row:
+                text = f"{known[row['holder']]['name']}, backup: {known[row['backup']]['name'] if row['backup'] else 'none'}"
+                if row['current'] != row['holder']:
+                    text += f" (now: {known[row['current']]['name']})"
+            texts.append(text)
+        return texts
+
+    def _roles(self, user, project, about: str = '') -> Screen | str:
+        """A question with only one possible answer is skipped, here and in the next steps."""
+        mine, shared = self._holders(user, project)
+        text = f"{about}{project['name']}\n\nYour coordinator: {mine}\nProject coordinator: {shared}"
+        own = {'role': {'name': 'user_coordinator', 'project': project['id'], 'user': user['id']}, 'title': 'Your coordinator',
+               'project': project['name']}
+        if not people.agents_of(self.store, user['id'], project['id']):
+            return f'{text}\n\nYou have no agents in this project. Use /agent to add one.'
+        if not project['lead']:
+            return self._on_role(user, {}, own, f'{text}\n\n')
+        lead = {**own, 'role': {'name': 'project_coordinator', 'project': project['id']}, 'title': 'Project coordinator'}
+        return _overview(f'{text}\n\nWhich one do you want to choose?', 'role', [
+            ('My coordinator', own), ('Project coordinator', lead),
+            ('Both, the same agent', {**own, 'also': lead['role'], 'title': 'Your coordinator and the project coordinator'})])
+
+    def _on_role(self, user, _details, choice, before: str = ''):
+        agents = [{'id': agent['id'], 'name': agent['name']}
+                  for agent in people.agents_of(self.store, user['id'], choice['role']['project'])]
         if not agents:
             return f"You have no agents in {choice['project']}. Use /agent to add one."
-        return Screen(f"{choice['title']} in {choice['project']}: which agent?", 'holder', choice,
-                      [(agent['name'], {'id': agent['id'], 'name': agent['name']}) for agent in agents])
+        if len(agents) == 1:
+            return self._on_holder(user, choice, agents[0])
+        return Screen(f"{before}{choice['title']} in {choice['project']}: which agent?", 'holder', choice,
+                      [(agent['name'], agent) for agent in agents])
 
     def _on_holder(self, user, details, holder):
+        details = {**_without(details), 'holder': holder}
         others = [agent for agent in people.agents_of(self.store, user['id'], details['role']['project'])
                   if agent['id'] != holder['id']]
-        return Screen(f"{details['title']} in {details['project']}: {holder['name']}. Which agent is the backup?", 'backup',
-                      {**_without(details), 'holder': holder},
+        if not others:
+            return self._on_backup(user, details, None)
+        return Screen(f"{details['title']} in {details['project']}: {holder['name']}. Which agent is the backup?", 'backup', details,
                       [('No backup', None), *((agent['name'], {'id': agent['id'], 'name': agent['name']})
                                               for agent in others)])
 
@@ -651,7 +678,10 @@ class Bot:
         if not save:
             return 'Nothing was changed.'
         backup = details['backup']
-        self.store.set_role(details['role'], details['holder']['id'], backup['id'] if backup else None, by=user['id'])
+        # The project's role first: it is the one that can be refused, when somebody else leads the project now.
+        for role in (details.get('also'), details['role']):
+            if role:
+                self.store.set_role(role, details['holder']['id'], backup['id'] if backup else None, by=user['id'])
         return (f"{details['title']} in {details['project']}: {details['holder']['name']}, backup: "
                 f"{backup['name'] if backup else 'none'}.")
 
