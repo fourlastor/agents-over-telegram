@@ -429,11 +429,14 @@ class Store:
             db.execute('DELETE FROM messages WHERE project=?', (project,))
             db.execute('DELETE FROM conversations WHERE NOT EXISTS (SELECT 1 FROM messages WHERE conversation=conversations.id)')
             db.execute('DELETE FROM exchanges WHERE EXISTS (SELECT 1 FROM agents WHERE project=? AND instr(pair, id))', (project,))
-            for table in ('updates', 'watcher'):
+            for table in ('updates', 'watcher', 'schedule'):
                 db.execute(f'DELETE FROM {table} WHERE project=?', (project,))
             db.execute("DELETE FROM notices WHERE json_extract(details, '$.project')=?", (project,))
             # An invitation has only the name. It must not lead to a later project with the same one.
             db.execute('DELETE FROM invitations WHERE project=?', (row['name'],))
+            # The same for a button that still offers this name.
+            db.execute("DELETE FROM questions WHERE kind IN ('invite', 'code') AND EXISTS "
+                       "(SELECT 1 FROM json_each(details, '$.values') WHERE value=?)", (row['name'],))
             db.execute('UPDATE projects SET name=? WHERE id=?', (f'{project} (removed)', project))
             self.audit(db, by, 'project_removed', project=project, project_name=row['name'])
             return sorted(agents)

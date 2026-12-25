@@ -280,7 +280,7 @@ class Bot:
         if found['joined']:
             self.show(chat, f"Your account is linked as {found['name']}. You are an operator of this hub, and the project is "
                             f"{found['project']}.\n\n" + self._help(operator=True)
-                            + "\n\nSummaries need an AI model. Choose one on the hub's computer, with: aot hub updates --model")
+                            + "\n\nSummaries need an AI model. Choose one on the hub's computer, with: aot hub updates --model PROVIDER/MODEL")
             return
         self.show(chat, 'Thank you. The operator of the hub must confirm your account now. You will get a message here.')
 

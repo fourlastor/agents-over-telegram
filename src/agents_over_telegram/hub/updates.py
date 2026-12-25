@@ -335,7 +335,8 @@ class Watcher:
                 # After a restore no agent can connect, and an old role must not move before the operator has looked.
                 self.ready_at = now + SETTLE_SECONDS
                 return
-            for row in db.execute('SELECT id FROM projects WHERE id NOT IN (SELECT project FROM schedule)').fetchall():
+            for row in db.execute('SELECT id FROM projects WHERE id IN (SELECT project FROM members) AND '
+                                  'id NOT IN (SELECT project FROM schedule)').fetchall():
                 wait = now + (plan(db, row['id']).hours or DEFAULT_HOURS) * HOUR
                 db.execute('INSERT INTO schedule(project, check_at, update_at, last) VALUES(?, ?, ?, (SELECT coalesce(max(seq), 0) '
                            'FROM messages))', (row['id'], wait, wait))
@@ -366,6 +367,8 @@ class Watcher:
         # Before the model is asked, because each question costs money. When this cannot be saved, for example on a full
         # disk, nothing is asked. When only the result cannot be saved, the next question is not at once.
         with self.store.tx() as db:
+            if not db.execute('SELECT 1 FROM members WHERE project=?', (project,)).fetchone():
+                return  # Removed after its messages were read. The model must not get them.
             db.execute('UPDATE schedule SET update_at=? WHERE project=?',
                        (next_at if found is None else self.store.clock() + RETRY_SECONDS, project))
         if found is None:

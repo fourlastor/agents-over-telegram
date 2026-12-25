@@ -197,6 +197,22 @@ def test_a_summary_of_a_project_that_was_removed_meanwhile_is_dropped(ready):
     assert len(watcher.model.asked) == 1
 
 
+def test_the_model_does_not_get_messages_of_a_removed_project(ready, monkeypatch):
+    watcher, news = watch(ready), updates.news
+    send(ready.store, ready.a1, ready.b1)
+
+    def read_then_removed(store, project, after):
+        found = news(store, project, after)
+        store.remove_project(project, by=OPERATOR_ON_THE_SERVER)
+        return found
+    monkeypatch.setattr(updates, 'news', read_then_removed)
+    later(ready, watcher)
+    assert watcher.model.asked == []
+    later(ready, watcher)
+    with ready.store.tx() as db:
+        assert db.execute('SELECT count(*) FROM schedule').fetchone()[0] == 0
+
+
 def test_nothing_important_is_not_told(ready):
     watcher = watch(ready)
     send(ready.store, ready.a1, ready.b1)

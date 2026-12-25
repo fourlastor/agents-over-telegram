@@ -424,6 +424,7 @@ def test_a_lead_removes_a_project_with_everything_in_it(chat):
     chat.store.pause(one.id, two.id, by=olga)
     enroll(chat.store, SigningKey.create(), 'late', code=chat.store.setup_code(kim))
     link = people.invite(chat.store, 'Eve', 'project')
+    [where], [agent] = chat.write(OPERATOR, '/invite Eve'), chat.write(OPERATOR, '/agent')
     chat.tell()
 
     [mine] = chat.write(OPERATOR, '/project')
@@ -455,6 +456,9 @@ def test_a_lead_removes_a_project_with_everything_in_it(chat):
     assert 'you lead it' in chat.write(OPERATOR, '/project project')[0]['text']
     assert people.size_of(chat.store, people.projects_of(chat.store, olga)[0]['id']) == (1, 0, 0)
     assert people.size_of(chat.store, kept) == (1, 2, 1)
+    for old in (where, agent):  # These buttons know only the name, so they must not lead to the new project.
+        assert chat.press(OPERATOR, old, 'project') is None
+        assert 'already answered' in chat.telegram.callback_answers[-1]['text']
 
 
 def test_a_waiting_invitation_ends_with_the_removal(chat):
