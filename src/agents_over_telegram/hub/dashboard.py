@@ -75,6 +75,7 @@ _PROBLEMS = {
     'invalid_answer': (400, 'This answer does not work', 'It is empty or too long, or it starts with an exclamation mark. Go back and '
                                                          'change it.'),
     'no_project': (400, 'Choose a project', 'Go back and choose at least one project.'),
+    'too_many_projects': (400, 'Too many projects', f'Go back and choose at most {people.MAX_PROJECTS} projects at once.'),
     'request_closed': (409, 'Already over', 'This invitation was already answered or cancelled, or its time is over.'),
     'invitation_opened': (409, 'Somebody opened this link', 'Go back to the people. There you can refuse the account.'),
     'sign_in_over': (409, 'This sign-in is over', 'Go back to the settings and start again.'),

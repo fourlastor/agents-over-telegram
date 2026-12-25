@@ -391,9 +391,10 @@ class Store:
             # An open question must not remove the person again after a new invitation.
             db.execute("DELETE FROM questions WHERE kind='remove_person' AND json_extract(details, '$.project')=? AND "
                        "json_extract(details, '$.user')=?", (project, user))
-            # And an open question must not bring the person back.
-            db.execute("DELETE FROM questions WHERE kind='give' AND json_extract(details, '$.user')=? AND EXISTS "
-                       "(SELECT 1 FROM json_each(details, '$.projects') WHERE value=?)", (user, project))
+            # And a question must not bring the person back, also one that the bot has not sent yet.
+            for table, kind in (('questions', 'give'), ('notices', 'access_wanted')):
+                db.execute(f"DELETE FROM {table} WHERE kind=? AND json_extract(details, '$.user')=? AND EXISTS "
+                           "(SELECT 1 FROM json_each(details, '$.projects') WHERE value=?)", (kind, user, project))
             return self._remove_member(db, row, user, by)
 
     @staticmethod

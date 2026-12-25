@@ -515,6 +515,35 @@ def test_the_first_page_of_projects_does_not_come_back_after_a_press_on_the_seco
     [asked] = chat.write(OPERATOR, '/invite Eve')
     asked = chat.press(OPERATOR, chat.press(OPERATOR, asked, 'More'), '⬜ a35')
     assert '✅ a35' in labels(asked) and '⬜ a00' not in labels(asked) and 'Create the link (1 project)' in labels(asked)
+    asked = chat.press(OPERATOR, asked, 'More')  # The link can be made from every page.
+    assert '⬜ a00' in labels(asked) and '✅ a35' not in labels(asked)
+    assert 'Project: a35.' in chat.press(OPERATOR, asked, 'Create the link (1 project)')['text']
+
+
+def test_a_question_that_gives_access_names_every_project(chat):
+    olga, kim = chat.user(OPERATOR), chat.user(KIM)
+    names = [f'a{number:02}' for number in range(31)]
+    made = [chat.store.add_project(name, olga) for name in names]
+    assert code(people.invite, chat.store, 'Eve', names, by=olga) == 'too_many_projects'
+    assert code(people.ask_to_give, chat.store, kim, made, by=olga) == 'too_many_projects'
+    [asked] = chat.write(OPERATOR, '/invite Eve')
+    for name in names[:30]:
+        asked = chat.press(OPERATOR, asked, f'⬜ {name}')
+    assert 'cannot have more' in asked['text']
+    asked = chat.press(OPERATOR, chat.press(OPERATOR, asked, 'More'), '⬜ a30')
+    assert '⬜ a30' in labels(asked) and 'Create the link (30 projects)' in labels(asked)
+    assert ', '.join(names[:30]) + '.' in chat.press(OPERATOR, asked, 'Create the link (30 projects)')['text']
+
+
+def test_long_lists_fit_in_a_message(chat):
+    names = [f'{number:02}-' + 'x' * 60 for number in range(12)]
+    for name in names:
+        chat.store.add_project(name, chat.user(OPERATOR))
+    for number in range(40):
+        people.invite(chat.store, f'{number:02}' + 'y' * 98, names)
+    [listed] = chat.write(OPERATOR, '/invite')
+    assert len(listed['text']) < 4096 and ' and 9 more' in listed['text'] and re.search(r'… and \d+ more', listed['text'])
+    assert len(labels(listed)) == 31  # All can still be cancelled: 30 here, and the others after More.
 
 
 def test_open_invitations_are_listed_and_cancelled(chat):

@@ -237,6 +237,13 @@ def test_the_projects_of_a_person_are_changed_on_the_dashboard(web, hub, operato
     store.remove_member(third, hub.bruno, by=hub.anna)
     assert chat.press(OPERATOR, asked, 'Add Bruno') is None and here() == {'private'}
 
+    # The same when the bot had not asked yet.
+    store.add_member(hub.project, hub.bruno)
+    save(hub.project, third)
+    store.add_member(third, hub.bruno)
+    store.remove_member(third, hub.bruno, by=hub.anna)
+    assert {message['chat']['id'] for message in chat.tell()} == {KIM}  # Nobody asks the operator.
+
 
 # The model and the time
 

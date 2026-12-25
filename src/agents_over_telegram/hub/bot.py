@@ -26,6 +26,7 @@ LOOK_SECONDS = 1.0
 BACKOFF, BACKOFF_MAX = 2.0, 60.0
 STOP_SECONDS = 2.0
 MAX_BUTTONS = 30
+MAX_LIST = 3000  # Characters. A message has at most 4,096, and a list is not alone in it.
 COMMANDS = {
     'agent': 'Add an agent',
     'agents': 'Your agents, and requests that wait for you',
@@ -60,6 +61,7 @@ _PROBLEMS = {
     'pi_not_working': "Pi is installed on the hub's computer, but it did not answer with its list of models.",
     'operator_needed': 'The hub needs a linked operator first.',
     'invalid_user': 'A name has 1 to 100 characters, on one line.',
+    'too_many_projects': f'At most {people.MAX_PROJECTS} projects at once.',
     'invitation_opened': 'Somebody opened this link in the meantime. Answer the question about it: write /invite to see it again.',
 }
 
@@ -76,6 +78,7 @@ class Screen:
     # What a Cancel button leaves. Without a text there is no such button: the message has a "no" of its own, or it only reports.
     cancel: str | None = 'Cancelled. Nothing was changed.'
     start: int = 0  # The first button to show.
+    always: int = 0  # So many buttons at the end are on every page.
 
 
 # --- The token ----------------------------------------------------------------
@@ -220,11 +223,13 @@ class Bot:
         markup, question = None, None
         if screen.buttons:
             buttons, start, end = screen.buttons, screen.start, screen.start + MAX_BUTTONS
-            more = {'more': {'text': screen.text, 'html': screen.html, 'cancel': screen.cancel, 'labels': [label for label, _ in buttons],
-                             'start': end if end < len(buttons) else 0}} if len(buttons) > MAX_BUTTONS else {}
+            last = len(buttons) - screen.always
+            more = {'more': {'text': screen.text, 'html': screen.html, 'always': screen.always, 'labels': [label for label, _ in buttons],
+                             'start': end if end < last else 0}} if last > MAX_BUTTONS else {}
             question = people.ask(self.store, chat, screen.kind,
                                   {**screen.details, **more, 'cancel': screen.cancel, 'values': [value for _, value in buttons]})
-            shown = [(label, number) for number, (label, _) in enumerate(buttons)][start:end]
+            shown = [(label, number) for number, (label, _) in enumerate(buttons)]
+            shown = [*shown[start:min(end, last)], *shown[last:]]
             markup = {'inline_keyboard': [[{'text': label[:64], 'callback_data': f'{question}:{number}'}]
                                           for label, number in [*shown, *([('More', 'more')] if more else []),
                                                                 *([('Cancel', 'cancel')] if screen.cancel else [])]]}
@@ -253,7 +258,7 @@ class Bot:
             if match.group(2) == 'more':
                 more = details['more']
                 screen = Screen(more['text'], kind, _without(details), list(zip(more['labels'], details['values'])), more['html'],
-                                details.get('cancel'), more['start'])
+                                details.get('cancel'), more['start'], more.get('always', 0))
             elif match.group(2) == 'cancel':
                 screen = details['cancel']
             elif (number := int(match.group(2))) >= len(details['values']):
@@ -337,7 +342,7 @@ class Bot:
     def _sent_invitations(self, user) -> Screen:
         lines, buttons = [], []
         for row in people.open_invitations(self.store, user['id']):
-            lines.append(f"{row['name']}: {_listed(row['projects'])}{', as an operator' if row['operator'] else ''}. The link ends in "
+            lines.append(f"{row['name']}: {_listed(row['projects'], 3)}{', as an operator' if row['operator'] else ''}. The link ends in "
                          f"{left(row['expires'], self.store.clock())}")
             buttons.append((f"Cancel: {row['name']}, {row['project']}", row['hash']))
         return _overview(('Nobody has opened these invitations yet:\n\n' + _short(lines) if lines else 'No invitation is open.')
@@ -352,10 +357,11 @@ class Bot:
         chosen = [project for project in projects if project in chosen]
         ready = [(f"Create the link ({len(chosen)} project{'' if len(chosen) == 1 else 's'})", True)] if chosen else []
         place = projects.index(pressed) if pressed in projects else 0
-        return Screen(f'Which projects should {name[:100]} join? Press each one, and then create the link.', 'invite',
+        full = f' These are {len(chosen)}, and one link cannot have more.' if len(chosen) == people.MAX_PROJECTS else ''
+        return Screen(f'Which projects should {name[:100]} join? Press each one, and then create the link.{full}', 'invite',
                       {'name': name, 'chosen': chosen},
                       [*((f"{'✅' if project in chosen else '⬜'} {project}", project) for project in projects), *ready],
-                      start=place - place % MAX_BUTTONS)
+                      start=place - place % MAX_BUTTONS, always=len(ready))
 
     def _on_invite(self, user, details, pressed):
         chosen = details.get('chosen', [])
@@ -363,8 +369,11 @@ class Bot:
             return self._invite(user, details['name'], chosen)
         if pressed not in [project['name'] for project in people.managed(self.store, user['id'])]:
             raise HubError('not_allowed')
-        return self._choose_projects(user, details['name'], [project for project in [*chosen, pressed]
-                                                             if project != pressed or pressed not in chosen], pressed)
+        if pressed in chosen:
+            chosen = [project for project in chosen if project != pressed]
+        elif len(chosen) < people.MAX_PROJECTS:
+            chosen = [*chosen, pressed]
+        return self._choose_projects(user, details['name'], chosen, pressed)
 
     def _invite(self, user, name, projects) -> Screen:
         code = people.invite(self.store, name, projects, by=user['id'])
@@ -930,9 +939,9 @@ def _both(known: dict, agents) -> str:
     return ' and '.join(known[agent]['name'] if agent in known else 'a removed agent' for agent in agents)
 
 
-def _listed(names: list[str]) -> str:
-    more = f' and {len(names) - MAX_BUTTONS} more' if len(names) > MAX_BUTTONS else ''
-    return (', '.join(names[:MAX_BUTTONS]) or 'none') + more
+def _listed(names: list[str], most: int = MAX_BUTTONS) -> str:
+    more = f' and {len(names) - most} more' if len(names) > most else ''
+    return (', '.join(names[:most]) or 'none') + more
 
 
 def _projects(names: list[str]) -> str:
@@ -945,5 +954,7 @@ def _overview(text: str, kind: str, buttons: list) -> Screen:
 
 
 def _short(lines: list[str]) -> str:
-    text = '\n'.join(lines[:MAX_BUTTONS])
-    return text + (f'\n… and {len(lines) - MAX_BUTTONS} more' if len(lines) > MAX_BUTTONS else '')
+    shown, size = 0, 0
+    while shown < min(len(lines), MAX_BUTTONS) and (size := size + len(lines[shown]) + 1) <= MAX_LIST:
+        shown += 1
+    return '\n'.join(lines[:shown]) + (f'\n… and {len(lines) - shown} more' if len(lines) > shown else '')

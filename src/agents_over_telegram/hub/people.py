@@ -15,6 +15,7 @@ from .identity import is_name, new_id
 from .store import ONLINE_SECONDS, OPERATOR, Store, _is_label
 
 INVITATION_SECONDS = 86400
+MAX_PROJECTS = 30  # In one question that gives access, because the question must name them all.
 PROJECTS = ','  # Between the projects of one invitation. No name contains it.
 QUESTION_SECONDS = 86400
 
@@ -58,6 +59,8 @@ def invite(store: Store, name: str, projects: str | list[str], *, operator: bool
     projects = [projects] if isinstance(projects, str) else sorted(set(projects))
     if not projects:
         raise HubError('no_project')
+    if len(projects) > MAX_PROJECTS:
+        raise HubError('too_many_projects')
     if not all(map(is_name, projects)):
         raise HubError('invalid_name')
     code, now = secrets.token_urlsafe(24), store.clock()
@@ -225,6 +228,8 @@ def ask_to_give(store: Store, user: str, projects: list[str], *, by: str) -> Non
 
     The caller checks that the operator knows this person. By the time of the answer, the person can be in no project.
     """
+    if len(projects) > MAX_PROJECTS:
+        raise HubError('too_many_projects')
     with store.tx() as db:
         _may_give(store, db, projects, by)
         store.notify(db, 'access_wanted', user=user, projects=projects, by=by)
