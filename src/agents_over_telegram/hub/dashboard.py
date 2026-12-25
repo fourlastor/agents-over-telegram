@@ -70,6 +70,9 @@ def create_link(store: Store, user: str) -> str:
     """A link for one owner. A new one replaces the earlier one."""
     code = secrets.token_urlsafe(24)
     with store.tx() as db:
+        # A restore can bring back a removed person, and it ends every sign-in. So nobody reads before the operator has looked.
+        if store.in_review(db):
+            raise HubError('hub_in_review')
         db.execute('DELETE FROM dashboard_links WHERE user=?', (user,))
         db.execute('INSERT INTO dashboard_links(hash, user, expires) VALUES(?, ?, ?)',
                    (_hash(code), user, store.clock() + LINK_SECONDS))

@@ -280,6 +280,155 @@ def test_an_agent_is_removed_after_a_second_question(chat):
     assert people.agents_of(chat.store, agent.user) == []
 
 
+def test_an_operator_creates_a_project_and_invites_someone_who_is_already_linked(chat):
+    assert 'Your projects: project.' in chat.write(OPERATOR, '/project')[0]['text']
+    assert 'lowercase' in chat.write(OPERATOR, '/project My Site')[0]['text']
+    assert 'already has a project' in chat.write(OPERATOR, '/project project')[0]['text']
+    assert 'you lead it' in chat.write(OPERATOR, '/project website')[0]['text']
+    assert chat.write(KIM, '/project mine')[0]['text'] == chat.write(KIM, '/people')[0]['text'] == 'You may not do this.'
+    assert [row['name'] for row in people.projects_of(chat.store, chat.user(KIM))] == ['project']
+    [which] = chat.write(OPERATOR, '/invite Kim')
+    link = re.search(r'start=(\S+)', chat.press(OPERATOR, which, 'website')['text']).group(1)
+    chat.write(KIM, f'/start {link}')
+    chat.press(OPERATOR, chat.tell()[0], 'Confirm')
+    assert [row['name'] for row in people.projects_of(chat.store, chat.user(KIM))] == ['project', 'website']
+
+
+def test_a_person_is_removed_from_one_project_with_their_agents(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    here, elsewhere = people.projects_of(chat.store, olga)[0]['id'], chat.store.add_project('website', olga)
+    chat.store.add_member(elsewhere, kim)
+    first, second, boss = (join(chat.store, user, name) for user, name in ((kim, 'first'), (kim, 'second'), (olga, 'boss')))
+    join(chat.store, kim, 'other', project='website')
+    for user, agent, backup in ((kim, first, second.id), (olga, boss, None)):
+        chat.store.set_role({'name': 'user_coordinator', 'project': here, 'user': user}, agent.id, backup, by=user)
+    send(chat.store, boss, first)
+    enroll(chat.store, SigningKey.create(), 'late', code=chat.store.setup_code(kim))
+    waiting = chat.tell()[-1]
+
+    mine, _ = chat.write(OPERATOR, '/people')
+    assert 'Olga (lead): 1 agent\nKim: 2 agents' in mine['text'] and labels(mine) == ['Remove Kim']
+    sure = chat.press(OPERATOR, mine, 'Remove Kim')
+    assert f'Telegram ID: {KIM}\nAgents: first, second\n' in sure['text'] and len(people.agents_of(chat.store, kim)) == 3
+    assert chat.press(OPERATOR, sure, 'Remove Kim')['text'] == 'Kim was removed from project. Removed agents: first, second.'
+    [told] = chat.tell()  # Nothing about a coordinator that Kim should choose.
+    assert told['chat']['id'] == KIM and 'no longer in the project project' in told['text']
+
+    assert [row['name'] for row in people.agents_of(chat.store, kim)] == ['other']
+    assert [row['name'] for row in people.projects_of(chat.store, kim)] == ['website']
+    assert set(people.roles_of(chat.store, here)) == {olga}
+    assert code(send, chat.store, boss, first) == 'agent_removed'
+    assert 'already over' in chat.press(KIM, waiting, 'Approve')['text']
+    assert code(enroll, chat.store, SigningKey.create(), 'again', code=chat.store.setup_code(kim)) == 'unknown_project'
+    # The same person can come back.
+    chat.store.add_member(here, kim)
+    enroll(chat.store, SigningKey.create(), 'again', code=chat.store.setup_code(kim))
+
+
+def test_who_can_remove_whom(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    project = people.projects_of(chat.store, olga)[0]['id']
+    lee = chat.store.add_user('Lee', telegram_id=STRANGER)
+    chat.store.add_member(project, lee)
+    assert code(chat.store.remove_member, project, lee, by=kim) == 'not_allowed'
+    assert code(chat.store.remove_member, project, olga, by=olga) == 'project_lead'
+    [listed] = chat.write(OPERATOR, '/people')
+    sure = chat.press(OPERATOR, listed, 'Remove Lee')
+    assert chat.press(OPERATOR, sure, 'Cancel')['text'] == 'Lee was not removed.'
+    [listed] = chat.write(OPERATOR, '/people')
+    sure = chat.press(OPERATOR, listed, 'Remove Lee')
+    chat.store.remove_member(project, lee, by=olga)
+    # An old question does not remove a person who was invited again.
+    chat.store.add_member(project, lee)
+    assert chat.press(OPERATOR, sure, 'Remove Lee') is None
+    assert [row['name'] for row in people.members_of(chat.store, project)] == ['Olga', 'Kim', 'Lee']
+
+
+def test_an_operator_who_left_a_project_cannot_use_old_buttons(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    project = people.projects_of(chat.store, olga)[0]['id']
+    lee = chat.store.add_user('Lee', telegram_id=STRANGER)
+    chat.store.add_member(project, lee)
+    with chat.store.tx() as db:
+        db.execute('UPDATE users SET operator=1 WHERE id=?', (kim,))
+    [first], [second] = chat.write(KIM, '/people'), chat.write(KIM, '/people')
+    sure = chat.press(KIM, first, 'Remove Lee')
+    chat.store.remove_member(project, kim, by=olga)
+    for message in (second, sure):
+        assert 'may not' in chat.press(KIM, message, 'Remove Lee')['text']
+    assert [row['name'] for row in people.members_of(chat.store, project)] == ['Olga', 'Lee']
+
+
+def test_an_operator_who_left_a_project_cannot_invite_to_it(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    project = people.projects_of(chat.store, olga)[0]['id']
+    chat.store.add_project('other', kim)
+    with chat.store.tx() as db:
+        db.execute('UPDATE users SET operator=1 WHERE id=?', (kim,))
+    [which] = chat.write(KIM, '/invite Me')
+    asked = chat.opened(STRANGER, 'Eve')
+    assert {message['chat']['id'] for message in asked} == {OPERATOR, KIM}
+    chat.store.remove_member(project, kim, by=olga)
+    chat.tell()
+    assert 'may not' in chat.press(KIM, which, 'project')['text']
+    [old] = [message for message in asked if message['chat']['id'] == KIM]
+    assert 'may not' in chat.press(KIM, old, 'Confirm')['text']
+    assert 'Eve' not in str(chat.write(KIM, '/invite')) and 'Eve' in str(chat.write(OPERATOR, '/invite'))
+    assert [message['chat']['id'] for message in chat.opened(44, 'Zoe')] == [OPERATOR]
+
+
+def test_old_exchange_buttons_do_not_work_after_the_agent_is_gone(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    project = people.projects_of(chat.store, olga)[0]['id']
+    one, boss = join(chat.store, kim, 'one'), join(chat.store, olga, 'boss')
+    for user, agent in ((kim, one), (olga, boss)):
+        chat.store.set_role({'name': 'user_coordinator', 'project': project, 'user': user}, agent.id, by=user)
+    send(chat.store, boss, one)
+    [listed] = chat.write(KIM, '/exchanges')
+    chat.store.remove_member(project, kim, by=olga)
+    chat.tell()
+    assert 'may not' in chat.press(KIM, listed, labels(listed)[0])['text']
+    assert chat.tell() == []
+    # And Kim hears nothing more about the exchange.
+    chat.store.pause(boss.id, one.id, by=olga)
+    assert chat.tell() == []
+
+
+def test_only_the_lead_manages_people_until_a_restored_hub_is_reviewed(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    project = people.projects_of(chat.store, olga)[0]['id']
+    lee = chat.store.add_user('Lee', telegram_id=STRANGER)
+    chat.store.add_member(project, lee)
+    with chat.store.tx() as db:
+        db.execute('UPDATE users SET operator=1 WHERE id=?', (kim,))
+        db.execute('UPDATE hub SET review=1')
+    assert code(chat.store.remove_member, project, lee, by=kim) == 'not_allowed'
+    assert code(people.invite, chat.store, 'Eve', 'project', by=kim) == 'not_allowed'
+    people.invite(chat.store, 'Eve', 'project', by=olga)
+    chat.store.remove_member(project, lee, by=olga)
+    chat.store.add_member(project, lee)
+    assert chat.tell() == []  # Lee is back before the notice was sent.
+
+
+def test_a_waiting_invitation_ends_with_the_removal(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    project = people.projects_of(chat.store, olga)[0]['id']
+    [asked] = chat.opened(KIM, 'Kim')
+    chat.store.remove_member(project, kim, by=olga)
+    assert 'already over' in chat.press(OPERATOR, asked, 'Confirm')['text']
+    assert people.projects_of(chat.store, kim) == []
+
+
+def test_the_dashboard_stays_closed_until_a_restored_hub_is_reviewed(chat):
+    with chat.store.tx() as db:
+        db.execute('UPDATE hub SET review=1')
+    [answer] = chat.write(KIM, '/dashboard')
+    assert 'restored from a backup' in answer['text'] and 'http' not in answer['text']
+    with chat.store.tx() as db:
+        db.execute('UPDATE hub SET review=NULL')
+    assert 'sign-in?code=' in chat.write(KIM, '/dashboard')[0]['text']
+
+
 def test_exchanges_can_be_paused_and_resumed(chat):
     one, two = join(chat.store, chat.user(KIM), 'one'), join(chat.store, chat.user(KIM), 'two')
     chat.tell()

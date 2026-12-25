@@ -356,6 +356,54 @@ class Store:
             if db.execute('INSERT OR IGNORE INTO members(project, user) VALUES(?, ?)', (project, user)).rowcount:
                 self.audit(db, by, 'member_added', project=project, user=user)
 
+    def may_manage(self, db, user: str, project: str) -> bool:
+        """Whether this person may invite people to the project with this name, and remove them.
+
+        Only an operator who is in the project: one who was removed from it may still have old buttons. After a restore,
+        only the lead, because the backup can bring back an operator who was removed.
+        """
+        return db.execute('SELECT 1 FROM users u JOIN members m ON m.user=u.id JOIN projects p ON p.id=m.project WHERE u.id=? '
+                          'AND u.operator=1 AND p.name=? AND (p.lead=u.id OR (SELECT review FROM hub) IS NULL)',
+                          (user, project)).fetchone() is not None
+
+    def remove_member(self, project: str, user: str, *, by: str) -> list[str]:
+        """Take a person out of a project, with all of their agents in it. Returns the names of these agents.
+
+        The account stays linked, also when no project is left. The messages stay in the project's log.
+        """
+        with self.tx() as db:
+            row = db.execute('SELECT * FROM projects WHERE id=?', (project,)).fetchone()
+            if row is None:
+                raise HubError('unknown_project')
+            if by not in (OPERATOR, row['lead']) and not self.may_manage(db, by, row['name']):
+                raise HubError('not_allowed')
+            if user == row['lead']:
+                raise HubError('project_lead')
+            if not db.execute('DELETE FROM members WHERE project=? AND user=?', (project, user)).rowcount:
+                raise HubError('unknown_user')
+            # An invitation that already waits for an operator must not bring the person back.
+            db.execute("UPDATE invitations SET status='refused' WHERE status='opened' AND project=? AND "
+                       'telegram_id=(SELECT telegram_id FROM users WHERE id=?)', (row['name'], user))
+            # An open question must not remove the person again after a new invitation.
+            db.execute("DELETE FROM questions WHERE kind='remove_person' AND json_extract(details, '$.project')=? AND "
+                       "json_extract(details, '$.user')=?", (project, user))
+            # First the roles, so that no agent gets one that ends a moment later.
+            for role in db.execute('DELETE FROM roles WHERE project=? AND user=? RETURNING *', (project, user)).fetchall():
+                self.audit(db, by, 'role_ended', role=self._role(role))
+            for wanted in db.execute("UPDATE requests SET status='declined' WHERE project=? AND user=? AND status='waiting' "
+                                     'RETURNING id, name', (project, user)).fetchall():
+                self.audit(db, by, 'agent_declined', request=wanted['id'], agent=None, name=wanted['name'])
+            agents = db.execute('SELECT * FROM agents WHERE project=? AND user=? AND removed IS NULL ORDER BY name',
+                                (project, user)).fetchall()
+            for agent in agents:
+                self._remove_agent(db, agent, by)
+            person = db.execute('SELECT name, telegram_id FROM users WHERE id=?', (user,)).fetchone()
+            # With names and the Telegram ID, because the operator compares this with a restored backup.
+            self.audit(db, by, 'member_removed', project=project, user=user, project_name=row['name'], name=person['name'],
+                       telegram_id=person['telegram_id'])
+            self.notify(db, 'member_removed', project=row['name'], project_id=project, user=user)
+            return [agent['name'] for agent in agents]
+
     # Joining
 
     def setup_code(self, user: str) -> str:
@@ -638,30 +686,33 @@ class Store:
 
     def remove_agent(self, agent: str, *, by: str) -> None:
         """Stop an agent at once. Messages to and from it that nobody has received are withdrawn."""
-        now = self.clock()
         with self.tx() as db:
             row = self.active_agent(db, agent)
             if row is None:
                 raise HubError('unknown_agent')
             if by not in (OPERATOR, row['user']):
                 raise HubError('not_allowed')
-            db.execute('UPDATE agents SET removed=? WHERE id=?', (now, agent))
-            db.execute('UPDATE keys SET ended=? WHERE agent=? AND ended IS NULL', (now, agent))
-            db.execute('UPDATE sessions SET ended=? WHERE agent=? AND ended IS NULL', (now, agent))
-            for role in db.execute('SELECT * FROM roles WHERE holder=? OR backup=?', (agent, agent)).fetchall():
-                left = role['backup'] if role['holder'] == agent else role['holder']
-                if left is None:
-                    db.execute('DELETE FROM roles WHERE project=? AND name=? AND user=?',
-                               (role['project'], role['name'], role['user']))
-                    self.audit(db, by, 'role_ended', role=self._role(role))
-                    self.notify(db, 'role_ended', role=self._role(role), user=row['user'])
-                else:
-                    self._save_role(db, self._role(role), left, None, left)
-                    if left != role['current']:
-                        self.audit(db, by, 'role_moved', role=self._role(role), current=left)
-            db.execute("UPDATE deliveries SET status='withdrawn', changed=? WHERE status='queued' AND (receiver=? OR "
-                       "seq IN (SELECT seq FROM messages WHERE sender=?))", (now, agent, agent))
-            self.audit(db, by, 'agent_removed', agent=agent, name=row['name'])
+            self._remove_agent(db, row, by)
+
+    def _remove_agent(self, db, row, by: str) -> None:
+        now, agent = self.clock(), row['id']
+        db.execute('UPDATE agents SET removed=? WHERE id=?', (now, agent))
+        db.execute('UPDATE keys SET ended=? WHERE agent=? AND ended IS NULL', (now, agent))
+        db.execute('UPDATE sessions SET ended=? WHERE agent=? AND ended IS NULL', (now, agent))
+        for role in db.execute('SELECT * FROM roles WHERE holder=? OR backup=?', (agent, agent)).fetchall():
+            left = role['backup'] if role['holder'] == agent else role['holder']
+            if left is None:
+                db.execute('DELETE FROM roles WHERE project=? AND name=? AND user=?',
+                           (role['project'], role['name'], role['user']))
+                self.audit(db, by, 'role_ended', role=self._role(role))
+                self.notify(db, 'role_ended', role=self._role(role), user=row['user'])
+            else:
+                self._save_role(db, self._role(role), left, None, left)
+                if left != role['current']:
+                    self.audit(db, by, 'role_moved', role=self._role(role), current=left)
+        db.execute("UPDATE deliveries SET status='withdrawn', changed=? WHERE status='queued' AND (receiver=? OR "
+                   "seq IN (SELECT seq FROM messages WHERE sender=?))", (now, agent, agent))
+        self.audit(db, by, 'agent_removed', agent=agent, name=row['name'])
 
     # Coordinators
 
@@ -747,11 +798,11 @@ class Store:
 
     def _exchange(self, db, first: str, second: str, by: str) -> str:
         # The same agent twice is an exchange too: between its own sessions.
-        owners = {row['id']: row['user'] for row in db.execute('SELECT id, user FROM agents WHERE id IN (?, ?)',
-                                                               (first, second))}
-        if set(owners) != {first, second}:
+        agents = db.execute('SELECT id, user, removed FROM agents WHERE id IN (?, ?)', (first, second)).fetchall()
+        if {row['id'] for row in agents} != {first, second}:
             raise HubError('unknown_agent')
-        if by != OPERATOR and by not in owners.values():
+        # An old button must not work for an owner whose agent was removed.
+        if by != OPERATOR and by not in {row['user'] for row in agents if row['removed'] is None}:
             raise HubError('not_allowed')
         return pair(first, second)
 

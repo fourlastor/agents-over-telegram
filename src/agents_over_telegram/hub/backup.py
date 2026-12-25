@@ -195,7 +195,7 @@ def _set_aside(directory: Path, current: Path, now: float) -> Path | None:
 
 
 _IMPORTANT = ('agent_removed', 'exchange_paused', 'exchange_resumed', 'role_changed', 'role_ended', 'role_moved',
-              'agent_approved', 'user_added', 'operator_added', 'member_added', 'project_added', 'setting_changed')
+              'agent_approved', 'user_added', 'operator_added', 'member_added', 'member_removed', 'project_added', 'setting_changed')
 
 
 def _changes_since(current: Path, copy) -> list[dict] | None:
@@ -229,8 +229,8 @@ def review(store: Store) -> dict:
             'waits_for_review': store.in_review(db),
             'people': [{'name': row['name'], 'telegram_id': row['telegram_id'], 'operator': bool(row['operator'])}
                        for row in db.execute('SELECT * FROM users ORDER BY name')],
-            'members': [{'project': row['project'], 'name': row['name']} for row in db.execute(
-                'SELECT p.name AS project, u.name FROM members m JOIN projects p ON p.id=m.project JOIN users u ON '
+            'members': [{'project': row['project'], 'name': row['name'], 'telegram_id': row['telegram_id']} for row in db.execute(
+                'SELECT p.name AS project, u.name, u.telegram_id FROM members m JOIN projects p ON p.id=m.project JOIN users u ON '
                 'u.id=m.user ORDER BY p.name, u.name')],
             'agents': [{'name': row['name'], 'owner': row['owner'], 'project': row['project']} for row in db.execute(
                 'SELECT a.name, u.name AS owner, p.name AS project FROM agents a JOIN users u ON u.id=a.user JOIN projects p '

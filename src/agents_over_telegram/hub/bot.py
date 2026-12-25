@@ -32,8 +32,11 @@ COMMANDS = {
     'updates': 'Choose how often a summary comes',
     'dashboard': 'Open the dashboard in a browser',
     'invite': 'Invite a person (operators only)',
+    'project': 'Create a project (operators only)',
+    'people': 'Show who is in a project, or remove a person (operators only)',
     'help': 'What this bot can do',
 }
+FOR_OPERATORS = {'invite', 'project', 'people'}
 _LINK = re.compile(r'[A-Za-z0-9_-]{16,64}')
 _PRESS = re.compile(r'([A-Za-z0-9_-]{16}):([0-9]{1,5}|more)')
 
@@ -44,6 +47,9 @@ _PROBLEMS = {
     'not_allowed': 'You may not do this.',
     'name_taken': 'Another agent got this name first.',
     'invalid_role': 'One of these agents can no longer have this role.',
+    'project_lead': 'The lead of a project cannot be removed from it.',
+    'unknown_user': 'This person is no longer in the project.',
+    'hub_in_review': 'The hub was restored from a backup. The dashboard opens again when the operator has finished the review.',
     'operator_needed': 'The hub needs a linked operator first.',
     'invalid_user': 'A name has 1 to 100 characters, on one line.',
     'unknown_project': 'This project no longer exists.',
@@ -287,7 +293,7 @@ class Bot:
 
     def _tell_invitation_opened(self, notice):
         for row in people.opened_invitations(self.store, notice['invitation']):
-            self._show_all(notice, people.operators(self.store), self._invitation(row))
+            self._show_all(notice, people.operators(self.store, row['project']), self._invitation(row))
 
     def _tell_invitation_answered(self, notice):
         self.show(notice['telegram_id'], f"Your account is linked as {notice['name']}. The project is {notice['project']}."
@@ -304,7 +310,7 @@ class Bot:
         if not user['operator']:
             raise HubError('not_allowed')
         if not name:
-            return [*map(self._invitation, people.opened_invitations(self.store)),
+            return [*map(self._invitation, people.opened_invitations(self.store, by=user['id'])),
                     'Write the name of the person after the command, for example: /invite Kim']
         projects = people.projects_of(self.store, user['id'])
         if len(projects) == 1:
@@ -316,6 +322,68 @@ class Bot:
         code = people.invite(self.store, details['name'], project, by=user['id'])
         return (f"Send this link to {details['name']}. It works once, for 24 hours. The project is {project}.\n\n"
                 f'{link(self.username, code)}\n\nWhen it is opened, you get a message here and confirm the account.')
+
+    # --- Projects and people ---
+
+    def _do_project(self, user, name):
+        if not user['operator']:
+            raise HubError('not_allowed')
+        if not name:
+            mine = [project['name'] for project in people.projects_of(self.store, user['id'])]
+            return [f"Your projects: {', '.join(mine) or 'none'}.\n\nTo create one, write its name after the command, for "
+                    'example: /project website']
+        try:
+            self.store.add_project(name, user['id'], by=user['id'])
+        except HubError as error:
+            problem = {'invalid_name': 'A project name has 1 to 63 lowercase letters, digits and hyphens.',
+                       'name_taken': 'This hub already has a project with this name.'}.get(error.code)
+            if problem is None:
+                raise
+            return [problem]
+        return [f'The project {name} is ready, and you lead it. Nobody else is in it yet. Use /invite to add a person, also '
+                'one who already uses this hub.']
+
+    def _do_people(self, user, _rest):
+        if not user['operator']:
+            raise HubError('not_allowed')
+        screens = []
+        for project in people.projects_of(self.store, user['id']):
+            lines, buttons = [], []
+            for person in people.members_of(self.store, project['id']):
+                count = len(people.agents_of(self.store, person['id'], project['id']))
+                lines.append(f"{person['name']}{' (lead)' if person['lead'] else ''}: {count} agent{'' if count == 1 else 's'}")
+                if not person['lead']:
+                    buttons.append((f"Remove {person['name']}", {'user': person['id'], 'name': person['name'], 'project':
+                                                                 project['id'], 'project_name': project['name']}))
+            screens.append(Screen(f"People in {project['name']}:\n\n{_short(lines)}", 'person', {}, buttons))
+        return screens or ['You are not in a project yet.']
+
+    def _on_person(self, user, _details, person):
+        members = {row['id']: row for row in people.members_of(self.store, person['project'])}
+        if user['id'] not in members:
+            raise HubError('not_allowed')
+        found = members.get(person['user'])
+        if found is None:
+            raise HubError('unknown_user')
+        agents = [agent['name'] for agent in people.agents_of(self.store, person['user'], person['project'])]
+        return Screen(f"Remove {person['name']} from {person['project_name']}?\n\nTelegram ID: {found['telegram_id']}\n"
+                      f"Agents: {_listed(agents)}\n\nAll their agents in this project are removed at once. "
+                      'This cannot be undone, and no other agent can get these names. They can no longer read the project '
+                      'on the dashboard. The messages stay. You can invite the person again later.',
+                      'remove_person', person, [(f"Remove {person['name']}", True), ('Cancel', False)])
+
+    def _on_remove_person(self, user, details, remove):
+        if not remove:
+            return f"{details['name']} was not removed."
+        agents = self.store.remove_member(details['project'], details['user'], by=user['id'])
+        return (f"{details['name']} was removed from {details['project_name']}. "
+                f"Removed agents: {_listed(agents)}.")
+
+    def _tell_member_removed(self, notice):
+        chat = self._telegram_of(notice['user'])
+        back = any(row['id'] == notice['project_id'] for row in people.projects_of(self.store, notice['user']))
+        if chat is not None and not back:  # A late notice must not confuse a person who was invited again.
+            self.show(chat, f"You are no longer in the project {notice['project']}. Your agents in it were removed from this hub.")
 
     # --- Agents ---
 
@@ -504,7 +572,7 @@ class Bot:
         return [self._help(operator=bool(user['operator']))]
 
     def _help(self, *, operator=False) -> str:
-        return '\n'.join(f'/{name}: {text}' for name, text in COMMANDS.items() if operator or name != 'invite')
+        return '\n'.join(f'/{name}: {text}' for name, text in COMMANDS.items() if operator or name not in FOR_OPERATORS)
 
     # --- Telling owners ---
 
@@ -553,7 +621,7 @@ class Bot:
         both = _both(known, agents)
         reason = ('They reached the daily limit.' if notice['reason'] != 'owner' else 'One of the owners paused it.')
         owners = {row['telegram_id'] for row in known.values()
-                  if row['telegram_id'] is not None and row['user'] != notice.get('by')}
+                  if row['telegram_id'] is not None and row['removed'] is None and row['user'] != notice.get('by')}
         self._show_all(notice, owners, Screen(
             f'{both}: the exchange is paused. {reason} New messages between them are refused until an owner resumes it.',
             'exchange', {}, [('Resume', {'agents': agents, 'names': both, 'resume': True})]))
@@ -632,6 +700,11 @@ def _without(details: dict) -> dict:
 
 def _both(known: dict, agents) -> str:
     return ' and '.join(known[agent]['name'] if agent in known else 'a removed agent' for agent in agents)
+
+
+def _listed(names: list[str]) -> str:
+    more = f' and {len(names) - MAX_BUTTONS} more' if len(names) > MAX_BUTTONS else ''
+    return (', '.join(names[:MAX_BUTTONS]) or 'none') + more
 
 
 def _short(lines: list[str]) -> str:

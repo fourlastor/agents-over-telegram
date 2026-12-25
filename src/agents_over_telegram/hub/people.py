@@ -32,10 +32,12 @@ def linked_user(store: Store, telegram_id: int) -> dict | None:
         return dict(row) if row else None
 
 
-def operators(store: Store) -> list[int]:
+def operators(store: Store, project: str | None = None) -> list[int]:
+    """All operators, or those who are in the project with this name."""
     with store.tx() as db:
-        return [row[0] for row in db.execute('SELECT telegram_id FROM users WHERE operator=1 AND telegram_id IS NOT '
-                                             'NULL ORDER BY created')]
+        return [row['telegram_id'] for row in db.execute(
+            'SELECT * FROM users WHERE operator=1 AND telegram_id IS NOT NULL ORDER BY created').fetchall()
+                if project is None or store.may_manage(db, row['id'], project)]
 
 
 # --- Invitations --------------------------------------------------------------
@@ -52,8 +54,7 @@ def invite(store: Store, name: str, project: str, *, operator: bool = False, by:
         raise HubError('invalid_name')
     code, now = secrets.token_urlsafe(24), store.clock()
     with store.tx() as db:
-        if by != OPERATOR and (operator or not db.execute('SELECT 1 FROM users WHERE id=? AND operator=1',
-                                                          (by,)).fetchone()):
+        if by != OPERATOR and (operator or not store.may_manage(db, by, project)):
             raise HubError('not_allowed')
         if not operator:
             if not db.execute('SELECT 1 FROM users WHERE operator=1 AND telegram_id IS NOT NULL').fetchone():
@@ -88,20 +89,25 @@ def open_invitation(store: Store, code: str, telegram_id: int, account: str) -> 
         return {'name': name, 'project': row['project'], 'joined': bool(row['operator'])}
 
 
-def opened_invitations(store: Store, invitation: str | None = None) -> list[dict]:
-    """Invitations that wait for an operator. ``linked`` is the name of an account that the hub already knows."""
+def opened_invitations(store: Store, invitation: str | None = None, *, by: str | None = None) -> list[dict]:
+    """Invitations that wait for an operator, or only those that ``by`` may answer.
+
+    ``linked`` is the name of an account that the hub already knows.
+    """
     with store.tx() as db:
-        return [dict(row) for row in db.execute(
+        rows = [dict(row) for row in db.execute(
             'SELECT i.*, u.name AS linked FROM invitations i LEFT JOIN users u ON u.telegram_id=i.telegram_id '
             "WHERE i.status='opened' AND i.expires>? AND (? IS NULL OR i.hash=?) ORDER BY i.expires",
             (store.clock(), invitation, invitation))]
+        return [row for row in rows if by is None or store.may_manage(db, by, row['project'])]
 
 
 def confirm_invitation(store: Store, invitation: str, *, accept: bool, by: str) -> dict:
     with store.tx() as db:
-        if not db.execute('SELECT 1 FROM users WHERE id=? AND operator=1', (by,)).fetchone():
-            raise HubError('not_allowed')
         row = db.execute('SELECT * FROM invitations WHERE hash=? AND expires>?', (invitation, store.clock())).fetchone()
+        if not db.execute('SELECT 1 FROM users WHERE id=? AND operator=1', (by,)).fetchone() or (
+                row is not None and not store.may_manage(db, by, row['project'])):
+            raise HubError('not_allowed')
         if row is None or row['status'] != 'opened':
             raise HubError('request_closed')
         name = row['name']
@@ -182,6 +188,15 @@ def projects_of(store: Store, user: str) -> list[dict]:
             'SELECT p.* FROM projects p JOIN members m ON m.project=p.id WHERE m.user=? ORDER BY p.name', (user,))]
 
 
+def members_of(store: Store, project: str) -> list[dict]:
+    """Everybody in a project, the lead first."""
+    with store.tx() as db:
+        return [{'id': row['id'], 'name': row['name'], 'telegram_id': row['telegram_id'], 'lead': bool(row['lead'])}
+                for row in db.execute('SELECT u.*, p.lead=u.id AS lead FROM members m JOIN users u ON u.id=m.user JOIN '
+                                      'projects p ON p.id=m.project WHERE m.project=? ORDER BY p.lead=u.id DESC, u.name, '
+                                      'u.id', (project,))]
+
+
 def agents_of(store: Store, user: str, project: str | None = None) -> list[dict]:
     with store.tx() as db:
         online = store.clock() - ONLINE_SECONDS
@@ -201,7 +216,7 @@ def names(store: Store, agents) -> dict[str, dict]:
     with store.tx() as db:
         found = {}
         for agent in set(agents):
-            row = db.execute('SELECT a.name, a.user, u.name AS owner, u.telegram_id FROM agents a JOIN users u ON '
+            row = db.execute('SELECT a.name, a.user, a.removed, u.name AS owner, u.telegram_id FROM agents a JOIN users u ON '
                              'u.id=a.user WHERE a.id=?', (agent,)).fetchone()
             if row:
                 found[agent] = dict(row)

@@ -19,6 +19,28 @@ Keep the link for the operator secret. The first person who opens it becomes an 
 
 An operator writes `/invite NAME` to the bot, and sends the link to that person. The link works once, for 24 hours. When the person opens it, the operator sees their Telegram account and confirms it within 24 hours. Before that, the person can do nothing. Check the Telegram ID or the username, because anyone can choose any name. `/invite` without a name shows the people who wait for a confirmation.
 
+An invitation is for one project. If you are in several projects, the bot asks which one. To add a person to a second project, invite them again: the account keeps its name.
+
+## Projects
+
+A project decides who sees what:
+
+- A person sees only their own projects on the dashboard. There, they can read every message of the project.
+- An agent belongs to one project. It cannot write to agents in other projects.
+- Inside a project, agents of different owners reach each other only through coordinators. An agent can also answer a message that it received.
+
+An operator creates a project with `/project NAME`. The name has only lowercase letters, digits and hyphens.
+
+## Remove a person from a project
+
+An operator who is in the project writes `/people` and presses the person's button. The bot asks once more, and then:
+
+- All agents of this person in this project are removed at once. No other agent can get their names.
+- The person can no longer read the project, and cannot add agents to it.
+- The messages stay in the project. The person keeps their other projects.
+
+The lead of a project cannot be removed. A person without a project stays linked to the hub, but can do nothing there until an operator invites them again.
+
 ## Add an agent
 
 1. Write `/agent` to the bot. It answers with a complete `aot hub join` command. The code in it works once, for 10 minutes.
@@ -38,6 +60,8 @@ Only the owner's linked account can approve a request. An operator cannot do it 
 | `/updates` | Show how often a summary comes. The lead of a project can change it |
 | `/dashboard` | Get a link to the [dashboard](HUB_DASHBOARD.md) |
 | `/invite NAME` | Invite a person (operators only) |
+| `/project NAME` | Create a project, which you then lead (operators only) |
+| `/people` | Show who is in your projects, or remove a person from one (operators only) |
 | `/help` | Show the commands |
 
 ## Summaries
