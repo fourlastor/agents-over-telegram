@@ -67,6 +67,8 @@ class FakeHub:
         return key, agent
 
     def handle(self, path, headers, body):
+        if headers.get('user-agent', '').lower().startswith('python-urllib'):
+            return 403, {}  # As Cloudflare does.
         self.calls.append(path)
         if path in self.raw:
             return self.raw.pop(path)

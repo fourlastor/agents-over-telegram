@@ -10,6 +10,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from . import __version__
 from .hub import HubError, request
 from .hub.identity import SigningKey, is_id
 from .net import RacingHTTPSHandler
@@ -80,7 +81,9 @@ class HubClient:
         data = json.dumps(body or {}, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
         headers = request.sign(self.key, hub=self.hub_id, path=path, body=data, now_ms=int(self.clock() * 1000))
         call = urllib.request.Request(self.url + path, data=data, method='POST',
-                                      headers={**headers, 'Content-Type': 'application/json'})
+                                      headers={**headers, 'Content-Type': 'application/json',
+                                               # Cloudflare refuses the default name of Python's library (error 1010).
+                                               'User-Agent': f'agents-over-telegram/{__version__}'})
         try:
             with self._opener.open(call, timeout=timeout or self.timeout) as answer:
                 status, raw = answer.status, answer.read(MAX_ANSWER + 1)
