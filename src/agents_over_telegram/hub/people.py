@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 
 from . import HubError
@@ -32,6 +33,21 @@ def linked_user(store: Store, telegram_id: int) -> dict | None:
     with store.tx() as db:
         row = by_telegram(db, telegram_id)
         return dict(row) if row else None
+
+
+def saw_account(store: Store, sender: dict) -> None:
+    """Keep the username of a linked account. People change it, and somebody else can then take the old one."""
+    username = sender.get('username')
+    username = username if isinstance(username, str) and re.fullmatch(r'[A-Za-z0-9_]{1,64}', username) else None
+    with store.tx() as db:
+        row = by_telegram(db, sender['id'])
+        if row is None:
+            return
+        if username is None:
+            db.execute('DELETE FROM telegram_names WHERE user=?', (row['id'],))
+        else:
+            db.execute('INSERT INTO telegram_names(user, username) VALUES(?, ?) ON CONFLICT(user) DO UPDATE SET username=excluded.username',
+                       (row['id'], username))
 
 
 def operators(store: Store, projects=()) -> list[int]:

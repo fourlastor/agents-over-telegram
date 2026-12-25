@@ -28,7 +28,7 @@ class FakeHub:
         self.roles = {}
         self.calls = []
         self.lose, self.refuse, self.raw = [], {}, {}
-        self.max_text = message.MAX_TEXT
+        self.max_text, self.bot = message.MAX_TEXT, None
         self.now = time.time
         self.lock = threading.Condition()
         hub = self
@@ -114,7 +114,7 @@ class FakeHub:
         if 'parent' in body and body['parent'] not in self.sessions:
             raise Refuse(400, 'unknown_session')
         self.sessions[body['session']] = {'agent': agent, 'name': body['name'], 'ended': False}
-        return {'session': body['session'], 'max_text': self.max_text}
+        return {'session': body['session'], 'max_text': self.max_text, 'bot': self.bot}
 
     def accept_message(self, agent, signed):
         content = json.loads(identity.decode(signed['envelope']))
@@ -146,7 +146,7 @@ class FakeHub:
                          'receiver': agent, 'sender_name': self.names.get(delivery['sender']),
                          'key': {'public': identity.encode(key.public), 'owner_kind': key.owner_kind,
                                  'owner': key.owner, 'belongs_to': key.belongs_to}})
-        return {'messages': rows, 'max_text': self.max_text}
+        return {'messages': rows, 'max_text': self.max_text, 'bot': self.bot}
 
     def confirm(self, agent, body):
         results = []

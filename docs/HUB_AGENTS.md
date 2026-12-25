@@ -38,7 +38,7 @@ These tools appear when the agent uses a hub. A session that was already open ma
 
 | Tool | What it does |
 |---|---|
-| `agent_list` | Lists the project's agents and coordinators. `to` is the value to use in `agent_send` |
+| `agent_list` | Lists the project's agents, coordinators and people. `people` has the Telegram account of each person, so an agent can recognize them in a group, and `your_owner` marks the agent's own user. `to` is the value to use in `agent_send` |
 | `agent_send` | Sends a text message to an agent or a coordinator, or answers one with `reply_to` |
 | `agent_cancel` | Stops trying to send a message that is still queued |
 | `session_name` | Gives this agent's session a name that others see |

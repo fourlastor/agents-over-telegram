@@ -138,6 +138,12 @@ def _private_group(chat):
     return not any(chat.get(key) for key in ('username', 'active_usernames', 'linked_chat_id', 'location'))
 
 
+def _sender(sender, owner_id):
+    """Who sent it, for an agent. Telegram checks the ID, so ``owner`` cannot be faked by a name or a text."""
+    return {'id': sender['id'], 'is_bot': sender['is_bot'], 'username': _bounded(sender.get('username', ''), 64),
+            **({'owner': True} if sender['id'] == owner_id and not sender['is_bot'] else {})}
+
+
 def _mapping(value: Any) -> dict:
     return value if isinstance(value, dict) else {}
 
@@ -916,6 +922,9 @@ class Core:
             # The hub's own limit for the text of a message; NULL until it told us.
             if 'max_text' not in {row['name'] for row in db.execute('PRAGMA table_info(hub_connections)')}:
                 db.execute('ALTER TABLE hub_connections ADD COLUMN max_text INTEGER')
+            # The Telegram ID of the hub's own bot, as the hub told us. See _is_hub_bot.
+            if 'hub_bot' not in {row['name'] for row in db.execute('PRAGMA table_info(hub_connections)')}:
+                db.execute('ALTER TABLE hub_connections ADD COLUMN hub_bot INTEGER')
             # session_id is the session that writes. directory is the last list of agents, as JSON.
             for column, kind in (('session_id', 'TEXT'), ('directory', 'TEXT'), ('last_contact', 'REAL'),
                                  ('last_error', 'TEXT')):
@@ -1004,6 +1013,9 @@ class Core:
             # until the owner turns it on, because it sends group text to a model.
             if 'model_judge' not in binding_columns:
                 db.execute('ALTER TABLE bindings ADD COLUMN model_judge INTEGER NOT NULL DEFAULT 0')
+            # The owner's current username, as their last message showed it.
+            if 'owner_username' not in binding_columns:
+                db.execute('ALTER TABLE bindings ADD COLUMN owner_username TEXT')
             # Everyone who posts in the destination becomes an allowed sender: 0 is
             # off, 1 the owner turned it on, and PRIVATE_DEFAULT is what a new
             # connection to a private group starts with. Older connections stay off.
@@ -1776,7 +1788,8 @@ class Core:
                 'connected': row is not None, 'paused': bool(row['paused']) if row else False,
                 'suspended': row['suspended'] if row else None,
                 'destination': {'chat_id': row['chat_id'], 'thread_id': row['thread_id'] or None,
-                                'title': row['title'], 'owner_id': row['owner_id']} if row else None,
+                                'title': row['title'], 'owner_id': row['owner_id'],
+                                'owner_username': row['owner_username']} if row else None,
                 'pairing': dict(pairing) if pairing else None, 'pending_messages': pending,
                 'queue_full_kept': kept,
                 'outbox': counts, 'permitted_peers': peers,
@@ -2026,8 +2039,19 @@ class Core:
         db.execute("UPDATE reaction_outbox SET status='rejected',error='group_migrated',updated=? "
                    "WHERE client_id=? AND chat_id=? AND status='queued'", (self.clock(), client_id, old_chat_id))
 
+    def _note_owner(self, db, update):
+        """Keep the owner's current username, so an agent can say who its human is."""
+        for kind in ('message', 'edited_message', 'callback_query'):
+            sender = _mapping(_mapping(update.get(kind)).get('from'))
+            username = sender.get('username')
+            if _integer(sender.get('id')) and sender.get('is_bot') is not True:
+                username = username if isinstance(username, str) and re.fullmatch(r'[A-Za-z0-9_]{1,64}', username) else None
+                db.execute('UPDATE bindings SET owner_username=? WHERE owner_id=? AND owner_username IS NOT ?',
+                           (username, sender['id'], username))
+
     def _route_update(self, db, update, account, now):
         update_id = update['update_id']
+        self._note_owner(db, update)
         membership = update.get('my_chat_member')
         if isinstance(membership, dict):
             if _mapping(membership.get('chat')).get('type') == 'private':
@@ -2119,6 +2143,7 @@ class Core:
                     row = db.execute('SELECT * FROM pairings WHERE code_hash=? AND consumed=0', (code,)).fetchone()
                     try:
                         self._bind_pairing(db, row, now)
+                        self._note_owner(db, update)
                     except CoreError:
                         # The destination is taken: the pairing stays observed,
                         # and pair-confirm reports why it cannot connect.
@@ -2129,7 +2154,8 @@ class Core:
             self._unmatched(db, update_id, chat_id, 'unbound_destination', now)
             return
         allowed = db.execute('SELECT 1 FROM allowed_senders WHERE client_id=? AND sender_id=? AND is_bot=?', (binding['client_id'], sender_id, int(sender['is_bot']))).fetchone()
-        if not allowed:
+        hub_bot = self._is_hub_bot(db, sender)
+        if not allowed and not hub_bot:
             allowed = self._auto_allow(db, binding, sender, now)
         media_refused = []
         if attachments and not binding['accept_media']:
@@ -2140,7 +2166,7 @@ class Core:
             # instead of dropping it unseen. Only the media kinds are kept.
             media_refused = sorted({item['kind'] for item in attachments})
             attachments = []
-        if not allowed and not binding['capture_context']:
+        if not allowed and not hub_bot and not binding['capture_context']:
             self._unmatched(db, update_id, chat_id, 'sender_not_allowed', now)
             return
         if allowed and not sender['is_bot'] and sender_id == binding['owner_id'] and command_text.lower() == f'/pause@{account["username"]}'.lower() and kind == 'message':
@@ -2189,7 +2215,7 @@ class Core:
         follow_up = (not addressed and allowed is not None and kind == 'message' and not sender['is_bot']
                      and self._follows_up(db, binding['client_id'], msg, text, account, sender_id,
                                           chat_id, thread_id, update_id))
-        payload = {'origin': 'telegram', 'kind': 'edited' if kind == 'edited_message' else 'message', 'update_id': update_id, 'message_id': msg['message_id'], 'chat_id': chat_id, 'thread_id': thread_id or None, 'sender': {'id': sender_id, 'is_bot': sender['is_bot'], 'username': _bounded(sender.get('username', ''), 64)}, 'text': text, 'reply_to': reply_to if _integer(reply_to) else None,
+        payload = {'origin': 'telegram', 'kind': 'edited' if kind == 'edited_message' else 'message', 'update_id': update_id, 'message_id': msg['message_id'], 'chat_id': chat_id, 'thread_id': thread_id or None, 'sender': _sender(sender, binding['owner_id']), 'text': text, 'reply_to': reply_to if _integer(reply_to) else None,
                    # Mentions the bot, replies to it, addresses a command to it or
                    # is a person's follow-up to such a message; wake batching
                    # announces these at once.
@@ -2220,7 +2246,9 @@ class Core:
             db.execute('INSERT INTO conversations(id,window_reset_at) VALUES(?,?) '
                        'ON CONFLICT(id) DO UPDATE SET window_reset_at=excluded.window_reset_at',
                        (conversation, event_at))
-        if not allowed:
+        if hub_bot:
+            reason = 'hub_summary'
+        elif not allowed:
             reason = 'sender_not_allowed'
         elif binding['delivery_filter'] == 'addressed' and not edited_delivery and not payload['addressed']:
             reason = 'not_addressed'
@@ -2235,6 +2263,17 @@ class Core:
                 and not sender['is_bot'] and text.strip()):
             db.execute("INSERT OR IGNORE INTO judge_queue(inbox_id,client_id,status,created,updated) "
                        "VALUES(?,?,'queued',?,?)", (stored, binding['client_id'], now, now))
+
+    @staticmethod
+    def _is_hub_bot(db, sender):
+        """The bot of a hub that an agent of this state uses. It posts summaries of what the agents wrote.
+
+        They never wake an agent, also when the owner allowed the bot: each one
+        would cost a turn, and an answer leads to the next summary. This applies
+        to every agent here, because agents that share a group often share a state.
+        """
+        return sender['is_bot'] and db.execute('SELECT 1 FROM hub_connections WHERE connected=1 AND hub_bot=?',
+                                               (sender['id'],)).fetchone() is not None
 
     def _follows_up(self, db, client_id, msg, text, account, sender_id, chat_id, thread_id, update_id):
         """True when a person's message continues their own message to this agent.
@@ -2453,7 +2492,7 @@ class Core:
             return False
         payload = {'origin': 'telegram', 'kind': 'edited' if kind == 'edited_message' else 'message',
                    'update_id': update_id, 'message_id': msg['message_id'], 'chat_id': chat_id, 'thread_id': None,
-                   'sender': {'id': sender_id, 'is_bot': False, 'username': _bounded(sender.get('username', ''), 64)},
+                   'sender': _sender(sender, sender_id),
                    'text': text, 'reply_to': reply_to if _integer(reply_to) else None, 'addressed': True,
                    # The owner answering an owner_notify notice in the private chat.
                    'owner_notice': True}
@@ -2482,7 +2521,7 @@ class Core:
             return
         payload = {'origin': 'telegram', 'kind': 'reaction', 'update_id': update_id,
                    'message_id': message_id, 'chat_id': chat_id, 'thread_id': thread_id,
-                   'sender': {'id': sender_id, 'is_bot': sender['is_bot'], 'username': _bounded(sender.get('username', ''), 64)},
+                   'sender': _sender(sender, binding['owner_id']),
                    'old_reaction': old[0], 'new_reaction': new[0], 'own_message': own_message}
         if owner_notice:
             # The owner answering an owner_notify notice: wake batching treats
@@ -4238,7 +4277,7 @@ class Core:
         self._tell_approval(db, update_id, row, 'approved', None, sender, now)
 
     def _owner_sender(self, sender):
-        return {'id': sender['id'], 'is_bot': False, 'username': _bounded(sender.get('username', ''), 64)}
+        return _sender(sender, sender['id'])
 
     def _tell_approval(self, db, update_id, row, outcome, error, sender, now):
         """Tell the agent that asked how the owner answered its approval request."""
@@ -4248,6 +4287,7 @@ class Core:
                    'sender': self._owner_sender(sender) if sender else None,
                    'approval_id': row['id'], 'action': row['action'],
                    'params': json.loads(row['params']), 'outcome': outcome, 'error': error,
+                   'request': row['text'],  # What the owner read: each change, and what it means.
                    'addressed': True, 'owner_notice': True}
         conversation = f'owner_approval:{row["client_id"]}'
         db.execute('INSERT OR IGNORE INTO conversations(id) VALUES(?)', (conversation,))

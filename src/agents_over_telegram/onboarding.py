@@ -719,6 +719,8 @@ def human_status(value):
     if destination:
         title = json.dumps(destination.get('title', ''), ensure_ascii=True)
         lines.append(f"Destination: {title} | chat {destination.get('chat_id')} | topic {destination.get('thread_id') or 'none'}")
+        username = destination.get('owner_username')
+        lines.append(f"Owner: {'@' + username if username else destination.get('owner_id')}")
     senders = value.get('allowed_senders', [])
     def sender(row):
         tags = (['bot'] if row.get('is_bot') else []) + (['auto'] if row.get('auto_added') is not None else [])

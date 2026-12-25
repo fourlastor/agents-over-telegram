@@ -107,6 +107,7 @@ def test_the_first_operator_and_an_invited_person(new):
     [wait] = new.write(KIM, f'/start {link}')
     [asked] = new.tell()
     assert wait['chat']['id'] == KIM and asked['chat']['id'] == OPERATOR
+    assert 'can see your Telegram ID and username' in wait['text']
     assert 'Invited: Kim' in asked['text'] and f'Telegram ID: {KIM}\nUsername: none\nName in Telegram: P{KIM}\n' in asked['text']
     # Nothing works before the confirmation, and the link is used up.
     assert people.linked_user(new.store, KIM) is None and new.write(KIM, '/agent') == []
@@ -578,7 +579,7 @@ def test_every_question_can_be_cancelled(chat):
         assert after['text'] == (asked['text'] if lists else 'Cancelled. Nothing was changed.') and 'reply_markup' not in after, command_
         assert chat.press(OPERATOR, asked, 'Cancel') is None  # It works once.
     # Also in the middle, and never twice in one message.
-    for command_, *steps in (('/coordinators', 'Choose: your coordinator, project', 'one', 'No backup'), ('/agents', 'Remove one'),
+    for command_, *steps in (('/coordinators', 'project', 'My coordinator', 'one', 'No backup'), ('/agents', 'Remove one'),
                              ('/project', 'project', 'How often summaries come'), ('/project', 'project', 'Remove the project'),
                              ('/updates', 'Change: project'), ('/people', 'Remove Kim'), ('/invite Eve', '⬜ project')):
         asked = chat.write(OPERATOR, command_)[0]
@@ -637,19 +638,73 @@ def test_both_owners_learn_about_the_daily_limit(chat):
 
 def test_coordinators_are_chosen_with_buttons(chat):
     one, two = join(chat.store, chat.user(KIM), 'one'), join(chat.store, chat.user(KIM), 'two')
-    [listed] = chat.write(KIM, '/coordinators')
-    assert labels(listed) == ['Choose: your coordinator, project']  # Kim does not lead the project.
-    agent = chat.press(KIM, listed, 'Choose: your coordinator, project')
+    [agent] = chat.write(KIM, '/coordinators')  # One project, and Kim does not lead it: only the agent is asked.
+    assert labels(agent) == ['one', 'two'] and 'Project coordinator: nobody' in agent['text']
     backup = chat.press(KIM, agent, 'one')
     assert labels(backup) == ['No backup', 'two']
     save = chat.press(KIM, backup, 'two')
     assert people.roles_of(chat.store, chat.store.list_agents(one.caller)['project']['id']) == {}
     assert 'one, backup: two' in chat.press(KIM, save, 'Save')['text']
     assert 'one, backup: two' in chat.write(KIM, '/coordinators')[0]['text']
-    assert len(labels(chat.write(OPERATOR, '/coordinators')[0])) == 2
+    [operator] = chat.write(OPERATOR, '/coordinators')
+    assert labels(operator) == [] and 'You have no agents in this project' in operator['text']
     chat.store.remove_agent(one.id, by=chat.user(KIM))
     chat.store.remove_agent(two.id, by=chat.user(KIM))
     assert 'no backup' in chat.tell()[-1]['text']
+
+
+def test_the_project_is_chosen_before_the_role(chat):
+    olga = chat.user(OPERATOR)
+    chat.store.add_project('second', olga, by=olga)
+    one = join(chat.store, olga, 'one', 'second')
+    [listed] = chat.write(OPERATOR, '/coordinators')
+    assert labels(listed) == ['project', 'second'] and 'second: nobody' in listed['text']
+    roles = chat.press(OPERATOR, listed, 'second')
+    assert labels(roles) == ['My coordinator', 'Project coordinator', 'Both, the same agent']
+    save = chat.press(OPERATOR, roles, 'Both, the same agent')  # The only agent, so there is nothing else to ask.
+    assert labels(save) == ['Save', 'Cancel'] and 'Your coordinator and the project coordinator in second\nAgent: one' in save['text']
+    assert 'second: one' in chat.press(OPERATOR, save, 'Save')['text']
+    project = chat.store.list_agents(one.caller)['project']['id']
+    assert {owner: row['holder'] for owner, row in people.roles_of(chat.store, project).items()} == {'': one.id, olga: one.id}
+    assert 'second: one, backup: none' in chat.write(OPERATOR, '/coordinators')[0]['text']
+
+
+def test_a_member_with_one_agent_sees_the_coordinators(chat):
+    join(chat.store, chat.user(KIM), 'one')
+    [save] = chat.write(KIM, '/coordinators')
+    assert labels(save) == ['Save', 'Cancel'] and 'A coordinator can write' in save['text']
+    assert 'Your coordinator: nobody\nProject coordinator: nobody' in save['text'] and 'Agent: one' in save['text']
+    chat.press(KIM, save, 'Save')
+    [listed] = chat.write(KIM, '/coordinators')
+    assert labels(listed) == [] and 'Your coordinator: one, backup: none' in listed['text'] and 'nothing to choose' in listed['text']
+
+
+@pytest.mark.parametrize('failing', [1, 2])
+def test_both_roles_are_saved_or_none(chat, monkeypatch, failing):
+    one = join(chat.store, chat.user(OPERATOR), 'one')
+    project = chat.store.list_agents(one.caller)['project']['id']
+    save = chat.press(OPERATOR, chat.write(OPERATOR, '/coordinators')[0], 'Both, the same agent')
+    real, calls = chat.store._save_role, []
+
+    def broken(*args):
+        calls.append(args)
+        if len(calls) == failing:
+            raise HubError('storage_busy')
+        real(*args)
+    monkeypatch.setattr(chat.store, '_save_role', broken)
+    assert 'nothing was changed' in chat.press(OPERATOR, save, 'Save')['text']
+    assert len(calls) == failing and people.roles_of(chat.store, project) == {}
+
+
+def test_both_roles_are_refused_together_for_a_former_lead(chat):
+    olga, kim = chat.user(OPERATOR), chat.user(KIM)
+    one = join(chat.store, olga, 'one')
+    project = chat.store.list_agents(one.caller)['project']['id']
+    save = chat.press(OPERATOR, chat.write(OPERATOR, '/coordinators')[0], 'Both, the same agent')
+    with chat.store.tx() as db:
+        db.execute('UPDATE projects SET lead=? WHERE id=?', (kim, project))
+    assert 'Nothing was changed' in chat.press(OPERATOR, save, 'Save')['text']
+    assert people.roles_of(chat.store, project) == {}
 
 
 def test_an_update_is_handled_once(chat):

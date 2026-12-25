@@ -88,7 +88,7 @@ def test_a_complete_exchange(web, hub):
     assert (status, me['status'], me['max_text']) == (200, 'approved', 32768)
     new.id, new.session = me['agent'], new_id('session')
     assert web.call(new, '/v1/sessions', {'session': new.session, 'name': 'main'}) == (
-        200, {'session': new.session, 'max_text': 32768})
+        200, {'session': new.session, 'max_text': 32768, 'bot': None})
     signed = write(hub.store, new, hub.a1, 'ciao 👋')
     status, sent = web.call(new, '/v1/messages', signed)
     assert (status, sent['status']) == (200, 'queued')
