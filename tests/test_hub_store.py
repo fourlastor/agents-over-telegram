@@ -888,8 +888,7 @@ def test_a_renamed_agent_keeps_everything_and_its_old_name(coordinators):
     store.rename_agent(hub.a1.id, 'new', by=hub.anna)
     listed = {agent['agent']: agent['name'] for agent in store.list_agents(hub.b1.caller)['agents']}
     assert listed[hub.a1.id] == 'new' and holder(hub, hub.a_role) == hub.a1.id
-    [got] = fetch(store, hub.a1)
-    assert waiting in str(got)
+    assert len(fetch(store, hub.a1)) == 1 and confirm(store, hub.a1, waiting) == 'accepted'
     send(store, hub.a1, hub.b1)
 
     # An old list of agents must never lead to another agent.

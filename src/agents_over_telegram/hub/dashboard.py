@@ -24,7 +24,7 @@ from urllib.parse import parse_qsl, urlencode
 from . import HubError, people, updates
 from .identity import is_id
 from .mail import DAY, HOUR, NOT_PAUSED
-from .pages import (FONT, FONT_PATH, POLICY, Markup, ago, bullet, count, form, hidden, icon, join, left, line, link, mark, moment,
+from .pages import (COPY, FONT, FONT_PATH, POLICY, Markup, ago, bullet, count, form, hidden, icon, join, left, line, link, mark, moment,
                     page, size, table, tag)
 from .pi import ACCOUNTS, NO_KEYS, REASONS
 from .store import ONLINE_SECONDS, SETTINGS, Store, pair
@@ -341,6 +341,12 @@ def every(hours: int) -> str:
     return {0: 'Never', 1: 'Every hour', 24: 'Once a day'}.get(hours, f'Every {hours} hours')
 
 
+def _who(person: dict) -> str:
+    """What tells two people with the same name apart."""
+    account = f"@{person['username']}" if person['username'] else f"Telegram ID {person['telegram_id']}"
+    return f"{account}, in {', '.join(project['name'] for project in person['projects'])}"
+
+
 class _Visit:
     """One request of an owner who is signed in."""
 
@@ -360,7 +366,7 @@ class _Visit:
         self.mine = [problem for problem in self.problems if problem['mine']]
 
     def page(self, title: str, *content, here: str = '', project: dict | None = None, tab: str = '',
-             live: bool = True) -> bytes:
+             live: bool = True, script: str | None = None) -> bytes:
         """``title`` is also the heading, except on a page of a project, which has its name and its tabs on top."""
         number = len(self.mine)
         places = [link(ROOT + path, name, tag('span', number, class_='badge number') if name == 'Problems' and number else None,
@@ -387,7 +393,7 @@ class _Visit:
                 'in': 'The hub is signed in. Next, choose a model under Summaries.',
                 'testing': 'The hub tests the model now, and saves it if it works.'}.get(self.query.get('done'))
         return page(title, self._notice(done) if done else None,
-                    None if project else tag('h1', title), *content, top=join(*top), live=live)
+                    None if project else tag('h1', title), *content, top=join(*top), live=live, script=script)
 
     @staticmethod
     def _notice(*text) -> Markup:
@@ -845,11 +851,42 @@ class _Visit:
             tag('p', 'You are not in a project yet.', class_='panel empty'),
             tag('h2', 'Open invitations'), tag('ul', sent, class_='panel') if sent else
             tag('p', 'None. An invitation is here until somebody opens its link.', class_='panel empty soft'),
-            [tag('h2', 'Invite a person'), self._fields('/invite', 'Create link', {}, tag(
-                'label', 'Name of the person', tag('input', name='name', required=True, maxlength='64', autocomplete='off')),
+            [tag('h2', 'Add a person'), self._fields('/invite', 'Continue', {}, self._name_field(),
                 self._boxes(mine, [project['id'] for project in mine] if len(mine) == 1 else ())), tag(
-                'p', 'Everybody in a project can read all of its messages, also the old ones.', class_='note')]
+                'p', 'Choose somebody who is on this hub already, or write a new name to create an invitation link. Everybody in a project can read all of its messages, also the old ones.', class_='note')]
             if self.bot_name and mine else None, here='People')
+
+    def _name_field(self, project: str = '') -> Markup:
+        """It suggests the people that this operator knows, except those who are in the project already."""
+        found = [person for person in people.known_to(self.store, self.user['id'])
+                 if person['id'] != self.user['id'] and project not in [there['id'] for there in person['projects']]]
+        return tag('label', 'Name of the person', tag('input', name='name', required=True, maxlength='64', autocomplete='off', list='people'),
+                   tag('datalist', [tag('option', _who(person), value=person['name']) for person in found], id='people'))
+
+    def same_person(self, project: str, found: list[dict], name: str, wanted: list[str]) -> bytes:
+        """The name belongs to somebody who uses the hub already. ``project`` is empty for the page with all people."""
+        names = {one['id']: one['name'] for one in people.managed(self.store, self.user['id'])}
+        rows = []
+        for person in found:
+            there = [one['id'] for one in person['projects']]
+            new = [one for one in wanted if one not in there]
+            rows.append(tag('li', tag('div', tag('b', person['name']), tag('div', _who(person), class_='soft small')), self.form(
+                '/person', f"Add {person['name']}", {'user': person['id'], 'sure': '1', 'project-page': project, **{f'add:{one}': '1' for one in new}},
+                class_='main') if new else tag('span', 'You' if person['id'] == self.user['id'] else 'Already there', class_='soft'),
+                class_='person', data_key=person['id']))
+        there = [one['id'] for one in found[0]['projects']] if len(found) == 1 else []
+        new, at = [one for one in wanted if one not in there], self._managed(project) if project else None
+        both = ', '.join(names[one] for one in new or wanted)
+        return self.page(
+            f"Add {name}?", tag('h2', f'Add {name}?') if project else None,
+            tag('p', f"{'This person is' if len(found) == 1 else 'These people are'} on this hub already. To add them to {both}, you need no "
+                     'new link. The hub bot asks you once more in Telegram.' if new else f'This person is in {both} already.', class_='before'),
+            tag('ul', rows, class_='panel'),
+            tag('h2', 'Is it somebody else?'), tag('p', f'Then create an invitation link for another person with the name {name}.'),
+            tag('div', self.form('/invite', 'Create link', {'name': name, 'new': '1', **({'project': project} if project else {
+                f'in:{one}': '1' for one in wanted})}),
+                link(f'{ROOT}/project/{project}/manage' if project else ROOT + '/people', 'Cancel', class_='button'), class_='actions'),
+            here='' if project else 'People', project=at, tab='Manage', live=False)
 
     def _person(self, user: str) -> dict:
         found = next((one for one in people.known_to(self.store, self.user['id']) if one['id'] == user != self.user['id']), None)
@@ -898,8 +935,8 @@ class _Visit:
         lead = any(person['lead'] and person['id'] == self.user['id'] for person in members)
         return self.page(
             f"{found['name']}: manage", tag('h2', 'People'), tag('ul', rows, class_='panel'),
-            [tag('h2', 'Invite a person'), self._fields('/invite', 'Create link', {'project': project}, tag(
-                'label', 'Name of the person', tag('input', name='name', required=True, maxlength='64', autocomplete='off'))),
+            [tag('h2', 'Add a person'), self._fields('/invite', 'Continue', {'project': project}, self._name_field(project)), tag(
+                'p', 'Choose somebody who is on this hub already, or write a new name to create an invitation link.', class_='note'),
                 tag('p', 'For several projects at once, and to cancel an invitation, use ', link(ROOT + '/people', 'People'), '.', class_='note')
                 if self.runs_hub else None]
             if self.bot_name else None,
@@ -938,11 +975,12 @@ class _Visit:
         """``project`` is empty for an invitation from the page with all people."""
         found, address = self._managed(project) if project else None, f'https://t.me/{self.bot_name}?start={code}'
         return self.page(f'Invitation for {name}', tag('h2', f'Invitation for {name}') if project else None, tag(
-            'p', f"Send this link to {name}. It works once, for 24 hours. It is shown only now. Projects: {', '.join(projects)}."),
-            tag('p', address, class_='panel empty text'), tag('p', 'When it is opened, you get a message in Telegram, and you confirm the '
-                                                              'account there.'),
+            'p', f"Send this link to {name}. It works once, for 24 hours. It is shown only now. Projects: {', '.join(projects)}.", class_='before'),
+            tag('div', tag('p', address, class_='text', id='link'), tag('button', 'Copy link', type='button', class_='main', hidden=True, data_copy='link'),
+                tag('span', class_='hidden', role='status'), class_='panel empty copy'),
+            tag('p', 'When it is opened, you get a message in Telegram, and you confirm the account there.', class_='note'),
             tag('div', link(f'{ROOT}/project/{project}/manage' if project else ROOT + '/people', 'Done', class_='button'), class_='actions'),
-            here='' if project else 'People', project=found, tab='Manage', live=False)
+            here='' if project else 'People', project=found, tab='Manage', live=False, script=COPY)
 
     def _changeable(self, agent: str) -> tuple[dict, dict, Markup | None]:
         found = self.known.get(agent)
@@ -954,11 +992,11 @@ class _Visit:
     def rename(self, agent: str) -> bytes:
         found, project, owner = self._changeable(agent)
         return self.page(f"Rename {found['name']}", tag('h2', f"Rename {found['name']}"), owner, tag(
-            'p', 'It stays connected and keeps its messages. No other agent can get the old name.'),
+            'p', 'It stays connected and keeps its messages. No other agent can get the old name.', class_='before'),
             self._fields('/rename', 'Rename', {'agent': agent}, tag(
                 'label', 'New name', tag('input', name='name', value=found['name'], required=True, maxlength='63', autocomplete='off',
-                                         autocapitalize='none', spellcheck='false', pattern=r'[a-z0-9][a-z0-9\-]*')),
-                tag('p', 'Lowercase letters, digits and hyphens.', class_='note')),
+                                         autocapitalize='none', spellcheck='false', pattern=r'[a-z0-9][a-z0-9\-]*'))),
+            tag('p', 'A name has lowercase letters, digits and hyphens.', class_='note'),
             tag('div', link(f"{ROOT}/project/{found['project']}", 'Cancel', class_='button'), class_='actions'),
             project=project, tab='Agents', live=False)
 
@@ -1130,6 +1168,11 @@ class Dashboard:
         if path == '/invite':
             person = ' '.join(fields.get('name', '').split())
             wanted = [name] if project else self._chosen(fields, 'in:', user)
+            same = [one for one in people.known_to(self.store, user) if one['name'].casefold() == person.casefold()]
+            if same and wanted and self.bot is not None and not fields.get('new'):
+                chosen = [project] if project else self._chosen(fields, 'in:', user, names=False)
+                with self.store.read() as db:
+                    return 200, self._visit(db, secret, {}).same_person(project, same, person, chosen), []
             code = people.invite(self.store, person, wanted, by=user)
             with self.store.read() as db:
                 return 200, self._visit(db, secret, {}).invited(project, person, code, wanted), []
@@ -1183,6 +1226,9 @@ class Dashboard:
             people.ask_to_give(self.store, name, added, by=user)
         for project in removed:
             self.store.remove_member(project, name, by=user)
+        page = fields.get('project-page', '')
+        if page in [project['id'] for project in people.managed(self.store, user)]:
+            return self._go(f'/project/{page}/manage?done=asked')
         return self._go(f"/people?done={'asked' if added else 'access' if removed else 'same'}")
 
     def _pi(self, path: str, fields: dict, user: str):

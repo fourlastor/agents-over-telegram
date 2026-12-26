@@ -1,4 +1,4 @@
-"""HTML for the dashboard. The only script is ``live.js``, and every page works without it.
+"""HTML for the dashboard. The only scripts are ``live.js`` and ``copy.js``, and every page works without them.
 
 ``tag`` escapes everything that is not already Markup, so a message or a name
 cannot become HTML when somebody forgets to escape it.
@@ -62,7 +62,7 @@ font-size:1.375rem;font-weight:800;line-height:1}
 .notice a{overflow-wrap:normal}
 .notice svg{margin-top:.125rem;color:var(--good)}
 .stale{position:sticky;z-index:3;top:0;margin:0;max-width:none;padding:.75rem max(1.5rem,calc(50vw - 41rem));background:var(--warn);color:var(--page);font-weight:600}
-.stale[hidden]{display:none}
+.stale[hidden],button[hidden]{display:none}
 .panel{background:var(--card);border-radius:.875rem;overflow:hidden}
 .panel>li,.panel>article{border-top:1px solid var(--line);padding:1rem 1.5rem}.panel>:first-child{border-top:0}
 .panel.empty{padding:1.5rem;max-width:none}.panel.empty p+p{margin-top:.25rem}
@@ -136,6 +136,8 @@ border-bottom-left-radius:.875rem}
 border:1px solid var(--field);border-radius:.625rem;font-size:1rem;cursor:pointer;overflow-wrap:anywhere}
 .settings .boxes label:has(:checked){border-color:var(--text);background:var(--hover)}.settings .boxes label:has(:disabled){color:var(--soft);cursor:default}
 .boxes input{flex:none;width:1.25rem;height:1.25rem;min-height:0;margin:0;padding:0}
+[list]::-webkit-calendar-picker-indicator{display:none!important}
+.copy{display:flex;flex-wrap:wrap;align-items:center;gap:1rem}.copy p{flex:0 1 auto;margin:0;overflow-wrap:anywhere}
 .person{display:flex;align-items:center;justify-content:space-between;gap:1rem}.person b{overflow-wrap:anywhere}
 label{display:grid;gap:.375rem;font-size:.875rem;font-weight:600}
 input,select,button,.button{font:inherit;font-size:1rem;color:inherit;background:var(--card);border:1px solid var(--field);border-radius:.625rem;
@@ -211,6 +213,7 @@ th,td{padding-inline:1rem}
 '''
 
 SCRIPT = (Path(__file__).parent / 'live.js').read_text('utf-8')
+COPY = (Path(__file__).parent / 'copy.js').read_text('utf-8')
 
 
 def _allow(content: str) -> str:
@@ -218,7 +221,7 @@ def _allow(content: str) -> str:
 
 
 # connect-src is for the script, which asks the hub for the same page again.
-POLICY = (f"default-src 'none'; style-src {_allow(STYLE)}; script-src {_allow(SCRIPT)}; connect-src 'self'; font-src 'self'; form-action 'self'; "
+POLICY = (f"default-src 'none'; style-src {_allow(STYLE)}; script-src {_allow(SCRIPT)} {_allow(COPY)}; connect-src 'self'; font-src 'self'; form-action 'self'; "
           "base-uri 'none'; frame-ancestors 'none'")
 
 
@@ -331,8 +334,9 @@ def count(number: int, one: str, many: str | None = None) -> str:
     return f'{number:,} {one if number == 1 else many or one + "s"}'
 
 
-def page(title: str, *content, top=None, live: bool = False) -> bytes:
+def page(title: str, *content, top=None, live: bool = False, script: str | None = None) -> bytes:
     """``top`` is what an owner who is signed in sees above the content. A ``live`` page updates itself."""
+    script = SCRIPT if live else script
     if top is None:
         top = tag('header', tag('b', 'AOT hub'), class_='bar')
         content = [tag('div', tag('h1', title), *content, class_='alone')]
@@ -344,4 +348,4 @@ def page(title: str, *content, top=None, live: bool = False) -> bytes:
                                    tag('link', rel='preload', href=FONT_PATH, as_='font', type='font/woff2', crossorigin='anonymous'),
                                    tag('style', Markup(STYLE))),
                        tag('body', tag('p', class_='stale', role='status', hidden=True) if live else None, top, tag('main', *content),
-                           tag('script', Markup(SCRIPT)) if live else None), lang='en')).encode('utf-8', 'replace')
+                           tag('script', Markup(script)) if script else None), lang='en')).encode('utf-8', 'replace')

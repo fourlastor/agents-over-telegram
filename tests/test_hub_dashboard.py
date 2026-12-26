@@ -539,7 +539,8 @@ def test_the_question_before_a_removal_does_not_update_itself(web, hub):
     for path in ('', '/problems', '/storage', f'/project/{hub.project}', f'/project/{hub.project}/messages'):
         assert browser.get('/dashboard' + path).count('<script>') == 1
     assert '<script' not in browser.get(f'/dashboard/remove/{hub.a1.id}') and '<script' not in browser.get('/dashboard/nothing', 404)
-    assert '</' not in pages.SCRIPT and '<!--' not in pages.SCRIPT
+    for script in (pages.SCRIPT, pages.COPY):
+        assert '</' not in script and '<!--' not in script
 
 
 def test_every_row_has_its_own_key(web, coordinators):

@@ -54,7 +54,7 @@ REPAIRING = ".repairing"
 TRY_LATER = 75
 MAX_SOURCE_BYTES = 20 * 1024 * 1024
 # The only files of the package that are not Python. The hub's dashboard reads them when it starts.
-DATA_FILES = frozenset({"hub/live.js", "hub/font/hanken-grotesk.woff2", "hub/font/OFL.txt"})
+DATA_FILES = frozenset({"hub/copy.js", "hub/live.js", "hub/font/hanken-grotesk.woff2", "hub/font/OFL.txt"})
 
 
 class BootstrapError(ValueError):

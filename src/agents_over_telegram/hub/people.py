@@ -224,7 +224,8 @@ def known_to(store: Store, by: str) -> list[dict]:
     with store.tx() as db:
         found: dict[str, dict] = {}
         for project in _managed(store, db, by):
-            for row in db.execute('SELECT u.id, u.name, u.telegram_id FROM members m JOIN users u ON u.id=m.user WHERE m.project=?',
+            for row in db.execute('SELECT u.id, u.name, u.telegram_id, n.username FROM members m JOIN users u ON u.id=m.user LEFT JOIN telegram_names n '
+                                  'ON n.user=u.id WHERE m.project=?',
                                   (project['id'],)):
                 found.setdefault(row['id'], {**dict(row), 'projects': []})['projects'].append(
                     {'id': project['id'], 'name': project['name'], 'lead': project['lead'] == row['id']})

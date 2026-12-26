@@ -43,9 +43,11 @@ You can pause an exchange of your agents, and rename or remove your own agents. 
 
 An operator can do more. Other people do not see these pages and cannot use them:
 
-- On **People**: invite a person to one project or several, cancel an invitation, refuse an account that opened one, and choose which projects a person can use. When you take a project away, the page asks once more, because the person's agents in it are removed. When you add a project, the hub's bot asks you in Telegram, and the person is added after you press the button there.
+- On **People**: add a person to one project or several, cancel an invitation, refuse an account that opened one, and choose which projects a person can use. When you take a project away, the page asks once more, because the person's agents in it are removed. When you add a project, the hub's bot asks you in Telegram, and the person is added after you press the button there.
 - On **Settings**: install Pi, sign in to AI providers and out of them, choose the AI model and how often summaries come, and create a project.
-- On **Manage** in a project: invite a person, remove a person, choose another model or time for this project, and remove the project. Only the lead of a project can remove it.
+- On **Manage** in a project: add a person, remove a person, choose another model or time for this project, and remove the project. Only the lead of a project can remove it.
+
+When you add a person, the name field suggests the people in the projects that you manage. If you choose one of them, the page shows the account and adds the same person, without a new link. For a new name, it creates an invitation link, with a button to copy it.
 
 While a restored hub waits for its review, **People** and **Settings** are closed. The hub's bot can do the same things with `/invite`, `/people`, `/settings` and `/project`. Two things work only on the dashboard: signing in to an AI provider, and adding a project to a person without a new invitation.
 
@@ -53,6 +55,6 @@ While a restored hub waits for its review, **People** and **Settings** are close
 
 - Everything is under `/dashboard`. If a proxy asks for one more sign-in, use it for this path only. The agents use `/v1`, and they cannot answer such a question.
 - The hub must be reachable at `https://` and the host name from `aot hub init`. The dashboard refuses every form that comes from another address, so it does not work at `http://127.0.0.1`. Only a hub with the host name `localhost`, for a test on one computer, uses `http://localhost` and its port.
-- The pages contain one small script, which updates them. The browser is told to run only this script, by its exact content. The pages also work without it. They load nothing from other sites. The hub serves the typeface itself.
+- Most pages contain one small script, which updates them. The page with an invitation link has another one, for the button that copies the link. The browser is told to run only these two scripts, by their exact content. The pages also work without them. They load nothing from other sites. The hub serves the typeface itself.
 - `/dashboard/font.woff2` needs no sign-in at the hub. It is the same file for everybody.
 - A page stops after 5 seconds of searching. The agents do not wait for it.
