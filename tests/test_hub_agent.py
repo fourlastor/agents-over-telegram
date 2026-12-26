@@ -432,6 +432,19 @@ def test_a_session_gets_a_name(machines, hub):
     assert ada.ok('connection_status')['hub']['session']['name'] == 'Reviewing'
 
 
+def test_a_renamed_agent_stays_connected_and_learns_its_name(machines, hub):
+    ada, bob = machines[0].agent('ada'), machines[1].agent('bob')
+    bob.send('first', to='ada', idempotency_key='1')
+    hub.store.rename_agent(hub_agent.status(ada.core, ada.client)['agent'], 'eva', by=hub.user)
+    # The list that bob kept still has the old name. It leads to the same agent.
+    assert bob.send('second', to='ada', idempotency_key='2')['status'] == 'sent'
+    ada.ok('agent_list')
+    assert ada.ok('connection_status')['hub']['name'] == 'eva'
+    assert [row['to'] for row in bob.ok('agent_list')['agents']] == ['bob', 'eva']
+    assert bob.send('third', to='eva', idempotency_key='3')['status'] == 'sent'
+    assert bob.tool('agent_send', text='x', to='ada', idempotency_key='4')['error']['code'] == 'unknown_hub_agent'
+
+
 def test_a_removed_agent_is_told_once(machines, hub):
     ada = machines[0].agent('ada')
     machines[0].serve()

@@ -881,6 +881,30 @@ def test_only_owners_of_the_two_agents_can_pause(hub):
     hub.store.resume(hub.a1.id, hub.b1.id, by=hub.anna)
 
 
+def test_a_renamed_agent_keeps_everything_and_its_old_name(coordinators):
+    hub, store = coordinators, coordinators.store
+    waiting = send(store, hub.b1, hub.a1)['id']
+    assert code(store.rename_agent, hub.a1.id, 'new', by=hub.bruno) == 'not_allowed'
+    store.rename_agent(hub.a1.id, 'new', by=hub.anna)
+    listed = {agent['agent']: agent['name'] for agent in store.list_agents(hub.b1.caller)['agents']}
+    assert listed[hub.a1.id] == 'new' and holder(hub, hub.a_role) == hub.a1.id
+    assert len(fetch(store, hub.a1)) == 1 and confirm(store, hub.a1, waiting) == 'accepted'
+    send(store, hub.a1, hub.b1)
+
+    # An old list of agents must never lead to another agent.
+    key = SigningKey.create()
+    assert code(enroll, store, key, 'a1', code=store.setup_code(hub.bruno)) == 'name_taken'
+    assert code(store.rename_agent, hub.b1.id, 'a1', by=hub.bruno) == 'name_taken'
+    enroll(store, key, 'waits', code=store.setup_code(hub.bruno))
+    assert code(store.rename_agent, hub.b1.id, 'waits', by=hub.bruno) == 'name_taken'
+    assert code(store.rename_agent, hub.b1.id, 'No', by=hub.bruno) == 'invalid_name'
+    store.rename_agent(hub.a1.id, 'a1', by=hub.anna)  # It can go back.
+    assert code(store.rename_agent, hub.b1.id, 'new', by=hub.bruno) == 'name_taken'
+    store.remove_agent(hub.a1.id, by=hub.anna)
+    assert code(store.rename_agent, hub.b1.id, 'new', by=hub.bruno) == 'name_taken'
+    assert code(store.rename_agent, hub.a1.id, 'other', by=hub.anna) == 'unknown_agent'
+
+
 def test_a_removed_agent_can_do_nothing_and_its_messages_are_withdrawn(hub):
     store = hub.store
     to_it, from_it = send(store, hub.a1, hub.a2)['id'], send(store, hub.a2, hub.a1)['id']

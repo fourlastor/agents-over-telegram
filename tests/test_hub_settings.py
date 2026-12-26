@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from agents_over_telegram.hub import HubError, people, pi, updates
+from agents_over_telegram.hub import HubError, pages, people, pi, updates
 from test_hub_bot import KIM, OPERATOR, Chat, chat, labels, new  # noqa: F401
 from test_hub_dashboard import Browser, web  # noqa: F401
 from test_hub_store import close_stores, code, confirm, coordinators, hub, join, send  # noqa: F401
@@ -159,6 +159,40 @@ def test_projects_and_people_on_the_dashboard(web, hub, operator):
     assert 'cannot be undone' in operator.get(f'/dashboard/project/{hub.project}/remove')
     assert operator.post('/dashboard/project-remove', token=token, project=hub.project).getheader('location') == '/dashboard?done=project'
     operator.get(f'/dashboard/project/{hub.project}', 404)
+
+
+def test_a_person_who_is_on_the_hub_is_suggested_and_added_without_a_link(hub, operator, tmp_path):
+    chat = Chat(tmp_path / 'other')
+    store, token = hub.store, operator.token()
+    chat.store, chat.bot.store = store, store
+    with store.tx() as db:
+        db.execute('UPDATE users SET telegram_id=? WHERE id=?', (OPERATOR, hub.anna))
+        db.execute('UPDATE users SET telegram_id=? WHERE id=?', (KIM, hub.bruno))
+    chat.tell()
+    other = store.add_project('website', hub.anna)
+    people.saw_account(store, {'id': KIM, 'username': 'bruno_b'})
+    page = operator.get(f'/dashboard/project/{other}/manage')
+    assert '<option value="Bruno">@bruno_b, in project</option>' in page and 'value="Anna"' not in page
+    assert '<option' not in operator.get(f'/dashboard/project/{hub.project}/manage').partition('<datalist')[2].partition('</datalist>')[0]
+
+    same = operator.post('/dashboard/invite', token=token, project=other, name=' bruno ')
+    assert same.status == 200 and 'is on this hub already' in same.text and '@bruno_b, in project' in same.text and 'start=' not in same.text
+    fields = dict(re.findall(r'name="(user|sure|project-page|add:[^"]+)" value="([^"]+)"', same.text))
+    assert fields == {'user': hub.bruno, 'sure': '1', 'project-page': other, f'add:{other}': '1'}
+    assert operator.post('/dashboard/person', token=token, **fields).getheader('location') == f'/dashboard/project/{other}/manage?done=asked'
+    assert people.open_invitations(store, hub.anna) == [] and len(people.members_of(store, other)) == 1
+    [asked] = chat.tell()
+    chat.press(OPERATOR, asked, 'Add Bruno')
+    assert {person['id'] for person in people.members_of(store, other)} == {hub.anna, hub.bruno}
+
+    # Already in the project, or another person with the same name.
+    same = operator.post('/dashboard/invite', token=token, project=other, name='Bruno')
+    assert 'This person is in website already.' in same.text and 'Already there' in same.text and 'add:' not in same.text
+    store.add_member(other, store.add_user('Bruno', telegram_id=77))
+    same = operator.post('/dashboard/invite', token=token, project=other, name='Bruno')
+    assert 'These people are in website already.' in same.text and same.text.count('Already there') == 2 and 'add:' not in same.text
+    new = operator.post('/dashboard/invite', token=token, project=other, name='Bruno', new='1')
+    assert 'start=' in new.text and 'data-copy="link"' in new.text and f'<script>{pages.COPY}</script>' in new.text
 
 
 def test_invitations_on_the_dashboard(web, hub, operator):

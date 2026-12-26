@@ -138,6 +138,9 @@ TELEGRAM_NAMES = '''CREATE TABLE IF NOT EXISTS telegram_names (user TEXT PRIMARY
 CHECKS = '''CREATE TABLE IF NOT EXISTS request_checks (request TEXT PRIMARY KEY REFERENCES requests(id) ON DELETE CASCADE,
     commitment BLOB NOT NULL, hub_value BLOB NOT NULL, agent_value BLOB)'''
 
+# Names that an agent had before. They stay with it, because other agents may still have a list with the old name. Also added later.
+OLD_NAMES = '''CREATE TABLE IF NOT EXISTS old_agent_names (name TEXT PRIMARY KEY, agent TEXT NOT NULL REFERENCES agents(id))'''
+
 
 @dataclass(frozen=True)
 class Caller:
@@ -191,6 +194,7 @@ class Store:
             self._connection.execute(GROUPS)
             self._connection.execute(TELEGRAM_NAMES)
             self._connection.execute(CHECKS)
+            self._connection.execute(OLD_NAMES)
         except sqlite3.Error:
             self.close()
             raise HubError('unsupported_database') from None
@@ -559,8 +563,7 @@ class Store:
                                  'WHERE p.name=? AND m.user=?', (project_name, user)).fetchone()
             if project is None:
                 raise HubError('unknown_project')
-            if (db.execute('SELECT 1 FROM agents WHERE name=?', (name,)).fetchone()
-                    or db.execute("SELECT 1 FROM requests WHERE name=? AND status='waiting'", (name,)).fetchone()):
+            if self._name_taken(db, name):
                 raise HubError('name_taken')
             if db.execute("SELECT count(*) FROM requests WHERE user=? AND status='waiting'",
                           (user,)).fetchone()[0] >= MAX_OPEN_REQUESTS:
@@ -816,9 +819,51 @@ class Store:
             row = self.active_agent(db, agent)
             if row is None:
                 raise HubError('unknown_agent')
-            if by not in (OPERATOR, row['user']):
+            if not self.may_change(db, by, row):
                 raise HubError('not_allowed')
             self._remove_agent(db, row, by)
+            self._tell_owner(db, 'agent_removed', row, by, name=row['name'])
+
+    def may_change(self, db, user: str, agent: Mapping) -> bool:
+        """Whether this person may remove or rename an agent.
+
+        That is its owner, and everybody who may remove the owner from the project. An operator who does not lead the
+        project cannot remove its lead, and so not the agents of the lead either.
+        """
+        if user in (OPERATOR, agent['user']):
+            return True
+        project = db.execute('SELECT name, lead FROM projects WHERE id=?', (agent['project'],)).fetchone()
+        return user == project['lead'] or agent['user'] != project['lead'] and self.may_manage(db, user, project['name'])
+
+    def _tell_owner(self, db, kind: str, agent, by: str, **details) -> None:
+        if by != agent['user']:
+            self.notify(db, kind, user=agent['user'], project=agent['project'], by=by, **details)
+
+    @staticmethod
+    def _name_taken(db, name: str, agent: str = '') -> bool:
+        """``agent`` may take a name back that it had before."""
+        return (db.execute('SELECT 1 FROM agents WHERE name=?', (name,)).fetchone()
+                or db.execute('SELECT 1 FROM old_agent_names WHERE name=? AND agent<>?', (name, agent)).fetchone()
+                or db.execute("SELECT 1 FROM requests WHERE name=? AND status='waiting'", (name,)).fetchone()) is not None
+
+    def rename_agent(self, agent: str, name: str, *, by: str) -> None:
+        """Only the name changes: keys, messages, exchanges and roles belong to the agent's ID."""
+        with self.tx() as db:
+            row = self.active_agent(db, agent)
+            if row is None:
+                raise HubError('unknown_agent')
+            if not self.may_change(db, by, row):
+                raise HubError('not_allowed')
+            if not is_name(name):
+                raise HubError('invalid_name')
+            if name == row['name']:
+                return
+            if self._name_taken(db, name, agent):
+                raise HubError('name_taken')
+            db.execute('INSERT OR IGNORE INTO old_agent_names(name, agent) VALUES(?, ?)', (row['name'], agent))
+            db.execute('UPDATE agents SET name=? WHERE id=?', (name, agent))
+            self.audit(db, by, 'agent_renamed', agent=agent, name=name, old=row['name'])
+            self._tell_owner(db, 'agent_renamed', row, by, name=name, old=row['name'])
 
     def _remove_agent(self, db, row, by: str) -> None:
         now, agent = self.clock(), row['id']
