@@ -163,6 +163,25 @@ def test_exact_project_short_commands_and_no_parent_scope_bleed(tmp_path, monkey
         invoke('status')
 
 
+def test_the_command_that_closes_a_private_group_works_in_the_project_folder(tmp_path, monkeypatch):
+    result = prepare(tmp_path)
+    path = Path(result['state_dir']) / 'fake-transport.json'
+    write_private_json(path, {**read_private_json(path), 'chats': {'-100': {'id': -100, 'type': 'supergroup'}}}, overwrite=True)
+    connected = connect(result)
+    monkeypatch.chdir(result['project_dir'])
+    assert connected['routing']['auto_allow']
+    command = connected['next_step'].split('run this in the project folder: ')[1].split('. ')[0]
+    executable, arguments = command[1:].split('" ', 1)
+    assert Path(executable) == compat.own_aot()
+    assert not invoke(*arguments.split())['auto_allow']
+    assert not invoke('delivery-settings')['auto_allow']
+    assert invoke('allow-sender', '--sender-id', '777')['sender_id'] == 777
+    monkeypatch.chdir(tmp_path)
+    for command in (['delivery-settings'], ['settings-panel'], ['allow-sender', '--sender-id', '777']):
+        with pytest.raises(CredentialError, match='project_profile_missing_run_setup'):
+            invoke(*command)
+
+
 @pytest.mark.parametrize('extra,error', [
     (['--state-dir', '/tmp/wrong-state'], 'project_profile_state_mismatch'),
     (['status', '--client-file', '/tmp/wrong-client'], 'project_profile_client_mismatch'),
