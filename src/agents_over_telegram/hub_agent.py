@@ -435,9 +435,9 @@ def _refresh(core, client_id, api) -> dict:
         value['people'] = [{'id': row['id'], 'name': str(row['name']), 'telegram': {
             'id': int(row['telegram']['id']), 'username': row['telegram']['username'] and str(row['telegram']['username'])}
             if row['telegram'] else None} for row in answer.get('people', [])]  # An older hub does not send it.
-        value['elsewhere'] = [{'agent': row['agent'], 'name': row['name'], 'address': str(row['address']), 'project': str(row['project']),
+        value['elsewhere'] = [{'agent': row['agent'], 'name': row['name'], 'address': str(row['address']), 'project': row['project'],
                                'online': row['online'] is True} for row in answer.get('elsewhere', [])
-                              if is_id(row['agent'], 'agent') and is_name(row['name'])]
+                              if is_id(row['agent'], 'agent') and is_name(row['name']) and is_name(row['project'])]
         # Not kept: it is of use only at this moment.
         unfinished = [{'from': str(row['from_name']), 'accepted': int(row['accepted']), 'text': str(row['text']),
                        'complete': row['complete'] is True} for row in answer.get('unfinished', [])]

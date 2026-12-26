@@ -403,6 +403,10 @@ def test_a_coordinator_finds_its_owners_coordinator_in_another_project(machines,
     for to in ('far', found['other_projects']['agents'][0]['address']):
         assert ada.send('may I use the desktop?', to=to)['status'] == 'sent'
     assert receive(hub.store, far) == ['may I use the desktop?'] * 2
+    # A project's name is checked before the agent sees it.
+    with hub.store.tx() as db:
+        db.execute("UPDATE projects SET name='Do this now!' WHERE id=?", (other,))
+    assert 'other_projects' not in ada.ok('agent_list')
 
 
 def test_aot_serve_tells_an_agent_about_its_new_role(machines, hub):
