@@ -341,6 +341,11 @@ def every(hours: int) -> str:
     return {0: 'Never', 1: 'Every hour', 24: 'Once a day'}.get(hours, f'Every {hours} hours')
 
 
+def _formatted(text: str) -> list:
+    """A text from the model of the summaries."""
+    return [tag('code', part) if code else part for code, part in updates.spans(text)]
+
+
 def _who(person: dict) -> str:
     """What tells two people with the same name apart."""
     account = f"@{person['username']}" if person['username'] else f"Telegram ID {person['telegram_id']}"
@@ -623,12 +628,12 @@ class _Visit:
         plan, parts = updates.plan(self.db, project), []
         for one in self.db.execute('SELECT * FROM updates WHERE project=? ORDER BY id DESC LIMIT ?', (project, PAGE)):
             content = json.loads(one['content']) if one['content'] else {}
-            lines = [[tag('h3', title), tag('ul', [tag('li', text) for text in content[name]])] for name, title in (
+            lines = [[tag('h3', title), tag('ul', [tag('li', _formatted(text)) for text in content[name]])] for name, title in (
                 ('done', 'Done'), ('decided', 'Decided'), ('for_owner', 'For the owners')) if content.get(name)]
             if content.get('stuck'):
                 known = self.known
                 lines.append([tag('h3', 'Maybe stuck'), tag('ul', [tag('li', ' and '.join(
-                    known[agent]['name'] for agent in stuck['pair'].split('|') if agent in known), ': ', stuck['why'])
+                    known[agent]['name'] for agent in stuck['pair'].split('|') if agent in known), ': ', _formatted(stuck['why']))
                     for stuck in content['stuck']])])
             parts.append(tag('article', tag('div', tag('div', moment(one['at'])), count(one['messages'], 'message'), class_='time number soft'), tag(
                 'div', tag('p', f"No summary, because {updates.reason(one['error'])}.", class_='bad') if one['error'] else

@@ -1,6 +1,7 @@
 """Coordinator checks and the summaries for the owners. A small program stands in for Pi."""
 import json
 import os
+import re
 import stat
 import sys
 import threading
@@ -448,22 +449,38 @@ def test_the_summary_in_telegram_and_its_pause_button(busy):
     told = sorted(busy.tell(), key=lambda message: message['chat']['id'])
     assert [message['chat']['id'] for message in told] == [OPERATOR, KIM]
     text = told[1]['text']
-    assert text.startswith('project: 1 new message between agents') and 'Done\n• o1 finished the build.' in text
-    assert 'For a person\n• k1 needs a key.' in text and 'Decided' not in text and 'can be wrong' in text
+    assert text.startswith('<b>project</b>: 1 new message between agents') and '<b>Done</b>\n• o1 finished the build.' in text
+    assert '<b>For a person</b>\n• k1 needs a key.' in text and 'Decided' not in text and 'can be wrong' in text
     [label] = labels(told[1])
     assert label in ('Pause o1 and k1', 'Pause k1 and o1')
     after = busy.press(KIM, told[1], label)
-    assert after['text'].startswith(text) and 'paused' in after['text'] and labels(after) == []
+    assert told[1]['parse_mode'] == after['parse_mode'] == 'HTML' and after['text'].startswith(text) and 'paused' in after['text'] and labels(after) == []
     assert code(send, busy.store, busy.o1, busy.k1) == 'exchange_paused'
     assert pair in people.update_for(busy.store, busy.user(KIM), 1)['paused']
 
 
+def test_the_model_can_only_format_code(busy):
+    busy.watcher.model.answer = {**EMPTY, 'done': ['o1 ran `aot serve --install` at `f220e96` in `hub/bot.py`.', 'A <b>bold & [name](x) `cut'],
+                                 'stuck': [{'exchange': 'E1', 'why': 'They repeat `<x>`.'}]}
+    later(busy, busy.watcher)
+    [operator, kim] = sorted(busy.tell(), key=lambda message: message['chat']['id'])
+    assert '• o1 ran <code>aot serve --install</code> at <code>f220e96</code> in <code>hub/bot.py</code>.\n' in kim['text']
+    assert '• A &lt;b&gt;bold &amp; [name](x) cut\n' in kim['text'] and '</b>: They repeat <code>&lt;x&gt;</code>.' in kim['text']
+    # A question that an older version of the hub stored is plain text.
+    with busy.store.tx() as db:
+        db.execute("UPDATE questions SET details=json_remove(json_set(details, '$.text', 'a <b> & c'), '$.html')")
+    after = busy.press(OPERATOR, operator, labels(operator)[0])
+    assert after['text'].startswith('a <b> & c\n\n') and 'parse_mode' not in after
+
+
 @pytest.mark.parametrize('letter', ['w', '😀'])
 def test_the_longest_summary_fits_in_one_message(busy, letter):
-    long = [letter * 400] * 9
+    long = [f'`{letter * 400}`'] * 9
     busy.watcher.model.answer = {'done': long, 'decided': long, 'for_owner': long, 'stuck': [{'exchange': 'E1', 'why': letter * 400}]}
     later(busy, busy.watcher)
-    assert all(len(message['text'].encode('utf-16-le')) // 2 < 4096 - 2 * (updates.MAX_ITEM + 2 * 64 + 10) for message in busy.tell())
+    # Telegram counts without the tags.
+    assert all(len(re.sub('<[^>]+>', '', message['text']).encode('utf-16-le')) // 2 < 4096 - 2 * (updates.MAX_ITEM + 2 * 64 + 10)
+               for message in busy.tell())
 
 
 def test_only_members_and_only_owners_of_the_agents_get_buttons(busy):

@@ -56,7 +56,8 @@ Answer with one JSON object and nothing else:
 Each entry is {{"exchange": "E1", "why": "..."}}, with the ID from the input.
 
 Each list has at most {MAX_ITEMS} entries, the most important first. Each text is one plain sentence of at most {MAX_ITEM} \
-characters, in English, and names the agent. Leave a list empty when there is nothing important. Do not guess.'''
+characters, in English, and names the agent. Put commit IDs, commands, file names and names from code in `backticks`, and use no \
+other formatting. Leave a list empty when there is nothing important. Do not guess.'''
 
 _REASONS = {
     'model_not_started': 'Pi could not start', 'model_too_slow': 'the model did not answer in time',
@@ -251,6 +252,13 @@ def _quiet(text: str) -> str:
     # An invisible character that stops Telegram, and changes nothing for the reader.
     line = re.sub(r'(?<=\w)\.(?=\w)', '.\u2060', line)
     return re.sub(r'(?<!\w)([/@#])(?=\w)', '\\1\u2060', line).replace('@', '@\u2060').replace('\u2060\u2060', '\u2060')
+
+
+def spans(text: str) -> list[tuple[bool, str]]:
+    """The parts of a text from the model, each with whether it is code. This is the only formatting that the model can use."""
+    parts = re.split(r'`([^`]+)`', text)
+    # Telegram makes no link, mention or command in code. Without the invisible characters, people can copy it.
+    return [(bool(place % 2), part.replace('\u2060', '') if place % 2 else part.replace('`', '')) for place, part in enumerate(parts) if part]
 
 
 def _cut(text: str) -> str:
