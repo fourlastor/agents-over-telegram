@@ -459,13 +459,27 @@ def test_the_summary_in_telegram_and_its_pause_button(busy):
     assert pair in people.update_for(busy.store, busy.user(KIM), 1)['paused']
 
 
+@pytest.mark.parametrize('text', ['evil.`com', '/`start', 'evil`.com', '`evil`.com', 'evil.`com`', '/`start`', '`evil.``com`', '@`some`one', '#`tag`',
+                                  ' '.join(['`a`'] * 5) + ' evil.`com` and `evil.example` /`start`'])
+def test_code_cannot_help_to_make_a_link_or_a_command(text):
+    parts = updates.spans(updates._quiet(text))
+    assert sum(code for code, _ in parts) <= updates.MAX_CODE
+    # Telegram looks at the whole text. A trap that is only in one part with code is harmless.
+    shown = ''.join('\x00' if code and re.search(r'evil\.example', part) else part for code, part in parts)
+    assert not re.search(r'evil\.com|evil\.example|/start|@some|#tag', shown)
+
+
+def test_the_most_code_in_one_message_is_all_formatted():
+    assert (len(updates.LISTS) * updates.MAX_ITEMS + updates.MAX_STUCK) * updates.MAX_CODE + 10 < 100
+
+
 def test_the_model_can_only_format_code(busy):
     busy.watcher.model.answer = {**EMPTY, 'done': ['o1 ran `aot serve --install` at `f220e96` in `hub/bot.py`.', 'A <b>bold & [name](x) `cut'],
                                  'stuck': [{'exchange': 'E1', 'why': 'They repeat `<x>`.'}]}
     later(busy, busy.watcher)
     [operator, kim] = sorted(busy.tell(), key=lambda message: message['chat']['id'])
-    assert '• o1 ran <code>aot serve --install</code> at <code>f220e96</code> in <code>hub/bot.py</code>.\n' in kim['text']
-    assert '• A &lt;b&gt;bold &amp; [name](x) cut\n' in kim['text'] and '</b>: They repeat <code>&lt;x&gt;</code>.' in kim['text']
+    assert '• o1 ran <code>aot serve --install</code> at <code>f220e96</code> in <code>hub/bot.py</code>\u2060.\n' in kim['text']
+    assert '• A &lt;b&gt;bold &amp; [name](x) \u2060cut\n' in kim['text'] and '</b>: They repeat <code>&lt;x&gt;</code>\u2060.' in kim['text']
     # A question that an older version of the hub stored is plain text.
     with busy.store.tx() as db:
         db.execute("UPDATE questions SET details=json_remove(json_set(details, '$.text', 'a <b> & c'), '$.html')")

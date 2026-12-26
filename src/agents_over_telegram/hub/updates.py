@@ -38,6 +38,7 @@ MAX_INPUT = 80_000
 MAX_ANSWER = 50_000
 MAX_ITEMS = 5
 MAX_ITEM = 160
+MAX_CODE = 4  # In each text. Telegram formats only the first 100 parts of a message, and would make links in the others.
 MAX_STUCK = 3  # Two long names each. A Telegram message has at most 4096 characters.
 LISTS = ('done', 'decided', 'for_owner')
 
@@ -256,9 +257,18 @@ def _quiet(text: str) -> str:
 
 def spans(text: str) -> list[tuple[bool, str]]:
     """The parts of a text from the model, each with whether it is code. This is the only formatting that the model can use."""
-    parts = re.split(r'`([^`]+)`', text)
-    # Telegram makes no link, mention or command in code. Without the invisible characters, people can copy it.
-    return [(bool(place % 2), part.replace('\u2060', '') if place % 2 else part.replace('`', '')) for place, part in enumerate(parts) if part]
+    found, parts = re.split(r'`([^`]+)`', text, maxsplit=MAX_CODE), []
+    for place, part in enumerate(found):
+        if place % 2:
+            # Telegram makes no link, mention or command in code. Without the invisible characters, people can copy it.
+            parts.append((True, part.replace('\u2060', '')))
+            continue
+        # Without a backtick, or next to code, two harmless pieces could become one link or command.
+        part = part.replace('`', '\u2060')
+        before = '\u2060' if place and not part[:1].isspace() else ''
+        after = '\u2060' if place < len(found) - 1 and not part[-1:].isspace() else ''
+        parts.append((False, before + part + after))
+    return [(code, part) for code, part in parts if part]
 
 
 def _cut(text: str) -> str:
