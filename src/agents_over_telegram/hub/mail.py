@@ -215,11 +215,15 @@ def is_waiting(store: Store, agent: str) -> bool:
     """Whether a fetch would return something now."""
     now = store.clock()
     with store.tx() as db:
-        return db.execute(f'SELECT 1 {_WAITING} LIMIT 1', (agent, now - MAX_AGE, now)).fetchone() is not None
+        return (db.execute(f'SELECT 1 {_WAITING} LIMIT 1', (agent, now - MAX_AGE, now)).fetchone()
+                or db.execute('SELECT 1 FROM role_news WHERE agent=?', (agent,)).fetchone()) is not None
 
 
 def fetch(store: Store, caller: Caller, limit) -> dict:
-    """Waiting messages, oldest first. For five minutes, only the key that fetched them gets them."""
+    """Waiting messages, oldest first. For five minutes, only the key that fetched them gets them.
+
+    The agent's roles are in every answer, so a lost answer loses no change.
+    """
     if type(limit) is not int or not 1 <= limit <= MAX_FETCH:
         raise HubError('invalid_request')
     now = store.clock()
@@ -242,7 +246,9 @@ def fetch(store: Store, caller: Caller, limit) -> dict:
                 'sender_name': sender['name'],
                 'key': {'public': encode(sender['public']), 'owner_kind': 'agent', 'owner': sender['agent'],
                         'belongs_to': None}})
-        return {'messages': answer, 'max_text': store.setting(db, 'max_text'), 'bot': store.bot_id}
+        db.execute('DELETE FROM role_news WHERE agent=?', (caller.agent,))
+        return {'messages': answer, 'max_text': store.setting(db, 'max_text'), 'bot': store.bot_id,
+                'roles': store.places(db, caller.agent)}
 
 
 def _confirm(db, caller: Caller, name: str, state: str, now: float) -> str:

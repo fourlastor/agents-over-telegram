@@ -137,7 +137,7 @@ def settle(core, client_id, api) -> int:
 def receive(core, client_id: str, api: HubClient) -> dict:
     """Fetch one page of messages and show those that the hub agrees to.
 
-    ``new`` is the number of messages the agent can now read, ``full`` says that
+    ``new`` is the number of messages and notices the agent can now read, ``full`` says that
     the inbox had no room, and ``refused`` lists messages that failed a check.
     Those stay on the hub: this machine never says that it received them.
     """
@@ -147,8 +147,9 @@ def receive(core, client_id: str, api: HubClient) -> dict:
     with core._tx() as db:
         _keep_limit(db, client_id, answer)
         connection = _connection(db, client_id)
+    told = hub_inbox.roles(core, client_id, answer.get('roles'))
     rows = answer.get('messages')
-    refused, full, known = [], False, []
+    refused, full, known = [], told is None, []
     for row in rows if isinstance(rows, list) else ():
         try:
             item = _read(row, connection['agent_id'], connection['hub_id'], connection['max_text'] or messages.MAX_TEXT)
@@ -167,7 +168,7 @@ def receive(core, client_id: str, api: HubClient) -> dict:
             refused.append('invalid_answer')
     # The agent already has these: the hub lost our answer.
     _confirm(api, known, 'received')
-    return {'new': shown + settle(core, client_id, api), 'fetched': len(rows) if isinstance(rows, list) else 0,
+    return {'new': shown + (told or 0) + settle(core, client_id, api), 'fetched': len(rows) if isinstance(rows, list) else 0,
             'full': full, 'refused': refused}
 
 

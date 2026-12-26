@@ -141,6 +141,9 @@ CHECKS = '''CREATE TABLE IF NOT EXISTS request_checks (request TEXT PRIMARY KEY 
 # Names that an agent had before. They stay with it, because other agents may still have a list with the old name. Also added later.
 OLD_NAMES = '''CREATE TABLE IF NOT EXISTS old_agent_names (name TEXT PRIMARY KEY, agent TEXT NOT NULL REFERENCES agents(id))'''
 
+# Agents whose place in a coordinator role changed since their last fetch. Also added later.
+ROLE_NEWS = 'CREATE TABLE IF NOT EXISTS role_news (agent TEXT PRIMARY KEY REFERENCES agents(id))'
+
 
 @dataclass(frozen=True)
 class Caller:
@@ -174,6 +177,11 @@ def _is_label(value) -> bool:
     return isinstance(value, str) and 0 < len(value) <= 100 and value.isprintable() and value == value.strip()
 
 
+def _places(holder: str, backup: str | None, current: str) -> dict:
+    """What a role means for each of its agents: whether it is the backup, and whether it is in charge."""
+    return {agent: (agent == backup, agent == current) for agent in (holder, backup) if agent is not None}
+
+
 class Store:
     # As in core.py: an accepted message survives a power loss. The tests use NORMAL.
     SYNCHRONOUS = 'FULL'
@@ -195,6 +203,7 @@ class Store:
             self._connection.execute(TELEGRAM_NAMES)
             self._connection.execute(CHECKS)
             self._connection.execute(OLD_NAMES)
+            self._connection.execute(ROLE_NEWS)
         except sqlite3.Error:
             self.close()
             raise HubError('unsupported_database') from None
@@ -941,6 +950,13 @@ class Store:
                            (missed, project, row['name'], row['user']))
             db.execute('UPDATE schedule SET check_at=? WHERE project=?', (next_at, project))
 
+    def places(self, db, agent: str) -> list[dict]:
+        """The roles that this agent holds or is the backup for. ``other`` is the name of the second agent."""
+        return [{'role': self._role(row), 'backup': row['backup'] == agent, 'in_charge': row['current'] == agent, 'other': row['other']}
+                for row in db.execute('SELECT r.*, a.name AS other FROM roles r LEFT JOIN agents a ON '
+                                      'a.id=CASE WHEN r.holder=? THEN r.backup ELSE r.holder END '
+                                      'WHERE r.holder=? OR r.backup=? ORDER BY r.name, r.user', (agent, agent, agent))]
+
     def _unfinished(self, db, agent: str) -> list[dict]:
         """For a backup in charge: what the first coordinator has received and not finished."""
         return [{'id': row['id'], 'from': row['sender'], 'from_name': row['name'], 'accepted': int(row['arrived']),
@@ -953,7 +969,15 @@ class Store:
                     (role['holder'], role_key(self._role(role)), MAX_UNFINISHED))]
 
     def _save_role(self, db, role: Mapping, holder: str, backup: str | None, current: str) -> None:
-        old = self.role_holder(db, role)
+        row = db.execute('SELECT * FROM roles WHERE project=? AND name=? AND user=?',
+                         (role['project'], role['name'], role.get('user', ''))).fetchone()
+        old = row['current'] if row else None
+        before = _places(row['holder'], row['backup'], old) if row else {}
+        after = _places(holder, backup, current)
+        for agent in before.keys() | after.keys():
+            if before.get(agent) != after.get(agent):
+                db.execute('INSERT OR IGNORE INTO role_news(agent) VALUES(?)', (agent,))
+                self.mail_for(agent)
         db.execute('INSERT INTO roles(project, name, user, holder, backup, current) VALUES(?, ?, ?, ?, ?, ?) '
                    'ON CONFLICT(project, name, user) DO UPDATE SET holder=excluded.holder, backup=excluded.backup, '
                    'current=excluded.current, missed=0', (role['project'], role['name'], role.get('user', ''), holder, backup,

@@ -45,6 +45,14 @@ These tools appear when the agent uses a hub. A session that was already open ma
 
 When a coordinator is offline for two checks in a row, its backup is in charge. `agent_list` then shows the backup the messages that the first coordinator has received but not finished, with the note that it may have started on them. The hub sends this list without the agents' signatures.
 
+AOT tells an agent when its coordinator role changes:
+
+- It gets the role of a coordinator or a backup, or loses it.
+- It is the backup and is in charge now, because the first coordinator is offline.
+- The first coordinator is back. Both are told.
+
+An agent that was offline is told when it is online again. A notice does not change what the agent may do.
+
 `messages_poll` and `messages_ack` work for both. A message from the hub has `origin` set to `hub`. `delivery_status` with the `message_id` shows whether the other agent has received or handled a message.
 
 All sessions of one agent share one hub session for now.
