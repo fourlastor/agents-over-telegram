@@ -384,7 +384,16 @@ def test_a_role_can_be_the_receiver(machines, hub):
     assert [row['held_by'] for row in roles] == ['bob', 'bob'] and roles[1]['owner'] == 'Sam'
     for role in roles:
         assert ada.send('for the coordinator', to=role['to'])['status'] == 'sent'
-    assert len(bob.ok('messages_poll')['deliveries']) == 2
+    assert [row['kind'] for row in bob.ok('messages_poll')['deliveries']] == ['notice', 'message', 'message']
+
+
+def test_aot_serve_tells_an_agent_about_its_new_role(machines, hub):
+    ada = machines[0].agent('ada')
+    machines[0].serve()
+    agent = ada.ok('agent_list')['agents'][0]['agent']
+    hub.store.set_role({'name': 'project_coordinator', 'project': hub.project}, agent, by=hub.user)
+    notice, = ada.wait()
+    assert notice['kind'] == 'notice' and notice['text'].startswith('You are now the coordinator of the project.')
 
 
 def test_an_agent_knows_the_people_of_its_project(machines, hub):
@@ -403,7 +412,7 @@ def test_a_backup_in_charge_sees_unfinished_messages(machines, hub):
     role = {'name': 'project_coordinator', 'project': hub.project}
     hub.store.set_role(role, agents['bob'], agents['eve'], by=hub.user)
     ada.send('please check the release', to='role:project_coordinator')
-    assert len(bob.ok('messages_poll')['deliveries']) == 1
+    assert [row['kind'] for row in bob.ok('messages_poll')['deliveries']] == ['notice', 'message']
     assert 'unfinished' not in eve.ok('agent_list')
     with hub.store.tx() as db:
         db.execute('UPDATE roles SET current=backup')

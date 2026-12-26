@@ -925,9 +925,10 @@ class Core:
             # The Telegram ID of the hub's own bot, as the hub told us. See _is_hub_bot.
             if 'hub_bot' not in {row['name'] for row in db.execute('PRAGMA table_info(hub_connections)')}:
                 db.execute('ALTER TABLE hub_connections ADD COLUMN hub_bot INTEGER')
-            # session_id is the session that writes. directory is the last list of agents, as JSON.
+            # session_id is the session that writes. directory is the last list of agents, as JSON. roles is what the agent
+            # knows about its own coordinator roles, also as JSON.
             for column, kind in (('session_id', 'TEXT'), ('directory', 'TEXT'), ('last_contact', 'REAL'),
-                                 ('last_error', 'TEXT')):
+                                 ('last_error', 'TEXT'), ('roles', 'TEXT')):
                 if column not in {row['name'] for row in db.execute('PRAGMA table_info(hub_connections)')}:
                     db.execute(f'ALTER TABLE hub_connections ADD COLUMN {column} {kind}')
             binding_columns = {row['name'] for row in db.execute('PRAGMA table_info(bindings)')}

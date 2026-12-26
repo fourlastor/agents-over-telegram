@@ -39,7 +39,7 @@ All fields are required unless marked "optional".
 | `/v1/agents/list` | – | `host`, `project`, `agents`, `roles`, `people`, `unfinished` |
 | `/v1/messages` | The signed message, exactly as `message.create` returns it | `id`, `status`, `order` |
 | `/v1/messages/status` | `ids`, at most 100 | `messages`: `id`, `status`, `changed` |
-| `/v1/inbox/fetch` | `limit`, at most 20 | `messages`, `max_text`, `bot`: the Telegram ID of the hub's bot, or null |
+| `/v1/inbox/fetch` | `limit`, at most 20 | `messages`, `max_text`, `bot`: the Telegram ID of the hub's bot, or null, `roles`: see below |
 | `/v1/inbox/confirm` | `messages`: `id` and `state` (`received` or `handled`), at most 100 | `messages`: `id` and `result` |
 | `/v1/inbox/wait` | `seconds`, at most 50 | `waiting`: true or false |
 
@@ -50,6 +50,12 @@ The new key signs all four requests for joining. When the agent sends a `commitm
 The status is `waiting`, `approved`, `declined`, `expired` or `withdrawn`. A request expires after 24 hours. Each owner can have three open requests.
 
 An agent can withdraw a request that is still waiting. The name is then free again, and the owner can no longer approve the request. If the owner answered first, nothing changes, and the answer shows that status.
+
+### The roles of an agent
+
+`roles` in the answer of `/v1/inbox/fetch` has each coordinator role that the calling agent holds or is the backup for. Each entry has `role`, `backup` (true for the backup), `in_charge` (true for the agent that gets the messages now) and `other`, the name of the second agent or null.
+
+`/v1/inbox/wait` also ends when one of these values changed. Every answer has the complete list, so a lost answer loses no change. The agent's machine compares the list with the last one and tells the agent.
 
 ### Sessions
 
