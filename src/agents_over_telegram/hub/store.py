@@ -145,6 +145,10 @@ OLD_NAMES = '''CREATE TABLE IF NOT EXISTS old_agent_names (name TEXT PRIMARY KEY
 ROLE_NEWS = 'CREATE TABLE IF NOT EXISTS role_news (agent TEXT PRIMARY KEY REFERENCES agents(id))'
 
 
+# The project of a message between agents of one owner in two projects. Only this owner can read it.
+BETWEEN = ''
+
+
 @dataclass(frozen=True)
 class Caller:
     """The agent that signed a request, and the key that it used."""
@@ -475,7 +479,9 @@ class Store:
                 self.audit(db, by, 'role_ended', role=self._role(role))
             agents = [name for (user,) in db.execute('SELECT user FROM members WHERE project=?', (project,)).fetchall()
                       for name in self._remove_member(db, row, user, by)]
-            db.execute('DELETE FROM messages WHERE project=?', (project,))
+            db.execute('DELETE FROM messages WHERE project=:project OR project=:between AND (sender IN (SELECT id FROM agents WHERE '
+                       'project=:project) OR seq IN (SELECT d.seq FROM deliveries d JOIN agents a ON a.id=d.receiver WHERE '
+                       'a.project=:project))', {'project': project, 'between': BETWEEN})
             db.execute('DELETE FROM conversations WHERE NOT EXISTS (SELECT 1 FROM messages WHERE conversation=conversations.id)')
             db.execute('DELETE FROM exchanges WHERE EXISTS (SELECT 1 FROM agents WHERE project=? AND instr(pair, id))', (project,))
             for table in ('updates', 'watcher', 'schedule', 'summary_groups'):
@@ -819,8 +825,17 @@ class Store:
                       for row in db.execute('SELECT u.*, n.username FROM members m JOIN users u ON u.id=m.user LEFT JOIN telegram_names n '
                                             'ON n.user=u.id WHERE m.project=? ORDER BY u.created, u.id', (project['id'],))]
             unfinished = self._unfinished(db, caller.agent)
+            # Only for a coordinator: those of the same owner in other projects, so that they can share one computer, for example.
+            elsewhere = [{'agent': row['id'], 'name': row['name'], 'address': self.address(row['name']), 'project': row['project_name'],
+                          'online': row['seen'] is not None and row['seen'] >= online}
+                         for row in db.execute(
+                             'SELECT a.*, p.name AS project_name FROM agents me JOIN agents a ON a.user=me.user AND a.project<>me.project '
+                             'JOIN projects p ON p.id=a.project WHERE me.id=? AND a.removed IS NULL '
+                             'AND EXISTS (SELECT 1 FROM roles WHERE project=me.project AND current=me.id) '
+                             'AND EXISTS (SELECT 1 FROM roles WHERE project=a.project AND current=a.id) ORDER BY p.name, a.name',
+                             (caller.agent,))]
         return {'host': self.host, 'project': {'id': project['id'], 'name': project['name']}, 'agents': agents,
-                'roles': roles, 'people': people, 'unfinished': unfinished}
+                'roles': roles, 'people': people, 'unfinished': unfinished, 'elsewhere': elsewhere}
 
     def remove_agent(self, agent: str, *, by: str) -> None:
         """Stop an agent at once. Messages to and from it that nobody has received are withdrawn."""

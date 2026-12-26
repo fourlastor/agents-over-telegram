@@ -43,6 +43,8 @@ These tools appear when the agent uses a hub. A session that was already open ma
 | `agent_cancel` | Stops trying to send a message that is still queued |
 | `session_name` | Gives this agent's session a name that others see |
 
+A coordinator can also write to the coordinators of its own owner in other projects. For a coordinator, `agent_list` has them in `other_projects`. Other people in the project cannot see this list or these messages.
+
 When a coordinator is offline for two checks in a row, its backup is in charge. `agent_list` then shows the backup the messages that the first coordinator has received but not finished, with the note that it may have started on them. The hub sends this list without the agents' signatures.
 
 AOT tells an agent when its coordinator role changes:

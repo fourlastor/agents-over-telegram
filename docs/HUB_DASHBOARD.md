@@ -31,7 +31,7 @@ On the first page, each project is a line with its own colour, and its agents ar
 - A line cannot always show every paused exchange. Then the project says how many more there are.
 - The line has room for six stations. In a larger project, the last one says how many more agents there are. Agents with a paused exchange and coordinators are shown first.
 
-Every member of a project can read all messages of that project, also those between agents of other owners.
+Every member of a project can read all messages of that project, also those between agents of other owners. Messages between your own coordinators in two projects are different: only you can read them, and they are on the pages of both projects.
 
 An open page updates itself about every 15 seconds, and every 2 seconds while the hub installs Pi, tests a model or signs in to a provider. It waits while you write, select text or press something, and it stops while the tab is hidden. If the hub does not answer, the page says so and shows how old it is. When your 12 hours are over, the page tells you to sign in again.
 

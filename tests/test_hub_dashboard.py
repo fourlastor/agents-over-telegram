@@ -13,7 +13,7 @@ from agents_over_telegram.hub import HubError, dashboard, pages
 from agents_over_telegram.hub.identity import new_id
 from test_hub_bot import KIM, OPERATOR, STRANGER, chat, new  # noqa: F401
 from test_hub_server import Web
-from test_hub_store import close_stores, code, commitment, confirm, coordinators, enroll, hub, join, send  # noqa: F401
+from test_hub_store import close_stores, code, commitment, confirm, coordinators, elsewhere, enroll, hub, join, send  # noqa: F401
 from agents_over_telegram.hub.identity import SigningKey
 
 ORIGIN = 'https://hub.example.com'
@@ -183,6 +183,49 @@ def test_an_owner_sees_nothing_of_other_projects(web, other):
     carla = Browser(web, hub.carla)
     assert 'hidden words' in carla.get(f'/dashboard/message/{hub.secret}')
     assert 'c1 and c2 are paused' in carla.get('/dashboard/problems')
+
+
+def test_only_the_owner_sees_a_message_between_two_projects(web, elsewhere):
+    hub = elsewhere
+    sent = send(hub.store, hub.a1, hub.c1, 'may I use the desktop?')['id']
+    send(hub.store, hub.a1, hub.b1, 'for the project')
+    both = '|'.join(sorted((hub.a1.id, hub.c1.id)))
+    anna, bruno = Browser(web, hub.anna), Browser(web, hub.bruno)  # Bruno is in both projects too.
+    for project in (hub.project, hub.other):
+        for path in (f'/project/{project}/messages', f'/project/{project}/messages?search=desktop',
+                     f'/project/{project}/messages?agent={hub.c1.id if project == hub.other else hub.a1.id}'):
+            assert 'use the desktop' in anna.get('/dashboard' + path) and 'only for you' in anna.get('/dashboard' + path)
+            assert 'use the desktop' not in bruno.get('/dashboard' + path)
+        assert 'use the desktop' in anna.get(f'/dashboard/project/{project}/messages?pair={both}')
+        bruno.get(f'/dashboard/project/{project}/messages?pair={both}', 404)
+        assert 'only for you' in anna.get(f'/dashboard/project/{project}')
+        assert 'only for you' not in bruno.get(f'/dashboard/project/{project}')
+    assert 'use the desktop' in anna.get(f'/dashboard/message/{sent}')
+    bruno.get(f'/dashboard/message/{sent}', 404)
+
+    # It never arrives.
+    hub.clock.now += 2 * 3600
+    assert 'c1 did not get 1 message' in anna.get('/dashboard/problems')
+    assert 'c1 did not get' not in bruno.get('/dashboard/problems')
+    assert 'oldest open message' in anna.get(f'/dashboard/project/{hub.other}')
+    assert 'oldest open message' not in bruno.get(f'/dashboard/project/{hub.other}')
+
+    assert anna.post('/dashboard/pause', token=anna.token(), first=hub.a1.id, second=hub.c1.id).status == 303
+    assert 'a1 and c1 are paused' in anna.get(f'/dashboard/project/{hub.project}?done=paused&pair={both}')
+    for path in ('/problems', '', f'/project/{hub.project}', f'/project/{hub.other}'):
+        assert 'a1 and c1' not in bruno.get('/dashboard' + path)
+    assert 'a1 and c1 are paused' in anna.get('/dashboard/problems')
+
+
+def test_a_message_between_two_projects_stays_readable_after_leaving_one(web, elsewhere):
+    hub = elsewhere
+    sent = send(hub.store, hub.b1, hub.d1, 'only for Bruno')['id']
+    browser = Browser(web, hub.bruno)
+    hub.store.remove_member(hub.project, hub.bruno, by=hub.anna)
+    assert 'only for Bruno' in browser.get(f'/dashboard/message/{sent}')
+    assert 'only for Bruno' in browser.get(f'/dashboard/project/{hub.other}/messages')
+    hub.store.remove_member(hub.other, hub.bruno, by=hub.anna)
+    browser.get(f'/dashboard/message/{sent}', 404)
 
 
 def test_a_person_who_leaves_a_project_loses_it_at_once(web, hub):

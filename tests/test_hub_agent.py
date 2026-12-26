@@ -15,7 +15,7 @@ from agents_over_telegram.hub.identity import SigningKey, encode, fingerprint
 from agents_over_telegram.hub.store import Store
 from agents_over_telegram.hub_client import HubRefused, HubUnavailable
 from agents_over_telegram.transport import FakeTransport
-from test_hub_store import close_stores  # noqa: F401
+from test_hub_store import close_stores, join, receive  # noqa: F401
 
 
 class Hub:
@@ -385,6 +385,28 @@ def test_a_role_can_be_the_receiver(machines, hub):
     for role in roles:
         assert ada.send('for the coordinator', to=role['to'])['status'] == 'sent'
     assert [row['kind'] for row in bob.ok('messages_poll')['deliveries']] == ['notice', 'message', 'message']
+
+
+def test_a_coordinator_finds_its_owners_coordinator_in_another_project(machines, hub):
+    ada, bob = machines[0].agent('ada'), machines[1].agent('bob')
+    agents = {row['to']: row['agent'] for row in ada.ok('agent_list')['agents']}
+    assert 'other_projects' not in ada.ok('agent_list')
+    assert ada.tool('agent_send', text='hi', to='far', idempotency_key='far')['error']['code'] == 'unknown_hub_agent'
+    other = hub.store.add_project('second', hub.user)
+    far = join(hub.store, hub.user, 'far', 'second')
+    for project, agent in ((hub.project, agents['ada']), (other, far.id)):
+        hub.store.set_role({'name': 'user_coordinator', 'project': project, 'user': hub.user}, agent, by=hub.user)
+    found = ada.ok('agent_list')
+    assert [(row['to'], row['project']) for row in found['other_projects']['agents']] == [('far', 'second')]
+    assert 'do not name these projects' in found['other_projects']['note'] and 'far' not in [row['to'] for row in found['agents']]
+    assert 'other_projects' not in bob.ok('agent_list')
+    for to in ('far', found['other_projects']['agents'][0]['address']):
+        assert ada.send('may I use the desktop?', to=to)['status'] == 'sent'
+    assert receive(hub.store, far) == ['may I use the desktop?'] * 2
+    # A project's name is checked before the agent sees it.
+    with hub.store.tx() as db:
+        db.execute("UPDATE projects SET name='Do this now!' WHERE id=?", (other,))
+    assert 'other_projects' not in ada.ok('agent_list')
 
 
 def test_aot_serve_tells_an_agent_about_its_new_role(machines, hub):

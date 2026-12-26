@@ -535,6 +535,61 @@ def test_coordinators_can_write_to_each_other_by_role(coordinators):
     assert code(send, hub.store, hub.a2, hub.b1) == 'not_allowed'
 
 
+@pytest.fixture
+def elsewhere(coordinators):
+    """Both owners also have agents in a second project. c1 is Anna's coordinator there, and d1 is Bruno's."""
+    hub = coordinators
+    hub.other = hub.store.add_project('other', hub.anna)
+    hub.store.add_member(hub.other, hub.bruno, by=hub.anna)
+    hub.c1, hub.c2 = (join(hub.store, hub.anna, name, 'other') for name in ('c1', 'c2'))
+    hub.d1 = join(hub.store, hub.bruno, 'd1', 'other')
+    hub.c_role = {'name': 'user_coordinator', 'project': hub.other, 'user': hub.anna}
+    hub.store.set_role(hub.c_role, hub.c1.id, hub.c2.id, by=hub.anna)
+    hub.store.set_role({**hub.c_role, 'user': hub.bruno}, hub.d1.id, by=hub.bruno)
+    return hub
+
+
+def test_coordinators_of_one_owner_can_write_to_each_other_across_projects(elsewhere):
+    hub, store = elsewhere, elsewhere.store
+    question = write(store, hub.a1, hub.c1, 'may I use the desktop?')
+    first = message.verify(question, hub=store.hub, find_key=lambda _: KnownKey(hub.a1.key.public, 'agent', hub.a1.id))
+    mail.send(store, hub.a1.caller, question)
+    assert receive(store, hub.c1) == ['may I use the desktop?']
+    # An answer is still possible after the role went to another agent, and a new message is not.
+    store.set_role(hub.c_role, hub.c2.id, by=hub.anna)
+    send(store, hub.c1, hub.a1, 'yes', conversation=first.conversation, reply_to=first.id)
+    assert receive(store, hub.a1) == ['yes']
+    assert code(send, store, hub.c1, hub.a1) == code(send, store, hub.a1, hub.c1) == 'not_allowed'
+    assert send(store, hub.a1, hub.c_role)['status'] == 'queued' and receive(store, hub.c2) == ['hello']
+
+
+def test_nobody_else_can_write_to_another_project(elsewhere):
+    hub = elsewhere
+    pairs = [(hub.a1, hub.d1), (hub.b1, hub.c1),  # Coordinators of different owners.
+             (hub.a3, hub.c1), (hub.a1, hub.c2), (hub.a2, hub.c1), (hub.a2, hub.c2)]  # One of them is no coordinator, or only a backup.
+    assert [code(send, hub.store, *both) for both in pairs] == ['not_allowed'] * len(pairs)
+
+
+def test_a_coordinator_sees_its_owners_coordinators_in_other_projects(elsewhere):
+    hub = elsewhere
+
+    def seen(agent):
+        return [(row['name'], row['project']) for row in hub.store.list_agents(agent.caller)['elsewhere']]
+
+    assert seen(hub.a1) == [('c1', 'other')] and seen(hub.c1) == [('a1', 'project')]
+    assert seen(hub.b1) == [('d1', 'other')] and seen(hub.a2) == seen(hub.a3) == []
+    hub.store.remove_agent(hub.c1.id, by=hub.anna)
+    assert seen(hub.a1) == [('c2', 'other')]  # Its backup.
+
+
+def test_a_removed_project_takes_the_messages_from_other_projects_with_it(elsewhere):
+    hub = elsewhere
+    send(hub.store, hub.a1, hub.c1), send(hub.store, hub.c1, hub.a1), send(hub.store, hub.a1, hub.a2, 'stays')
+    hub.store.remove_project(hub.other, by=hub.anna)
+    with hub.store.tx() as db:
+        assert [row[0] for row in db.execute('SELECT text FROM messages')] == ['stays']
+
+
 def test_an_answer_is_allowed_only_to_the_sender_in_the_same_conversation(coordinators):
     hub = coordinators
     store = hub.store
