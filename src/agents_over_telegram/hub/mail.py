@@ -11,7 +11,7 @@ import math
 from . import HubError, message
 from .identity import encode, is_id
 from .message import MAX_AGE, Message
-from .store import Caller, Store, pair, role_key
+from .store import BETWEEN, Caller, Store, pair, role_key
 
 HOUR = 3600
 DAY = 86400
@@ -79,7 +79,11 @@ def check_access(store: Store, db, sent: Message, receiver: str) -> None:
     if (sender['project'] == target['project'] and _is_coordinator(db, sent.sender, sender['project'])
             and _is_coordinator(db, receiver, sender['project'])):
         return
-    # 5 will be approved contacts. 6. Anything else.
+    # 5. Two coordinators of the same owner, in different projects.
+    if (sender['project'] != target['project'] and sender['user'] == target['user']
+            and _is_coordinator(db, sent.sender, sender['project']) and _is_coordinator(db, receiver, target['project'])):
+        return
+    # 6 will be approved contacts. 7. Anything else.
     raise HubError('not_allowed', details=_coordinator_to_ask(store, db, sender, target)
                    if sender['project'] == target['project'] else {})
 
@@ -176,7 +180,9 @@ def send(store: Store, caller: Caller, signed) -> dict:
             refusal = error
         else:
             _join_conversation(db, sent, receiver, role)
-            project = db.execute('SELECT project FROM agents WHERE id=?', (sent.sender,)).fetchone()[0]
+            projects = {row[0] for row in db.execute('SELECT project FROM agents WHERE id IN (?, ?)', (sent.sender, receiver))}
+            # A message between two projects is in neither of them, so that nothing shows it to the other people there.
+            project = projects.pop() if len(projects) == 1 else BETWEEN
             order = db.execute(
                 'INSERT INTO messages(id, digest, envelope, key, signature, project, sender, session, pair, role, '
                 'conversation, reply_to, arrived, text) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',

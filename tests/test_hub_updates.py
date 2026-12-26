@@ -270,6 +270,17 @@ def two_projects(ready):
     return join(ready.store, ready.anna, 'c1', 'other'), join(ready.store, ready.anna, 'c2', 'other')
 
 
+def test_a_message_between_two_projects_is_in_no_summary(ready):
+    hub = ready
+    c1, _ = two_projects(hub)
+    other = hub.store.list_agents(c1.caller)['project']['id']
+    for project, agent in ((hub.project, hub.a1), (other, c1)):
+        hub.store.set_role({'name': 'user_coordinator', 'project': project, 'user': hub.anna}, agent.id, by=hub.anna)
+    send(hub.store, hub.a1, c1, 'only for the owner')
+    send(hub.store, c1, hub.a1, 'also only for the owner')
+    assert updates.news(hub.store, hub.project, 0) is updates.news(hub.store, other, 0) is None
+
+
 def test_operators_hear_once_when_the_model_stops_and_when_it_works(ready):
     hub, repaired = ready, []
     c1, c2 = two_projects(hub)

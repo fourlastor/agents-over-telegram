@@ -435,6 +435,9 @@ def _refresh(core, client_id, api) -> dict:
         value['people'] = [{'id': row['id'], 'name': str(row['name']), 'telegram': {
             'id': int(row['telegram']['id']), 'username': row['telegram']['username'] and str(row['telegram']['username'])}
             if row['telegram'] else None} for row in answer.get('people', [])]  # An older hub does not send it.
+        value['elsewhere'] = [{'agent': row['agent'], 'name': row['name'], 'address': str(row['address']), 'project': str(row['project']),
+                               'online': row['online'] is True} for row in answer.get('elsewhere', [])
+                              if is_id(row['agent'], 'agent') and is_name(row['name'])]
         # Not kept: it is of use only at this moment.
         unfinished = [{'from': str(row['from_name']), 'accepted': int(row['accepted']), 'text': str(row['text']),
                        'complete': row['complete'] is True} for row in answer.get('unfinished', [])]
@@ -469,7 +472,7 @@ def _find(directory, to) -> dict | None:
         if address.session:
             return {'session': address.session}
         name = address.name
-    return next(({'agent': row['agent']} for row in directory['agents'] if row['name'] == name), None)
+    return next(({'agent': row['agent']} for row in (*directory['agents'], *directory.get('elsewhere', ())) if row['name'] == name), None)
 
 
 def _receiver(core, client_id, api, to) -> dict:
@@ -595,6 +598,12 @@ def agent_list(core, client_id) -> dict:
                'telegram_username': (row['telegram'] or {}).get('username'), 'your_owner': row['id'] == mine}
               for row in directory.get('people', [])]
     value = {'project': directory['project']['name'], 'agents': agents, 'roles': roles, 'people': people}
+    if directory.get('elsewhere'):
+        value['other_projects'] = {'note': "You are a coordinator, so you can write to your owner's coordinators in other projects, for "
+                                           'example to take turns with something on one computer. Other people of your project cannot see '
+                                           'this list or these messages, so do not name these projects or agents to them.',
+                                   'agents': [{'to': row['name'], 'address': row['address'], 'agent': row['agent'], 'project': row['project'],
+                                               'online': row['online'] if fresh else None} for row in directory['elsewhere']]}
     if directory.get('unfinished'):
         value['unfinished'] = {'note': 'You are the backup and in charge now. The first coordinator has received these messages and '
                                        'may have started on them. The hub sent this list, and the signatures are not checked. '

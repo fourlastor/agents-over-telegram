@@ -45,6 +45,9 @@ LOW_SPACE = 1_000_000_000
 STATIONS = 6
 
 _MINE = '{} IN (SELECT project FROM members WHERE user=:user)'
+# A message in a project of this person, or one between two projects that is from their own agent. ``a`` and ``b`` are its agents.
+_BETWEEN = f"m.project='' AND a.user=:user AND ({_MINE.format('a.project')} OR {_MINE.format('b.project')})"
+_VISIBLE = f"({_MINE.format('m.project')} OR {_BETWEEN})"
 _STATUS = {'queued': ('waiting', 'soft'), 'received': ('received', ''), 'handled': ('handled', 'good'),
            'expired': ('expired', 'bad'), 'withdrawn': ('withdrawn', 'soft')}
 _PROBLEMS = {
@@ -169,7 +172,12 @@ def agents(db, user: str, now: float, project: str | None = None) -> dict[str, d
                 'ORDER BY a.name', {'user': user, 'project': project})}
 
 
-def exchanges(db, known: dict, now: float, *, only_paused: bool = False) -> list[dict]:
+def _only_mine(user: str, first: dict, second: dict) -> bool:
+    """Whether this person may see an exchange. One between two projects is only for the owner of both agents."""
+    return first['project'] == second['project'] or first['user'] == second['user'] == user
+
+
+def exchanges(db, user: str, known: dict, now: float, *, project: str | None = None, only_paused: bool = False) -> list[dict]:
     """Paused exchanges first, then those of the last 24 hours. ``known`` are the agents that the owner may see.
 
     To count the messages of a day is slow, so a page that needs only the paused exchanges must say so.
@@ -181,7 +189,8 @@ def exchanges(db, known: dict, now: float, *, only_paused: bool = False) -> list
     for both in [*paused, *(both for both in recent if both not in paused)]:
         members = both.split('|')
         # Nobody can resume an exchange with a removed agent, so it is not a problem to solve.
-        if all(agent in known for agent in members) and (both not in paused or not any(known[agent]['removed'] for agent in members)):
+        if (all(agent in known for agent in members) and _only_mine(user, *(known[agent] for agent in members))
+                and (project is None or project in [known[agent]['project'] for agent in members])) and (both not in paused or not any(known[agent]['removed'] for agent in members)):
             answer.append({'agents': sorted(members, key=lambda agent: known[agent]['name']), 'messages': recent.get(both, 0), 'paused': both in paused,
                            'reason': paused[both]['reason'] if both in paused else None,
                            'since': paused[both]['paused'] if both in paused else None})
@@ -218,7 +227,7 @@ def messages(db, user: str, project: str, *, search: str = '', agent: str = '', 
         return []
     source = 'messages_search f JOIN messages m ON m.seq=f.rowid' if words else 'messages m'
     order = 'f.rowid' if words else 'm.seq'
-    where = ['m.project=:project', _MINE.format('m.project')]
+    where = [f"(m.project=:project OR :project IN (a.project, b.project) AND {_BETWEEN})", _MINE.format(':project')]
     if words:
         where.append('messages_search MATCH :words')
     if agent:
@@ -235,14 +244,17 @@ def messages(db, user: str, project: str, *, search: str = '', agent: str = '', 
          'both': both, 'before': before, 'limit': limit})]
 
 
-_MESSAGE = ('SELECT m.seq, m.id, m.project, m.sender, m.conversation, m.reply_to, m.role, m.arrived, m.key, m.text, '
+# The page of a message between two projects is in the project of its sender, if this person is still there.
+_MESSAGE = (f"SELECT m.seq, m.id, m.project='' AS outside, CASE WHEN m.project<>'' THEN m.project WHEN {_MINE.format('a.project')} "
+            'THEN a.project ELSE b.project END AS project, '
+            'm.sender, m.conversation, m.reply_to, m.role, m.arrived, m.key, m.text, '
             'd.receiver, d.status, d.changed, s.name AS session_name, a.name AS sender_name, b.name AS receiver_name')
 _MESSAGE_JOINS = ('JOIN deliveries d ON d.seq=m.seq JOIN agents a ON a.id=m.sender JOIN agents b ON b.id=d.receiver '
                   'LEFT JOIN sessions s ON s.id=m.session')
 
 
 def one_message(db, user: str, message: str) -> dict:
-    found = db.execute(f'{_MESSAGE} FROM messages m {_MESSAGE_JOINS} WHERE m.id=:id AND {_MINE.format("m.project")}',
+    found = db.execute(f'{_MESSAGE} FROM messages m {_MESSAGE_JOINS} WHERE m.id=:id AND {_VISIBLE}',
                        {'user': user, 'id': message}).fetchone()
     if found is None:
         raise HubError('not_found')
@@ -273,7 +285,7 @@ def problems(db, user: dict, known: dict, now: float, bot: str = 'the hub bot') 
                             (user['id'], now)):
         add('alert', found['project'], f"{found['name']} waits for your approval", [
             f"It asked {ago(found['created'], now)}, and the request ends in {left(found['expires'], now)}. Write /agents to ", bot, ' in Telegram.'], None)
-    for exchange in exchanges(db, known, now, only_paused=True):
+    for exchange in exchanges(db, user['id'], known, now, only_paused=True):
         first, second = (known[agent] for agent in exchange['agents'])
         mine = user['id'] in (first['user'], second['user'])
         why = 'They reached the daily limit' if exchange['reason'] == 'daily_limit' else 'An owner paused this exchange'
@@ -303,8 +315,9 @@ def problems(db, user: dict, known: dict, now: float, bot: str = 'the hub bot') 
             ('expired', now - RECENT_DAYS * DAY, f'It expired in the last {RECENT_DAYS} days.',
              f'They expired in the last {RECENT_DAYS} days.', 'If this is still important, ask the sender to send it again.')):
         for found in db.execute(
-                'SELECT d.receiver, count(*) AS n FROM deliveries d JOIN messages m ON m.seq=d.seq WHERE d.status=:status '
-                f'AND {_MINE.format("m.project")} AND (:since IS NULL OR d.changed>:since) AND (:since IS NOT NULL OR '
+                'SELECT d.receiver, count(*) AS n FROM deliveries d JOIN messages m ON m.seq=d.seq JOIN agents a ON a.id=m.sender '
+                'JOIN agents b ON b.id=d.receiver WHERE d.status=:status '
+                f'AND {_VISIBLE} AND (:since IS NULL OR d.changed>:since) AND (:since IS NOT NULL OR '
                 f'm.arrived<:late AND {NOT_PAUSED}) GROUP BY d.receiver ORDER BY n DESC',
                 {'user': user['id'], 'status': status, 'since': since, 'late': now - LATE_SECONDS}):
             receiver = known.get(found['receiver'])
@@ -404,12 +417,14 @@ class _Visit:
     def _notice(*text) -> Markup:
         return tag('p', icon('check', 20), tag('span', *text), class_='notice', role='status')
 
-    def _both(self, known: dict) -> str:
-        """The exchange that the address names. Its agents must be in ``known``."""
+    def _both(self, project: str) -> str:
+        """The exchange that the address names. This person must be able to see it in this project."""
         members = self.query.get('pair', '').split('|')
         if members == ['']:
             return ''
-        if len(members) != 2 or any(agent not in known for agent in members):
+        found = [self.known[agent] for agent in members if agent in self.known]
+        if len(members) != 2 or len(found) != 2 or project not in [agent['project'] for agent in found] or not _only_mine(
+                self.user['id'], *found):
             raise HubError('not_found')
         return pair(*members)
 
@@ -452,7 +467,7 @@ class _Visit:
     def home(self) -> bytes:
         number, most = len(self.mine), 4
         others = sum(not problem['mine'] and not problem['past'] for problem in self.problems)
-        paused = {frozenset(exchange['agents']) for exchange in exchanges(self.db, self.known, self.now, only_paused=True)}
+        paused = {frozenset(exchange['agents']) for exchange in exchanges(self.db, self.user['id'], self.known, self.now, only_paused=True)}
         first = {role['current']: 'coordinator' if role['user'] else 'project coordinator'
                  for role in self.db.execute('SELECT current, user FROM roles ORDER BY user DESC')}
         # Only here, because it is slow.
@@ -499,8 +514,9 @@ class _Visit:
         running = {row['agent']: row['n'] for row in self.db.execute(
             'SELECT agent, count(*) AS n FROM sessions WHERE ended IS NULL GROUP BY agent')}
         waiting = {row['receiver']: row['oldest'] for row in self.db.execute(
-            "SELECT d.receiver, min(m.arrived) AS oldest FROM deliveries d JOIN messages m ON m.seq=d.seq WHERE d.status IN "
-            "('queued', 'received') GROUP BY d.receiver")}
+            'SELECT d.receiver, min(m.arrived) AS oldest FROM deliveries d JOIN messages m ON m.seq=d.seq JOIN agents a ON a.id=m.sender '
+            f"JOIN agents b ON b.id=d.receiver WHERE d.status IN ('queued', 'received') AND {_VISIBLE} GROUP BY d.receiver",
+            {'user': self.user['id']})}
         limit = self.store.setting(self.db, 'pair_day')
         stops = [tag(
             'li', tag('div', tag('b', agent['name']), tag('span', ', '.join(roles.get(agent['id'], [f"agent of {agent['owner']}"])
@@ -517,9 +533,8 @@ class _Visit:
             for agent in sorted(self.known.values(), key=lambda agent: agent['id'] not in roles)
             if agent['project'] == project and agent['removed'] is None]
         pairs, paused, can_pause = [], set(), False
-        here = {name: agent for name, agent in self.known.items() if agent['project'] == project}
-        both = self._both(here)
-        for exchange in exchanges(self.db, here, self.now):
+        both = self._both(project)
+        for exchange in exchanges(self.db, self.user['id'], self.known, self.now, project=project):
             first, second = (self.known[agent] for agent in exchange['agents'])
             # No message can go to a removed agent, so there is nothing to pause.
             mine = self.user['id'] in (first['user'], second['user']) and not (first['removed'] or second['removed'])
@@ -527,10 +542,11 @@ class _Visit:
             if exchange['paused']:
                 paused.add(pair(*exchange['agents']))
             names = f"{first['name']} and {second['name']}"
+            other = next((agent['project_name'] for agent in (first, second) if agent['project'] != project), None)
             pairs.append(tag(
                 'li', tag('div', tag('b', first['name']), hidden(' and '), tag(
                     'span', mark('pause') if exchange['paused'] else None, class_='link cut' if exchange['paused'] else 'link'),
-                    tag('b', second['name'])),
+                    tag('b', second['name']), tag('span', f'with {other}, only for you', class_='soft small') if other else None),
                 tag('span', link(f"{ROOT}/project/{project}/messages?{urlencode({'pair': pair(first['id'], second['id'])})}",
                                  count(exchange['messages'], 'message') if exchange['messages'] else 'Older messages',
                                  hidden(f' between {names}')), ', ',
@@ -545,7 +561,7 @@ class _Visit:
             tag('h2', 'Exchanges in the last 24 hours'),
             tag('p', 'Pause stops an exchange at once. To resume it, write /exchanges to ', self.bot, ' in Telegram.',
                 class_='soft before') if can_pause else None,
-            self._notice(are_paused(*sorted((here[agent] for agent in both.split('|')), key=lambda agent: agent['name'])), '.')
+            self._notice(are_paused(*sorted((self.known[agent] for agent in both.split('|')), key=lambda agent: agent['name'])), '.')
             if both in paused and self.query.get('done') == 'paused' else None,
             tag('ul', pairs, class_='panel') if pairs else tag('p', 'None.', class_='panel empty soft'),
             tag('p', f'The hub pauses an exchange after {count(limit, "message")} in 24 hours.', class_='note'), project=found, tab='Agents')
@@ -583,7 +599,8 @@ class _Visit:
                                   class_='time number'),
                    tag('div', tag('header', tag('b', message['sender_name'], icon('to'), hidden(' to '), message['receiver_name']),
                                   tag('span', message['session_name'], class_='soft') if message['session_name'] else None,
-                                  tag('span', name, class_=style or None)),
+                                  tag('span', name, class_=style or None),
+                                  tag('span', 'between two projects, only for you', class_='soft') if message['outside'] else None),
                        tag('p', text, class_='text', dir='auto'),
                        tag('p', link(target, f"Show all {len(message['text']):,} characters"), class_='more-text')
                        if len(text) < len(message['text']) else None), data_key=message['id'])
@@ -595,7 +612,7 @@ class _Visit:
         agent = self.query.get('agent', '') if self.query.get('agent', '') in known else ''
         conversation = self.query.get('conversation', '')
         conversation = conversation if is_id(conversation, 'conversation') else ''
-        both = self._both(known)
+        both = self._both(project)
         before = self.query.get('before', '')
         before = int(before) if before.isascii() and before.isdigit() and len(before) < 16 else None
         shown = messages(self.db, self.user['id'], project, search=search, agent=agent, conversation=conversation,
@@ -617,7 +634,7 @@ class _Visit:
                 tag('input', type='hidden', name='pair', value=both) if both else None,
                 tag('button', 'Search', class_='main'), action=base, class_='search', role='search'),
             tag('p', 'Only one conversation. ', link(base, 'Show all messages'), class_='notice') if conversation else None,
-            tag('p', 'Only between ', ' and '.join(sorted(known[one]['name'] for one in both.split('|'))), '. ',
+            tag('p', 'Only between ', ' and '.join(sorted(self.known[one]['name'] for one in both.split('|'))), '. ',
                 link(base, 'Show all messages'), class_='notice') if both else None,
             tag('div', [self._message(message) for message in shown[:PAGE]], class_='panel log') if shown else
             tag('p', 'No messages found.' if search or agent or before else 'No messages yet.', class_='panel empty'), older,

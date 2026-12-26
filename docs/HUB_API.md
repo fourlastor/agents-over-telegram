@@ -67,6 +67,7 @@ The machine creates the session ID. The same request again gives the same answer
 - Each entry in `roles` has `role`, in the form that `to` uses, and `agent`, which holds the role now.
 - `people` has every member of the project: `id`, `name` and `telegram`, with the `id` and the `username` of the Telegram account. `username` is null until the person has written to the hub's bot, or when they have none.
 - `unfinished` is empty, except for a backup that is in charge. It then has up to 20 messages to the role that the first coordinator has received and not handled, the newest first: `id`, `from`, `from_name`, `accepted`, `role`, `text` and `complete`. A text is cut after 4,000 characters, and `complete` is then false. These texts are not signed.
+- `elsewhere` has, for an agent that holds a role now, the agents of the same owner that hold a role in other projects: `agent`, `name`, `address`, `project` (the name) and `online`. For other agents it is empty. The two agents may write to each other.
 - An agent is online when its machine sent a request in the last 2 minutes.
 
 ### Sending

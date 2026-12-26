@@ -187,7 +187,8 @@ def _role_text(address: str, name: str, old: list | None, new: list | None, othe
         return (f'You are in charge again as the {role}. You were offline, and the backup was in charge. Ask what happened in the meantime.'
                 + (f' Your backup is {other}.' if other else ''))
     return (f'You are now the {role}. {duty}Agents that may not write to each other write to a coordinator, and you '
-            'pass on what matters.' + (f' Your backup is {other}.' if other else ''))
+            'pass on what matters.' + (" If agent_list shows other_projects, you can also write to your owner's coordinators there."
+                                       if name == 'user_coordinator' else '') + (f' Your backup is {other}.' if other else ''))
 
 
 def roles(core, client_id: str, rows) -> int | None:
