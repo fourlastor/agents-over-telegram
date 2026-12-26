@@ -448,8 +448,9 @@ def setup(args):
             pass
         status = core.connection_status(client_id)
     if status['connected']:
-        result['connection'] = status
-        result['next_step'] = HOST_NEXT_STEPS[host] + ' ' + _owner_start_step(core)
+        open_group = _open_group_step(core, client_id)
+        result['connection'] = core.connection_status(client_id)
+        result['next_step'] = open_group + HOST_NEXT_STEPS[host] + ' ' + _owner_start_step(core)
         result['connected'] = True
         return result
     if hub_only:
@@ -502,8 +503,9 @@ def setup(args):
             # The owner posted it (or the bot has no owner yet): no second confirmation.
             _say('Connected: ' + json.dumps({key: (status.get('destination') or {}).get(key)
                                              for key in ('chat_id', 'thread_id', 'owner_id', 'title')}, ensure_ascii=True))
-            result.update(connected=True, connection=status,
-                          next_step=HOST_NEXT_STEPS[host] + ' ' + _owner_start_step(core))
+            open_group = _open_group_step(core, client_id)
+            result.update(connected=True, connection=core.connection_status(client_id),
+                          next_step=open_group + HOST_NEXT_STEPS[host] + ' ' + _owner_start_step(core))
             return result
         pairing = core.pairing_status(pairing['id'])
         if pairing.get('sender_id') is None:
@@ -514,8 +516,9 @@ def setup(args):
     if _answer('Connect this exact destination and allow this sender? Type yes to confirm:').lower() != 'yes':
         result['next_step'] = 'No destination was confirmed. To review it again, run: ' + next_setup
         return result
-    status = core.confirm_pairing(pairing['id'])
-    result.update(connected=True, connection=status, next_step=HOST_NEXT_STEPS[host] + ' ' + _owner_start_step(core))
+    core.confirm_pairing(pairing['id'])
+    open_group = _open_group_step(core, client_id)
+    result.update(connected=True, connection=core.connection_status(client_id), next_step=open_group + HOST_NEXT_STEPS[host] + ' ' + _owner_start_step(core))
     return result
 
 
@@ -595,6 +598,22 @@ def _owner_start_step(core):
     bot = '@' + username if username else 'the bot'
     return (f'Also send /start to {bot} once in a private chat. Telegram does not let a bot start a private chat, '
             'so until then the agent cannot reach you with owner_notify or approval requests.')
+
+
+def _open_group_step(core, client_id):
+    """Say who can give a new agent work, in words the owner sees when it connects."""
+    try:
+        core.check_private_groups(client_id)
+        routing = core.connection_status(client_id)['routing'] or {}
+    except Exception:
+        return ''
+    if routing.get('checking_if_private'):
+        return ('Telegram did not say yet whether this group is private. If it is, everybody in it can soon give this agent '
+                'work. To allow only you, run: aot delivery-settings --auto-allow off. ')
+    if routing.get('auto_allow'):
+        return ('This group is private, so everybody in it can give this agent work, also people who join later. '
+                'To allow only you, run: aot delivery-settings --auto-allow off. ')
+    return ''
 
 
 def _serve_command(executable, state, option):
@@ -709,7 +728,8 @@ def human_status(value):
         return str(row['sender_id']) + (f" ({', '.join(tags)})" if tags else '')
     lines.append('Allowed senders: ' + (', '.join(sender(row) for row in senders) or 'none'))
     if (value.get('routing') or {}).get('auto_allow'):
-        lines.append('Auto-allow: on; everyone who posts here becomes an allowed sender.')
+        lines.append('Auto-allow: on; everyone who posts here becomes an allowed sender. The owner can turn it off: '
+                     'aot delivery-settings --auto-allow off, or the settings panel.')
     lines.append(f"Pending: {value.get('pending_messages', 0)} | outgoing: " + json.dumps(value.get('outbox', {}), sort_keys=True))
     reactions = value.get('reactions') or {}
     receive = reactions.get('receive') or {}

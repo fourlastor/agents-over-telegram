@@ -24,8 +24,13 @@ class Clock:
         self.now += seconds
 
 
+# Only the owner may write in a public group until the owner allows others. In a
+# private group everybody may: see test_auto_allow.py.
+PUBLIC = {'username': 'test_group'}
+
+
 def update(number, text, chat=-100, topic=None, sender=101, bot=False, **fields):
-    message = {'message_id': number, 'chat': {'id': chat, 'type': 'supergroup', 'title': 'Test group'},
+    message = {'message_id': number, 'chat': {'id': chat, 'type': 'supergroup', 'title': 'Test group', **PUBLIC},
                'from': {'id': sender, 'is_bot': bot, 'username': 'participant'}, 'text': text}
     if topic is not None:
         message['message_thread_id'] = topic

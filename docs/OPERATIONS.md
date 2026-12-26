@@ -195,7 +195,7 @@ For Beta, repeat `client-create`, `pair-begin`, collection and confirmation with
 
 ### Additional senders and peers
 
-Pairing authorizes the observed owner. Group membership and BotFather visibility settings do not authorize other senders in this plugin, unless the owner turns on [auto-allow](#auto-allow-in-a-trusted-group). Existing grants from a different bot or retired receiver do not transfer automatically. Use the operator's intended scope and verified numeric identities for local grants:
+Pairing authorizes the observed owner. In a private group, it also turns on [auto-allow](#who-may-write-to-the-agent), so everybody in the group may write to the agent. In a public group, only the owner may, until the owner allows others. Existing grants from a different bot or retired receiver do not transfer automatically. Use the operator's intended scope and verified numeric identities for local grants:
 
 ```sh
 "$AOT_BIN" --state-dir "$AOT_STATE" allow-sender --client-file "$AOT_STATE/clients/alpha.json" --sender-id 123456
@@ -206,9 +206,24 @@ Use `allow-sender --bot` only for an intended external bot's verified numeric ID
 
 To stop accepting a sender, run `allow-sender --sender-id 123456 --remove`. The owner cannot be removed. A removed sender stays out, also with auto-allow on, until it is allowed again with `allow-sender`.
 
-#### Auto-allow in a trusted group
+#### Who may write to the agent
 
-In a group where everyone is trusted, collecting each person's and each bot's numeric ID gets tedious. The owner can let AOT do it:
+| Group | Who may write after the connection |
+|---|---|
+| Private group or topic | Everybody who posts there, people and bots |
+| Group that strangers can write in: it has a public username or a location, or it is the discussion group of a channel | Only the owner |
+
+AOT asks Telegram (`getChat`) before it opens a group. Until the answer arrives, only the owner may write. When Telegram refuses to answer, the group stays closed.
+
+This is the setting *auto-allow*. The setup says when it is on. The owner can change it at any time in the settings panel, or with a command. To accept only chosen people in a private group, turn it off directly after the connection:
+
+```sh
+"$AOT_BIN" --state-dir "$AOT_STATE" delivery-settings --client-file "$AOT_STATE/clients/alpha.json" --auto-allow off
+```
+
+AOT asks again every hour. When strangers can write in the group later, AOT turns this default off and sends the owner a private notice. People who wrote in the group before that stay allowed. Remove them with `allow-sender --remove` where needed. When the owner turned auto-allow on, it stays on. A connection from a version before this default keeps its setting.
+
+To turn auto-allow on:
 
 ```sh
 "$AOT_BIN" --state-dir "$AOT_STATE" delivery-settings --client-file "$AOT_STATE/clients/alpha.json" --auto-allow on
