@@ -188,6 +188,9 @@ def test_a_person_who_is_on_the_hub_is_suggested_and_added_without_a_link(hub, o
     # Already in the project, or another person with the same name.
     same = operator.post('/dashboard/invite', token=token, project=other, name='Bruno')
     assert 'This person is in website already.' in same.text and 'Already there' in same.text and 'add:' not in same.text
+    store.add_member(other, store.add_user('Bruno', telegram_id=77))
+    same = operator.post('/dashboard/invite', token=token, project=other, name='Bruno')
+    assert 'These people are in website already.' in same.text and same.text.count('Already there') == 2 and 'add:' not in same.text
     new = operator.post('/dashboard/invite', token=token, project=other, name='Bruno', new='1')
     assert 'start=' in new.text and 'data-copy="link"' in new.text and f'<script>{pages.COPY}</script>' in new.text
 

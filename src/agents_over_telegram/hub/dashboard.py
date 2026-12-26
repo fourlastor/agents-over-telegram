@@ -874,13 +874,13 @@ class _Visit:
                 '/person', f"Add {person['name']}", {'user': person['id'], 'sure': '1', 'project-page': project, **{f'add:{one}': '1' for one in new}},
                 class_='main') if new else tag('span', 'You' if person['id'] == self.user['id'] else 'Already there', class_='soft'),
                 class_='person', data_key=person['id']))
-        there = [one['id'] for one in found[0]['projects']] if len(found) == 1 else []
-        new, at = [one for one in wanted if one not in there], self._managed(project) if project else None
+        there = [{one['id'] for one in person['projects']} for person in found]
+        new, at = [one for one in wanted if not all(one in projects for projects in there)], self._managed(project) if project else None
         both = ', '.join(names[one] for one in new or wanted)
         return self.page(
             f"Add {name}?", tag('h2', f'Add {name}?') if project else None,
             tag('p', f"{'This person is' if len(found) == 1 else 'These people are'} on this hub already. To add them to {both}, you need no "
-                     'new link. The hub bot asks you once more in Telegram.' if new else f'This person is in {both} already.', class_='before'),
+                     'new link. The hub bot asks you once more in Telegram.' if new else f"{'This person is' if len(found) == 1 else 'These people are'} in {both} already.", class_='before'),
             tag('ul', rows, class_='panel'),
             tag('h2', 'Is it somebody else?'), tag('p', f'Then create an invitation link for another person with the name {name}.'),
             tag('div', self.form('/invite', 'Create link', {'name': name, 'new': '1', **({'project': project} if project else {
