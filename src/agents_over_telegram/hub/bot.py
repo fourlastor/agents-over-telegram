@@ -719,9 +719,11 @@ class Bot:
     def _on_stuck(self, user, details, value):
         """Like the button in /exchanges, but the summary stays readable, with the other buttons."""
         self.store.pause(*value['agents'], by=user['id'])
-        text = f"{details['text']}\n\n{value['names']}: paused. /exchanges can resume it."
-        return Screen(text, 'stuck', {'text': text}, [(f"Pause {other['names']}", other) for other in details['values']
-                                                      if other != value], cancel=None)
+        formatted = details.get('html', False)  # A question from an older version has plain text.
+        names = html.escape(value['names']) if formatted else value['names']
+        text = f"{details['text']}\n\n{names}: paused. /exchanges can resume it."
+        return Screen(text, 'stuck', {'text': text, 'html': formatted}, [(f"Pause {other['names']}", other) for other in details['values']
+                                                      if other != value], html=formatted, cancel=None)
 
     # --- Coordinators ---
 
@@ -1040,11 +1042,11 @@ class Bot:
                 return
             mine = [value['agents'] for _, value in buttons]
             stuck = [stuck for stuck in content['stuck'] if stuck['pair'].split('|') in mine]
-            text = f"{found['project']}: your agents may be stuck\n\n{_stuck(known, stuck)}\n\nAn AI model wrote this, and it can be wrong."
+            text = (f"<b>{html.escape(found['project'])}</b>: your agents may be stuck\n\n{_stuck(known, stuck)}\n\n"
+                    '<i>An AI model wrote this, and it can be wrong. /dashboard shows the messages.</i>')
         else:
-            text = _summary(found, known)
-        text += ' /dashboard shows the messages.'
-        self.show(chat, Screen(text, 'stuck', {'text': text}, buttons, cancel=None))
+            text = _summary(found, known, '/dashboard shows the messages.')
+        self.show(chat, Screen(text, 'stuck', {'text': text, 'html': True}, buttons, html=True, cancel=None))
 
     def _agents_in(self, found) -> dict:
         return people.names(self.store, [agent for stuck in found['content']['stuck'] for agent in stuck['pair'].split('|')])
@@ -1058,8 +1060,8 @@ class Bot:
             return
         if group:
             try:
-                self.show(group['chat'], _summary(found, self._agents_in(found))
-                          + ' The dashboard of the hub shows the messages.')
+                self.show(group['chat'], Screen(_summary(found, self._agents_in(found), 'The dashboard of the hub shows the messages.'),
+                                                html=True))
                 posted = True
             except TransportError as error:
                 if error.migrate_to_chat_id is not None:
@@ -1134,18 +1136,24 @@ def _is_final(error: TransportError) -> bool:
 
 
 def _stuck(known: dict, exchanges: list) -> str:
-    return '\n'.join(f"• {_both(known, stuck['pair'].split('|'))}: {stuck['why']}" for stuck in exchanges)
+    return '\n'.join(f"• <b>{html.escape(_both(known, stuck['pair'].split('|')))}</b>: {_formatted(stuck['why'])}" for stuck in exchanges)
 
 
-def _summary(found: dict, known: dict) -> str:
+def _formatted(text: str) -> str:
+    """Telegram HTML for a text from the model."""
+    return ''.join(f'<code>{html.escape(part)}</code>' if code else html.escape(part) for code, part in updates.spans(text))
+
+
+def _summary(found: dict, known: dict, where: str) -> str:
+    """Telegram HTML."""
     content = found['content']
-    parts = [f"{found['project']}: {found['messages']} new message{'' if found['messages'] == 1 else 's'} between agents"]
+    parts = [f"<b>{html.escape(found['project'])}</b>: {found['messages']} new message{'' if found['messages'] == 1 else 's'} between agents"]
     for name, title in (('done', 'Done'), ('decided', 'Decided'), ('for_owner', 'For a person')):
         if content[name]:
-            parts.append('\n'.join([title, *(f'• {text}' for text in content[name])]))
+            parts.append('\n'.join([f'<b>{title}</b>', *(f'• {_formatted(text)}' for text in content[name])]))
     if content['stuck']:
-        parts.append('Maybe stuck\n' + _stuck(known, content['stuck']))
-    return '\n\n'.join([*parts, 'An AI model wrote this summary, and it can be wrong.'])
+        parts.append('<b>Maybe stuck</b>\n' + _stuck(known, content['stuck']))
+    return '\n\n'.join([*parts, f'<i>An AI model wrote this summary, and it can be wrong. {where}</i>'])
 
 
 def _every(hours: int) -> str:

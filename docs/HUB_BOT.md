@@ -90,6 +90,7 @@ The bot sends you a summary of what the agents of your projects wrote to each ot
 
 - A summary comes every hour, or as often as the lead of the project chose. Nothing comes when there are no new messages, or when nothing was important.
 - An AI model writes the summary, and it can be wrong. Another agent's message can also try to mislead it. The dashboard shows the messages themselves.
+- The only formatting that the model can use is code, for example for a commit ID or a command. The hub shows everything else that it writes as plain text, without links.
 - The model cannot approve, send or pause anything. Only your button does.
 - If the summaries stop working, the bot tells you once, and again when they work. The agents' messages still arrive in that time.
 - An operator gets one message for all projects when the model itself stops. It says why, and what to do. Examples are a model that the provider retired, a sign-in that ended, an account without credit, a provider that is down, and a Pi that does not start.

@@ -138,6 +138,7 @@ border:1px solid var(--field);border-radius:.625rem;font-size:1rem;cursor:pointe
 .boxes input{flex:none;width:1.25rem;height:1.25rem;min-height:0;margin:0;padding:0}
 [list]::-webkit-calendar-picker-indicator{display:none!important}
 .copy{display:flex;flex-wrap:wrap;align-items:center;gap:1rem}.copy p{flex:0 1 auto;margin:0;overflow-wrap:anywhere}
+code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:.9em;overflow-wrap:anywhere}
 .person{display:flex;align-items:center;justify-content:space-between;gap:1rem}.person b{overflow-wrap:anywhere}
 label{display:grid;gap:.375rem;font-size:.875rem;font-weight:600}
 input,select,button,.button{font:inherit;font-size:1rem;color:inherit;background:var(--card);border:1px solid var(--field);border-radius:.625rem;

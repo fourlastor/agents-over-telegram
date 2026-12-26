@@ -38,6 +38,7 @@ MAX_INPUT = 80_000
 MAX_ANSWER = 50_000
 MAX_ITEMS = 5
 MAX_ITEM = 160
+MAX_CODE = 4  # In each text. Telegram formats only the first 100 parts of a message, and would make links in the others.
 MAX_STUCK = 3  # Two long names each. A Telegram message has at most 4096 characters.
 LISTS = ('done', 'decided', 'for_owner')
 
@@ -56,7 +57,8 @@ Answer with one JSON object and nothing else:
 Each entry is {{"exchange": "E1", "why": "..."}}, with the ID from the input.
 
 Each list has at most {MAX_ITEMS} entries, the most important first. Each text is one plain sentence of at most {MAX_ITEM} \
-characters, in English, and names the agent. Leave a list empty when there is nothing important. Do not guess.'''
+characters, in English, and names the agent. Put commit IDs, commands, file names and names from code in `backticks`, and use no \
+other formatting. Leave a list empty when there is nothing important. Do not guess.'''
 
 _REASONS = {
     'model_not_started': 'Pi could not start', 'model_too_slow': 'the model did not answer in time',
@@ -251,6 +253,22 @@ def _quiet(text: str) -> str:
     # An invisible character that stops Telegram, and changes nothing for the reader.
     line = re.sub(r'(?<=\w)\.(?=\w)', '.\u2060', line)
     return re.sub(r'(?<!\w)([/@#])(?=\w)', '\\1\u2060', line).replace('@', '@\u2060').replace('\u2060\u2060', '\u2060')
+
+
+def spans(text: str) -> list[tuple[bool, str]]:
+    """The parts of a text from the model, each with whether it is code. This is the only formatting that the model can use."""
+    found, parts = re.split(r'`([^`]+)`', text, maxsplit=MAX_CODE), []
+    for place, part in enumerate(found):
+        if place % 2:
+            # Telegram makes no link, mention or command in code. Without the invisible characters, people can copy it.
+            parts.append((True, part.replace('\u2060', '')))
+            continue
+        # Without a backtick, or next to code, two harmless pieces could become one link or command.
+        part = part.replace('`', '\u2060')
+        before = '\u2060' if place and not part[:1].isspace() else ''
+        after = '\u2060' if place < len(found) - 1 and not part[-1:].isspace() else ''
+        parts.append((False, before + part + after))
+    return [(code, part) for code, part in parts if part]
 
 
 def _cut(text: str) -> str:

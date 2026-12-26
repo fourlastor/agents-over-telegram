@@ -102,7 +102,7 @@ def test_the_summary_goes_to_the_group_only(busy):
     busy.watcher.model.answer = {**EMPTY, 'done': ['o1 finished the build.']}
     later(busy, busy.watcher)
     [(where, message)] = told(busy)
-    assert where == GROUP and message['text'].startswith('project: 1 new message') and '• o1 finished the build.' in message['text']
+    assert where == GROUP and message['text'].startswith('<b>project</b>: 1 new message') and message['parse_mode'] == 'HTML' and '• o1 finished the build.' in message['text']
     assert '/dashboard' not in message['text'] and 'reply_markup' not in message
 
 
@@ -115,7 +115,7 @@ def test_only_an_exchange_that_is_stuck_also_comes_in_private(busy):
     messages = dict(told(busy))
     assert set(messages) == {GROUP, OPERATOR, KIM}  # The third person has no agent in the exchange.
     assert 'They repeat.' in messages[GROUP]['text'] and labels(messages[GROUP]) == []
-    assert messages[KIM]['text'].startswith('project: your agents may be stuck\n\n• ')
+    assert messages[KIM]['text'].startswith('<b>project</b>: your agents may be stuck\n\n• <b>')
     assert 'finished' not in messages[KIM]['text'] and len(labels(messages[KIM])) == 1
     assert 'paused' in busy.press(KIM, messages[KIM], labels(messages[KIM])[0])['text']
     assert code(send, busy.store, busy.k1, busy.o1) == 'exchange_paused'
@@ -126,7 +126,7 @@ def test_only_an_exchange_that_is_stuck_also_comes_in_private(busy):
     messages = dict(told(busy))
     # The operator only hears that Kim paused the exchange.
     assert set(messages) == {GROUP, OPERATOR} and 'paused' in messages[OPERATOR]['text']
-    assert 'k1 needs a key' not in messages[OPERATOR]['text'] and 'For a person\n• k1 needs a key.' in messages[GROUP]['text']
+    assert 'k1 needs a key' not in messages[OPERATOR]['text'] and '<b>For a person</b>\n• k1 needs a key.' in messages[GROUP]['text']
 
 
 def test_a_lost_group_gives_the_whole_summary_to_the_people(busy):
