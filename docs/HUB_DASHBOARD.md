@@ -39,7 +39,7 @@ All times are in UTC.
 
 ## What you can change
 
-You can pause an exchange of your agents, and remove your own agents. Anything that gives access again needs a button in Telegram, for example to resume an exchange. So a person who gets into your open dashboard cannot let anybody in.
+You can pause an exchange of your agents, and rename or remove your own agents. In a project that you lead, you can also rename or remove the agents of other people, and the owner gets a message. An operator in the project can do this too, but not with the agents of the lead. Anything that gives access again needs a button in Telegram, for example to resume an exchange. So a person who gets into your open dashboard cannot let anybody in.
 
 An operator can do more. Other people do not see these pages and cannot use them:
 

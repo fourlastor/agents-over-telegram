@@ -303,6 +303,41 @@ def test_an_agent_is_removed_after_a_second_question(chat):
     assert people.agents_of(chat.store, agent.user) == []
 
 
+def test_the_lead_removes_and_renames_agents_of_other_people(chat):
+    join(chat.store, chat.user(OPERATOR), 'boss')
+    first, second = join(chat.store, chat.user(KIM), 'first'), join(chat.store, chat.user(KIM), 'second')
+    chat.tell()
+    mine, others = chat.write(OPERATOR, '/agents')
+    assert labels(mine) == ['Remove boss'] and labels(others) == ['Remove first', 'Remove second']
+    assert 'first (project, Kim)' in others['text'] and '/rename first new-name' in others['text']
+    assert [labels(message) for message in chat.write(KIM, '/agents')] == [['Remove first', 'Remove second']]
+
+    assert 'first is now tullio' in chat.write(OPERATOR, '/rename first tullio')[0]['text']
+    [told] = chat.tell()
+    assert told['chat']['id'] == KIM and told['text'] == 'project: Olga renamed your agent first to tullio. It stays connected.'
+    sure = chat.press(OPERATOR, others, 'Remove second')
+    assert 'It belongs to Kim, who gets a message' in sure['text']
+    assert chat.press(OPERATOR, sure, 'Remove second')['text'] == 'second was removed.'
+    [told] = chat.tell()
+    assert told['chat']['id'] == KIM and told['text'] == 'project: Olga removed your agent second from this hub.'
+
+    # Their own agents: nobody is told.
+    assert 'tullio is now first' in chat.write(KIM, '/rename tullio first')[0]['text'] and chat.tell() == []
+    assert [row['id'] for row in people.agents_of(chat.store, chat.user(KIM))] == [first.id]
+    for text, answer in (('/rename boss mine', 'no agent with this name'), ('/rename first', 'for example: /rename'),
+                         ('/rename first Bad', 'lowercase'), ('/rename first boss', 'has this name'), ('/rename first second', 'had it before')):
+        assert answer in chat.write(KIM, text)[0]['text']
+
+
+def test_an_operator_who_does_not_lead_leaves_the_agents_of_the_lead_alone(chat):
+    chat.write(STRANGER, '/start ' + people.invite(chat.store, 'Lee', 'project', operator=True))
+    boss, his = join(chat.store, chat.user(OPERATOR), 'boss'), join(chat.store, chat.user(KIM), 'his')
+    lee = chat.user(STRANGER)
+    assert [row['name'] for row in people.others_agents(chat.store, lee)] == ['his']
+    assert code(chat.store.remove_agent, boss.id, by=lee) == code(chat.store.rename_agent, boss.id, 'x', by=lee) == 'not_allowed'
+    chat.store.remove_agent(his.id, by=lee)
+
+
 def test_an_operator_creates_a_project_and_invites_someone_who_is_already_linked(chat):
     assert 'Your projects: project.' in chat.write(OPERATOR, '/project')[0]['text']
     assert 'lowercase' in chat.write(OPERATOR, '/project My Site')[0]['text']

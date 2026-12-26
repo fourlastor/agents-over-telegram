@@ -31,6 +31,7 @@ MAX_LIST = 3000  # Characters. A message has at most 4,096, and a list is not al
 COMMANDS = {
     'agent': 'Add an agent',
     'agents': 'Your agents, and requests that wait for you',
+    'rename': 'Give an agent another name',
     'exchanges': 'Pause or resume an exchange between agents',
     'coordinators': 'Choose coordinators and their backups',
     'updates': 'Choose how often a summary comes, and where',
@@ -50,7 +51,8 @@ _PROBLEMS = {
     'unknown_request': 'This request no longer exists.',
     'unknown_agent': 'This agent no longer exists.',
     'not_allowed': 'You may not do this.',
-    'name_taken': 'Another agent got this name first.',
+    'name_taken': 'Another agent has this name, or had it before. Choose another one.',
+    'invalid_name': 'A name has 1 to 63 lowercase letters, digits and hyphens.',
     'invalid_role': 'One of these agents can no longer have this role.',
     'project_lead': 'The lead of a project cannot be removed from it.',
     'unknown_user': 'This person is no longer in the project.',
@@ -653,14 +655,34 @@ class Bot:
         screens = [screen for wanted in people.waiting_requests(self.store, user['id'])
                    if (screen := self._request(wanted)) is not None]
         agents = people.agents_of(self.store, user['id'])
-        if not agents:
-            return [*screens, *([] if screens else ['You have no agents on this hub. Use /agent to add one.'])]
-        lines = [f"{agent['name']} ({agent['project']}): {'online' if agent['online'] else 'offline'}" for agent in agents]
-        return [*screens, _overview('Your agents:\n\n' + _short(lines), 'agent',
-                                    [(f"Remove {agent['name']}", {'id': agent['id'], 'name': agent['name']}) for agent in agents])]
+        others = people.others_agents(self.store, user['id'])
+        if not agents and not screens:
+            screens = ['You have no agents on this hub. Use /agent to add one.']
+        for title, found in (('Your agents:', agents), ('Agents of other people, in the projects that you manage:', others)):
+            lines = [f"{agent['name']} ({agent['project']}{', ' + agent['owner'] if 'owner' in agent else ''}): "
+                     f"{'online' if agent['online'] else 'offline'}" for agent in found]
+            if found:
+                screens.append(_overview(
+                    f"{title}\n\n{_short(lines)}\n\nTo rename one, write: /rename {found[0]['name']} new-name", 'agent',
+                    [(f"Remove {agent['name']}", {name: agent[name] for name in ('id', 'name', 'owner') if name in agent})
+                     for agent in found]))
+        return screens
+
+    def _do_rename(self, user, rest):
+        words = rest.split()
+        if len(words) != 2:
+            return ['Write the name of the agent and then its new name, for example: /rename old-name new-name\n\n/agents shows the names.']
+        old, new = words
+        found = next((agent for agent in [*people.agents_of(self.store, user['id']), *people.others_agents(self.store, user['id'])]
+                      if agent['name'] == old), None)
+        if found is None:
+            return ['You have no agent with this name, and you manage none. /agents shows the names.']
+        self.store.rename_agent(found['id'], new, by=user['id'])
+        return [f'{old} is now {new}. It stays connected. Other agents find it with its new name, and no other agent can get the old one.']
 
     def _on_agent(self, _user, _details, agent):
-        return Screen(f"Remove {agent['name']}?\n\nIt can no longer send or receive messages. Messages that nobody has "
+        owner = f"It belongs to {agent['owner']}, who gets a message about this. " if 'owner' in agent else ''
+        return Screen(f"Remove {agent['name']}?\n\n{owner}It can no longer send or receive messages. Messages that nobody has "
                       'received yet are withdrawn. This cannot be undone, and no other agent can get this name.',
                       'remove', agent, [(f"Remove {agent['name']}", True), ('Cancel', False)], cancel=None)
 
@@ -961,6 +983,17 @@ class Bot:
         chat, screen = self._telegram_of(notice['user']), self._request(notice['request'])
         if chat is not None and screen is not None:
             self.show(chat, screen)
+
+    def _tell_agent_removed(self, notice):
+        self._tell_about(notice, f"{self._who(notice['by'])} removed your agent {notice['name']} from this hub.")
+
+    def _tell_agent_renamed(self, notice):
+        self._tell_about(notice, f"{self._who(notice['by'])} renamed your agent {notice['old']} to {notice['name']}. It stays connected.")
+
+    def _who(self, user: str) -> str:
+        with self.store.tx() as db:
+            row = db.execute('SELECT name FROM users WHERE id=?', (user,)).fetchone()
+        return row['name'] if row else 'The operator of the hub'
 
     def _tell_agent_request_withdrawn(self, notice):
         for chat, message_id in people.close(self.store, 'request', 'request', notice['request']):

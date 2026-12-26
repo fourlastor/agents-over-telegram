@@ -18,7 +18,7 @@ from pathlib import Path
 from .. import compat
 from ..credentials import private_directory
 from . import HubError
-from .store import CHECKS, DATABASE, GROUPS, OPERATOR, SCHEMA_VERSION, TELEGRAM_NAMES, Store
+from .store import CHECKS, DATABASE, GROUPS, OLD_NAMES, OPERATOR, SCHEMA_VERSION, TELEGRAM_NAMES, Store
 
 FOLDER = 'backups'
 LOCK = 'hub.lock'
@@ -149,7 +149,7 @@ def restore(directory, source, now: float) -> dict:
             db.row_factory = sqlite3.Row
             changes = _changes_since(current, db)
             db.execute('BEGIN')
-            for table in (GROUPS, TELEGRAM_NAMES, CHECKS):  # The backup can be older than these tables.
+            for table in (GROUPS, TELEGRAM_NAMES, CHECKS, OLD_NAMES):  # The backup can be older than these tables.
                 db.execute(table)
             for table in _FORGET:
                 db.execute(f'DELETE FROM {table}')
@@ -196,7 +196,7 @@ def _set_aside(directory: Path, current: Path, now: float) -> Path | None:
     return kept
 
 
-_IMPORTANT = ('agent_removed', 'exchange_paused', 'exchange_resumed', 'role_changed', 'role_ended', 'role_moved',
+_IMPORTANT = ('agent_removed', 'agent_renamed', 'exchange_paused', 'exchange_resumed', 'role_changed', 'role_ended', 'role_moved',
               'agent_approved', 'user_added', 'operator_added', 'member_added', 'member_removed', 'project_added', 'project_removed',
               'setting_changed')
 

@@ -390,6 +390,7 @@ def status(core, client_id) -> dict | None:
         return None
     kept = _kept(core.state_dir, profile, HUB_VALUE) if profile['status'] in OPEN else None
     emoji = kept and kept['emoji']
+    # The name in the profile is the one that it joined with. After a renaming, the hub's list has the new one.
     value = {name: profile.get(name) for name in ('status', 'url', 'hub', 'name', 'project')}
     value.update({'emoji': emoji} if emoji else {'fingerprint': profile.get('fingerprint')})
     if profile['status'] in OPEN:
@@ -402,6 +403,8 @@ def status(core, client_id) -> dict | None:
         waiting = db.execute("SELECT count(*) FROM hub_outbox WHERE client_id=? AND status='queued'",
                              (client_id,)).fetchone()[0]
         session = db.execute('SELECT name FROM hub_sessions WHERE session_id=?', (row['session_id'],)).fetchone()
+    known = json.loads(row['directory']) if row['directory'] else {'agents': []}
+    value['name'] = next((agent['name'] for agent in known['agents'] if agent['agent'] == row['agent_id']), value['name'])
     return {**value, 'agent': row['agent_id'], 'session': {'session': row['session_id'],
                                                            'name': session['name'] if session else None},
             'last_contact_at': row['last_contact'], 'error': row['last_error'], 'messages_waiting_to_be_sent': waiting}

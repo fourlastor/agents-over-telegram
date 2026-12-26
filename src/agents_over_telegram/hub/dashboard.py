@@ -58,10 +58,10 @@ _PROBLEMS = {
     'request_too_slow': (408, 'Too slow', 'The request did not arrive in time.'),
     'search_too_slow': (503, 'This took too long', 'Try more exact words, or choose an agent.'),
     'storage_busy': (503, 'The hub is busy', 'Please try again.'),
-    'not_allowed': (403, 'Not allowed', 'Only the owner of the agent can do this.'),
-    'name_taken': (409, 'This name is taken', 'This hub already has a project with this name. Go back and choose another one.'),
+    'not_allowed': (403, 'Not allowed', 'You may not do this.'),
+    'name_taken': (409, 'This name is taken', 'It is in use on this hub, or an agent had it before. Go back and choose another one.'),
     'invalid_name': (400, 'This name does not work',
-                     'A project name has 1 to 63 lowercase letters, digits and hyphens. Go back and change it.'),
+                     'A name has 1 to 63 lowercase letters, digits and hyphens. Go back and change it.'),
     'invalid_user': (400, 'This name does not work', 'Go back and write a name of 1 to 100 characters.'),
     'invalid_setting': (400, 'This setting does not work', 'Go back and choose a model from the list, and a time.'),
     'project_lead': (400, 'Not possible', 'The lead of a project cannot be removed from it.'),
@@ -378,7 +378,7 @@ class _Visit:
             top.append(tag('div', tag('div', bullet(project['name']), tag('h1', project['name'])),
                            tag('nav', tabs, class_='tabs', aria_label='Project'), class_=f"band {line(project['number'])}"))
             content = [tag('div', *content, class_=line(project['number']))]
-        done = {'removed': 'The agent was removed.', 'saved': 'Saved.', 'added': 'The project is ready, and you lead it.',
+        done = {'removed': 'The agent was removed.', 'renamed': 'The agent has its new name.', 'saved': 'Saved.', 'added': 'The project is ready, and you lead it.',
                 'person': 'The person was removed from the project.', 'project': 'The project was removed.',
                 'cancelled': 'The invitation was cancelled. Its link does not work any more.', 'refused': 'The account was refused.',
                 'access': 'The person was removed from these projects.', 'same': 'Nothing was changed.',
@@ -499,8 +499,9 @@ class _Visit:
                 'span', 'offline, ' + (f"seen {ago(agent['seen'], self.now)}" if agent['seen'] else 'never seen'), class_='soft'),
             tag('span', count(running.get(agent['id'], 0), 'session'),
                 f", oldest open message {ago(waiting[agent['id']], self.now)}" if agent['id'] in waiting else None, class_='soft open'),
-            tag('div', link(f"{ROOT}/remove/{agent['id']}", 'Remove', aria_label=f"Remove {agent['name']}", class_='button')
-                if agent['user'] == self.user['id'] else None, class_='end'),
+            tag('div', [link(f"{ROOT}/{path}/{agent['id']}", label, aria_label=f"{label} {agent['name']}", class_='button')
+                        for path, label in (('rename', 'Rename'), ('remove', 'Remove'))]
+                if self.store.may_change(self.db, self.user['id'], agent) else None, class_='end'),
             class_='stop' + ('' if agent['online'] else ' off'), data_key=agent['id'])
             for agent in sorted(self.known.values(), key=lambda agent: agent['id'] not in roles)
             if agent['project'] == project and agent['removed'] is None]
@@ -943,12 +944,27 @@ class _Visit:
             tag('div', link(f'{ROOT}/project/{project}/manage' if project else ROOT + '/people', 'Done', class_='button'), class_='actions'),
             here='' if project else 'People', project=found, tab='Manage', live=False)
 
-    def remove(self, agent: str) -> bytes:
+    def _changeable(self, agent: str) -> tuple[dict, dict, Markup | None]:
         found = self.known.get(agent)
-        if found is None or found['removed'] is not None or found['user'] != self.user['id']:
+        if found is None or found['removed'] is not None or not self.store.may_change(self.db, self.user['id'], found):
             raise HubError('not_found')
-        project = one_project(self.db, self.user['id'], found['project'])
-        return self.page(f"Remove {found['name']}?", tag('h2', f"Remove {found['name']}?"), tag('p', 'It can no longer send or receive '
+        return found, one_project(self.db, self.user['id'], found['project']), None if found['user'] == self.user['id'] else tag(
+            'p', f"This agent belongs to {found['owner']}, who gets a message about it.")
+
+    def rename(self, agent: str) -> bytes:
+        found, project, owner = self._changeable(agent)
+        return self.page(f"Rename {found['name']}", tag('h2', f"Rename {found['name']}"), owner, tag(
+            'p', 'It stays connected and keeps its messages. No other agent can get the old name.'),
+            self._fields('/rename', 'Rename', {'agent': agent}, tag(
+                'label', 'New name', tag('input', name='name', value=found['name'], required=True, maxlength='63', autocomplete='off',
+                                         autocapitalize='none', spellcheck='false', pattern=r'[a-z0-9][a-z0-9\-]*')),
+                tag('p', 'Lowercase letters, digits and hyphens.', class_='note')),
+            tag('div', link(f"{ROOT}/project/{found['project']}", 'Cancel', class_='button'), class_='actions'),
+            project=project, tab='Agents', live=False)
+
+    def remove(self, agent: str) -> bytes:
+        found, project, owner = self._changeable(agent)
+        return self.page(f"Remove {found['name']}?", tag('h2', f"Remove {found['name']}?"), owner, tag('p', 'It can no longer send or receive '
                          'messages. Messages that nobody has received yet are withdrawn. This cannot be undone, and no other agent '
                          'can get this name.'),
                          tag('div', self.form('/remove', f"Remove {found['name']}", {'agent': agent}, class_='danger'),
@@ -1073,6 +1089,8 @@ class Dashboard:
                     content = visit.sign_in()
                 case ['message', message]:
                     content = visit.message(message)
+                case ['rename', agent]:
+                    content = visit.rename(agent)
                 case ['remove', agent]:
                     content = visit.remove(agent)
                 case _:
@@ -1225,12 +1243,15 @@ class Dashboard:
                 raise HubError('not_found')
             self.store.pause(first, second, by=user)
             return self._go(f"/project/{known[first]['project']}?{urlencode({'done': 'paused', 'pair': pair(first, second)})}#{row_of((first, second))}")
-        if path == '/remove':
+        if path in ('/remove', '/rename'):
             agent = fields.get('agent', '')
             if agent not in known:
                 raise HubError('not_found')
-            self.store.remove_agent(agent, by=user)
-            return self._go(f"/project/{known[agent]['project']}?done=removed")
+            if path == '/rename':
+                self.store.rename_agent(agent, fields.get('name', '').strip(), by=user)
+            else:
+                self.store.remove_agent(agent, by=user)
+            return self._go(f"/project/{known[agent]['project']}?done={path[1:]}d")
         if path in ('/settings', '/project-new', '/project-remove', '/person-remove', '/person', '/invite', '/invitation-cancel',
                     '/invitation-refuse') or path.startswith('/pi-'):
             return self._manage(path, fields, user, secret)

@@ -331,6 +331,17 @@ def agents_of(store: Store, user: str, project: str | None = None) -> list[dict]
             'a.removed IS NULL AND (? IS NULL OR a.project=?) ORDER BY a.name', (user, project, project))]
 
 
+def others_agents(store: Store, user: str) -> list[dict]:
+    """The agents of other people that this person may remove or rename."""
+    with store.tx() as db:
+        online = store.clock() - ONLINE_SECONDS
+        return [{'id': row['id'], 'name': row['name'], 'project': row['project_name'], 'owner': row['owner'],
+                 'online': row['seen'] is not None and row['seen'] >= online} for row in db.execute(
+            'SELECT a.*, p.name AS project_name, u.name AS owner FROM agents a JOIN projects p ON p.id=a.project JOIN users u ON '
+            'u.id=a.user JOIN members m ON m.project=a.project AND m.user=:user WHERE a.user<>:user AND a.removed IS NULL '
+            'ORDER BY p.name, a.name', {'user': user}).fetchall() if store.may_change(db, user, row)]
+
+
 def waiting_requests(store: Store, user: str) -> list[str]:
     with store.tx() as db:
         return [row[0] for row in db.execute("SELECT id FROM requests WHERE user=? AND status='waiting' AND expires>? "

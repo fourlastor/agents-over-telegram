@@ -94,13 +94,13 @@ border:.375rem solid var(--track);border-radius:50%;background:var(--card)}
 .stations li.more::after{border-radius:.5rem;border-width:.25rem}
 .track .mark,.link .mark{background:#f7cd4b;color:#14181f}
 .stations .mark{position:absolute;z-index:2;left:100%;top:.0625rem;margin-left:-.8125rem}
-.stop{position:relative;display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1.1fr) minmax(0,1.6fr) 5.5rem;align-items:center;gap:.25rem 1.5rem;
+.stop{position:relative;display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1.1fr) minmax(0,1.6fr) 12.5rem;align-items:center;gap:.25rem 1.5rem;
 padding-block:1.125rem;padding-left:4.75rem!important;min-height:5rem}
 .stop::before{content:"";position:absolute;left:2.125rem;top:-1px;bottom:0;width:.5rem;background:var(--track)}
 .stop:first-child::before{top:50%}.stop:last-child::before{bottom:50%}.stop:only-child::before{display:none}
 .stop::after{left:2.375rem;top:50%;margin-top:-.875rem}
 .stop b,.pair b{overflow-wrap:anywhere}.stop b{display:block;font-size:1.125rem;line-height:1.3}
-.end{justify-self:end}
+.end{justify-self:end}.stop .end{display:flex;gap:.5rem}
 .pair{display:grid;grid-template-columns:minmax(0,1fr) auto 5.5rem;align-items:center;gap:.5rem 1.5rem;min-height:4.5rem}
 .pair>div:first-child{display:flex;flex-wrap:wrap;align-items:center;gap:.25rem .75rem}
 .link{flex:none;position:relative;width:4.5rem;height:.5rem;background:var(--track);border-radius:.25rem}
@@ -169,7 +169,7 @@ button:not(.main,.danger):hover,.button:hover{background:var(--hover);border-col
 button.main:hover{opacity:.88}button.danger:hover{background:#96190f}}
 @media(max-width:64rem){
 .projects>li{grid-template-columns:minmax(0,1fr) auto}.track,.nobody{grid-column:1/-1;grid-row:2}
-.stop{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 5.5rem}.stop .open{grid-column:1/3;grid-row:2}.stop .end{grid-column:3;grid-row:1/3}}
+.stop{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 5.5rem}.stop .open{grid-column:1/3;grid-row:2}.stop .end{grid-column:3;grid-row:1/3;display:grid}}
 @media(max-width:44rem){
 .bar,.band,main,.stale{padding-inline:1rem}h1{font-size:2rem}main{padding-block-start:1.75rem}
 .bar{flex-wrap:wrap;gap:0;padding-block:.375rem .5rem}.bar b{margin-right:auto}.bar form{margin:0 -.75rem 0 0}

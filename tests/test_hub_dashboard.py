@@ -454,7 +454,7 @@ def test_an_owner_pauses_and_removes(web, coordinators):
     project = f'/dashboard/project/{hub.project}'
     shown = browser.get(project)
     assert 'aria-label="Pause a1 and b1"' in shown
-    assert shown.count('>Pause<') == 1 and shown.count('>Remove<') == 3  # Not for the agents of Bruno.
+    assert shown.count('>Pause<') == 1 and shown.count('>Remove<') == shown.count('>Rename<') == 5  # Anna leads the project.
     token = browser.token()
     answer = browser.post('/dashboard/pause', token=token, first=hub.a1.id, second=hub.b1.id)
     both = hub.a1.id, hub.b1.id
@@ -468,11 +468,31 @@ def test_an_owner_pauses_and_removes(web, coordinators):
     browser.get(project + '?done=paused&pair=x', 404)
     assert browser.post('/dashboard/pause', token=token, first=hub.b1.id, second=hub.b2.id).status == 403
     assert 'cannot be undone' in browser.get(f'/dashboard/remove/{hub.a3.id}')
-    browser.get(f'/dashboard/remove/{hub.b1.id}', 404)
-    assert browser.post('/dashboard/remove', token=token, agent=hub.b1.id).status == 403
     assert browser.post('/dashboard/remove', token=token, agent=hub.a3.id).status == 303
     assert browser.post('/dashboard/remove', token=token, agent=hub.a3.id).status == 404
     assert '>a3<' not in browser.get(project)
+
+
+def test_who_can_remove_and_rename_an_agent(web, other):
+    hub, lead, member = other, Browser(web, other.anna), Browser(web, other.bruno)
+    project = f'/dashboard/project/{hub.project}'
+    shown = member.get(project)
+    assert shown.count('>Remove<') == shown.count('>Rename<') == 2 and 'aria-label="Remove a1"' not in shown
+    for path in ('remove', 'rename'):
+        member.get(f'/dashboard/{path}/{hub.a1.id}', 404)
+        assert member.post(f'/dashboard/{path}', token=member.token(), agent=hub.a1.id, name='x').status == 403
+        lead.get(f'/dashboard/{path}/{hub.c1.id}', 404)
+        assert lead.post(f'/dashboard/{path}', token=lead.token(), agent=hub.c1.id, name='x').status == 404
+        assert 'belongs to Bruno, who gets a message' in lead.get(f'/dashboard/{path}/{hub.b1.id}')
+        assert 'belongs to' not in member.get(f'/dashboard/{path}/{hub.b1.id}')
+    answer = lead.post('/dashboard/rename', token=lead.token(), agent=hub.b1.id, name=' tullio ')
+    assert (answer.status, answer.getheader('location')) == (303, f'{project}?done=renamed')
+    shown = member.get(f'{project}?done=renamed')
+    assert '>tullio<' in shown and '>b1<' not in shown and 'has its new name' in shown
+    for name, status in (('a1', 409), ('Not good', 400), ('', 400)):
+        assert lead.post('/dashboard/rename', token=lead.token(), agent=hub.b1.id, name=name).status == status
+    assert lead.post('/dashboard/remove', token=lead.token(), agent=hub.b1.id).status == 303
+    assert '>tullio<' not in member.get(project)
 
 
 def test_an_exchange_with_a_removed_agent_has_no_pause_button(web, coordinators):
