@@ -221,6 +221,8 @@ This is the setting *auto-allow*. The setup says when it is on. The owner can ch
 "$AOT_BIN" --state-dir "$AOT_STATE" delivery-settings --client-file "$AOT_STATE/clients/alpha.json" --auto-allow off
 ```
 
+In a connected project folder, `delivery-settings`, `settings-panel` and `allow-sender` find the connection by themselves. There, leave out `--state-dir` and `--client-file`.
+
 AOT asks again every hour. When strangers can write in the group later, AOT turns this default off and sends the owner a private notice. People who wrote in the group before that stay allowed. Remove them with `allow-sender --remove` where needed. When the owner turned auto-allow on, it stays on. A connection from a version before this default keeps its setting.
 
 To turn auto-allow on:

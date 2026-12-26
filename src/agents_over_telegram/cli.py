@@ -235,7 +235,8 @@ def parser():
                    if name == "unsuspend" else
                    sub.add_parser(name, help="Send the owner a settings panel for this connection in the private chat with the bot")
                    if name == "settings-panel" else sub.add_parser(name))
-        command.add_argument("--client-file", type=Path, required=name not in {"status", "history", "pause", "resume", "unsuspend", "mcp", "watch"})
+        command.add_argument("--client-file", type=Path, required=name not in {"status", "history", "pause", "resume", "unsuspend", "mcp", "watch",
+                                                                                     "delivery-settings", "settings-panel", "allow-sender"})
         if name == "unsuspend":
             command.add_argument("--topic-open", action="store_true",
                                  help="Confirm you checked that a closed or changed topic is open again")

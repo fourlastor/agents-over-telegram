@@ -17,7 +17,8 @@ from . import compat
 from .credentials import CredentialError, private_directory, read_private_json, write_private_json
 
 PROFILE_NAME = '.aot-profile.json'
-SHORT_COMMANDS = {'hub', 'status', 'history', 'pause', 'resume', 'unsuspend', 'tool', 'main-session'}
+SHORT_COMMANDS = {'hub', 'status', 'history', 'pause', 'resume', 'unsuspend', 'tool', 'main-session', 'delivery-settings',
+                  'settings-panel', 'allow-sender'}
 PROFILE_CLIENT_COMMANDS = SHORT_COMMANDS | {'flush', 'mcp', 'watch', 'tool'}
 CONNECTED_NEXT_STEP = (
     'Open this exact project folder in Codex and trust it if prompted. Reopen its chat, then ask '
@@ -607,12 +608,13 @@ def _open_group_step(core, client_id):
         routing = core.connection_status(client_id)['routing'] or {}
     except Exception:
         return ''
+    only_you = f'To allow only you, run this in the project folder: "{compat.own_aot()}" delivery-settings --auto-allow off. '
     if routing.get('checking_if_private'):
         return ('Telegram did not say yet whether this group is private. If it is, everybody in it can soon give this agent '
-                'work. To allow only you, run: aot delivery-settings --auto-allow off. ')
+                'work. ' + only_you)
     if routing.get('auto_allow'):
         return ('This group is private, so everybody in it can give this agent work, also people who join later. '
-                'To allow only you, run: aot delivery-settings --auto-allow off. ')
+                + only_you)
     return ''
 
 
@@ -729,7 +731,7 @@ def human_status(value):
     lines.append('Allowed senders: ' + (', '.join(sender(row) for row in senders) or 'none'))
     if (value.get('routing') or {}).get('auto_allow'):
         lines.append('Auto-allow: on; everyone who posts here becomes an allowed sender. The owner can turn it off: '
-                     'aot delivery-settings --auto-allow off, or the settings panel.')
+                     f'"{compat.own_aot()}" delivery-settings --auto-allow off, or the settings panel.')
     lines.append(f"Pending: {value.get('pending_messages', 0)} | outgoing: " + json.dumps(value.get('outbox', {}), sort_keys=True))
     reactions = value.get('reactions') or {}
     receive = reactions.get('receive') or {}
