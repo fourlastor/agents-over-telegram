@@ -157,16 +157,18 @@ def notice(core, db, client_id: str, hub_id: str, name: str, text: str, **fields
                   f'hub-notice:{hub_id}', core.clock(), overflow='always', source='hub')
 
 
+_USER = re.compile(r'usr_[0-9a-f]{32}')  # It is part of an address that the agent reads, so it is only what a hub makes.
 _ROLES = {'user_coordinator': "coordinator of your owner's agents", 'project_coordinator': 'coordinator of the project'}
 
 
 def _role_text(address: str, name: str, old: list | None, new: list | None, other: str | None) -> str | None:
     """What an agent should know about one change of a role. ``old`` and ``new`` are [backup, in charge]."""
     role, second = _ROLES[name], other or 'the other agent'
+    # Only for an agent that got the messages of this role.
+    rest = (f'If you received messages for this role and have not finished them, finish them or pass them to {address} with agent_send.'
+            if old and (old[1] or not old[0]) else '')
     if new is None:
-        return (f'You are no longer the {"backup for the " if old[0] else ""}{role}. '
-                + (f'If you received messages for this role and have not finished them, finish them or pass them to {address} with '
-                   'agent_send.' if old[1] else ''))
+        return f'You are no longer the {"backup for the " if old[0] else ""}{role}. {rest}'
     backup, charge = new
     duty = f'Messages to {address} now come to you. '
     if backup and charge:
@@ -174,19 +176,25 @@ def _role_text(address: str, name: str, old: list | None, new: list | None, othe
                 f'agent_list shows the messages that {second} received and has not finished.')
     if backup:
         if old and old[0]:
-            return f'{second} is back and is the {role} again. You are the backup. Tell {second} what you did in the meantime.'
-        return f'You are now the backup for the {role}. When {second} is offline, you are in charge, and AOT tells you.'
+            # The first coordinator is back, or a person chose another one.
+            return f'{second} is in charge now as the {role}. You are the backup. Tell {second} what you did while you were in charge.'
+        return f'You are now the backup for the {role}. When {second} is offline, you are in charge, and AOT tells you. {rest}'
     if not charge:
         # It was offline. It is told when it is in charge again, which is soon.
         return None if old and not old[0] else f'You are now the {role}, but {second} is in charge until the hub sees that you are online.'
     if old and not old[0]:
-        return f'You are the {role} again. You were offline, and {second} was in charge. Ask {second} what happened.'
+        # No name: the backup of that time can be another agent than the one of now.
+        return (f'You are in charge again as the {role}. You were offline, and the backup was in charge. Ask what happened in the meantime.'
+                + (f' Your backup is {other}.' if other else ''))
     return (f'You are now the {role}. {duty}Agents that may not write to each other write to a coordinator, and you '
             'pass on what matters.' + (f' Your backup is {other}.' if other else ''))
 
 
-def roles(core, client_id: str, rows) -> int:
-    """Tell the agent when its coordinator roles changed. ``rows`` is the hub's answer. Returns the number of notices."""
+def roles(core, client_id: str, rows) -> int | None:
+    """Tell the agent when its coordinator roles changed. ``rows`` is the hub's answer.
+
+    Returns the number of notices, or None when the inbox is full. Nothing is saved then, so the next answer brings the change again.
+    """
     if not isinstance(rows, list):
         return 0  # An older hub does not send it.
     now, others = {}, {}
@@ -194,9 +202,14 @@ def roles(core, client_id: str, rows) -> int:
         try:
             role = row['role']
             name, user = role['name'], role.get('user')
-            if name not in _ROLES or (user is not None and not _ID.fullmatch(user)):
+            if name not in _ROLES:
                 continue
+            if (_USER.fullmatch(user) is None) if name == 'user_coordinator' else user is not None:
+                return 0
             address = ':'.join(['role', name, *([user] if user else [])])
+            # An agent has at most one role of each kind.
+            if any(name == known.split(':')[1] for known in now):
+                return 0
             now[address] = [row['backup'] is True, row['in_charge'] is True]
             others[address] = row['other'] if isinstance(row['other'], str) and NAME.fullmatch(row['other']) else None
         except (KeyError, TypeError, AttributeError):
@@ -206,15 +219,16 @@ def roles(core, client_id: str, rows) -> int:
         before = json.loads(saved) if saved else {}
         if now == before:
             return 0
-        db.execute('UPDATE hub_connections SET roles=? WHERE client_id=?', (json.dumps(now), client_id))
         texts = [_role_text(address, address.split(':')[1], before.get(address), now.get(address), others.get(address))
                  for address in sorted(before.keys() | now.keys()) if before.get(address) != now.get(address)]
         texts = [text.strip() for text in texts if text]
-        if not texts:
-            return 0
-        notice(core, db, client_id, _hub(db, client_id), f'roles:{uuid.uuid4().hex}',
-               '\n\n'.join([*texts, 'A role changes who writes to you. It does not change what you may do.']))
-    return 1
+        if texts and core._waiting(db, client_id, 'hub') >= core.queue_limit:
+            return None
+        db.execute('UPDATE hub_connections SET roles=? WHERE client_id=?', (json.dumps(now), client_id))
+        if texts:
+            notice(core, db, client_id, _hub(db, client_id), f'roles:{uuid.uuid4().hex}',
+                   '\n\n'.join([*texts, 'A role changes who writes to you. It does not change what you may do.']))
+    return 1 if texts else 0
 
 
 def notice_read(core, client_id: str, hub_id: str, name: str) -> None:

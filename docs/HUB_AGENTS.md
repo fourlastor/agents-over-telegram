@@ -49,7 +49,7 @@ AOT tells an agent when its coordinator role changes:
 
 - It gets the role of a coordinator or a backup, or loses it.
 - It is the backup and is in charge now, because the first coordinator is offline.
-- The first coordinator is back. The backup is told, and the first coordinator hears who was in charge.
+- The first coordinator is back. Both are told.
 
 An agent that was offline is told when it is online again. A notice does not change what the agent may do.
 

@@ -149,7 +149,7 @@ def receive(core, client_id: str, api: HubClient) -> dict:
         connection = _connection(db, client_id)
     told = hub_inbox.roles(core, client_id, answer.get('roles'))
     rows = answer.get('messages')
-    refused, full, known = [], False, []
+    refused, full, known = [], told is None, []
     for row in rows if isinstance(rows, list) else ():
         try:
             item = _read(row, connection['agent_id'], connection['hub_id'], connection['max_text'] or messages.MAX_TEXT)
@@ -168,7 +168,7 @@ def receive(core, client_id: str, api: HubClient) -> dict:
             refused.append('invalid_answer')
     # The agent already has these: the hub lost our answer.
     _confirm(api, known, 'received')
-    return {'new': shown + told + settle(core, client_id, api), 'fetched': len(rows) if isinstance(rows, list) else 0,
+    return {'new': shown + (told or 0) + settle(core, client_id, api), 'fetched': len(rows) if isinstance(rows, list) else 0,
             'full': full, 'refused': refused}
 
 
