@@ -218,13 +218,18 @@ def test_removing_the_bot_from_the_group(chat):
 
 def test_the_lead_goes_back_to_private_chats(chat):
     [before] = chat.write(OPERATOR, '/updates')
-    assert labels(before) == ['Change: project'] and 'https://t.me/hub_bot?startgroup=summaries' in before['text']
+    assert labels(before) == ['project'] and 'https://t.me/hub_bot?startgroup=summaries' in before['text']
     linked(chat)
     [shown] = chat.write(OPERATOR, '/updates')
     assert 'in the group "Build team"' in shown['text']
     [kim] = chat.write(KIM, '/updates')
     assert labels(kim) == [] and 'startgroup' not in kim['text']
-    assert 'private chats' in chat.press(OPERATOR, shown, 'Not in the group: project')['text'] and group_of(chat) is None
+    asked = chat.press(OPERATOR, shown, 'project')
+    assert labels(asked) == ['How often they come', 'Stop sending them to the group'] and group_of(chat)
+    assert 'private chats' in chat.press(OPERATOR, asked, 'Stop sending them to the group')['text'] and group_of(chat) is None
+    linked(chat)
+    asked = chat.press(OPERATOR, chat.press(OPERATOR, chat.write(OPERATOR, '/updates')[0], 'project'), 'How often they come')
+    assert 'once a day' in chat.press(OPERATOR, asked, 'Once a day')['text'] and group_of(chat)
 
 
 def test_the_dashboard_says_where_summaries_go(hub, web):
