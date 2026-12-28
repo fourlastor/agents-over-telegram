@@ -538,7 +538,7 @@ def test_the_lead_chooses_how_often(busy):
     [answer] = busy.write(KIM, '/updates')
     assert 'project: every hour' in answer['text'] and labels(answer) == []
     [answer] = busy.write(OPERATOR, '/updates')
-    asked = busy.press(OPERATOR, answer, 'Change: project')
+    asked = busy.press(OPERATOR, answer, 'project')
     assert labels(asked) == ['Every hour', 'Every 3 hours', 'Once a day', 'Never']
     assert 'never' in busy.press(OPERATOR, asked, 'Never')['text']
     later(busy, busy.watcher, 2 * HOUR)

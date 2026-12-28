@@ -9,10 +9,12 @@ as an attempt fails, and the first connection to succeed wins.
 from __future__ import annotations
 
 import errno
+import functools
 import http.client
 import os
 import selectors
 import socket
+import ssl
 import time
 import urllib.request
 
@@ -136,8 +138,24 @@ class _RacingHTTPSConnection(http.client.HTTPSConnection):
             raise NotConnected(str(error)) from error
 
 
+@functools.lru_cache(maxsize=1)
+def _tls_context() -> ssl.SSLContext:
+    """One for the whole process.
+
+    A new context loads every certificate authority again, which takes hundreds
+    of kilobytes. An opener is part of a reference cycle, so Python frees that
+    late, and the memory of a collector that makes many clients grew for days.
+    """
+    context = ssl.create_default_context()
+    context.set_alpn_protocols(['http/1.1'])  # As http.client does for a context of its own.
+    return context
+
+
 class RacingHTTPSHandler(urllib.request.HTTPSHandler):
-    """Replaces urllib's HTTPS handler; everything but the connect is unchanged."""
+    """Replaces urllib's HTTPS handler; everything but the connect and the shared TLS context is unchanged."""
+
+    def __init__(self):
+        super().__init__(context=_tls_context())
 
     def do_open(self, http_class, req, **kwargs):
         return super().do_open(_RacingHTTPSConnection, req, **kwargs)
