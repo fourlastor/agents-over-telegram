@@ -730,6 +730,28 @@ def test_the_launcher_tells_the_runtime_how_much_time_is_left(tmp_path, monkeypa
     assert calls[1][1] is None  # Not what another hook left in the environment.
 
 
+@pytest.mark.parametrize('command', ['_wake', '_follow'])
+@pytest.mark.parametrize('each, moves, expected', [(3600, 20, 21), (1, 20, 6)])
+def test_only_quick_runtime_changes_are_limited(tmp_path, monkeypatch, command, each, moves, expected):
+    """Many updates during a long wait must not leave the session deaf; a fast loop must end."""
+    spec = importlib.util.spec_from_file_location('launcher_moves', LAUNCHER)
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    runs, now = [], [1000.0]
+
+    def run(args, env, **_):
+        runs.append(args)
+        now[0] += each
+        code = launcher.RUNTIME_MOVED if len(runs) <= moves else 0
+        return code if command == '_follow' else SimpleNamespace(returncode=code, stderr=b'')
+    monkeypatch.setattr(subprocess, 'call' if command == '_follow' else 'run', run)
+    monkeypatch.setattr(launcher.time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(launcher, '_next_runtime', lambda args, project: args)
+    args = ['aot', 'wake', '--host', 'claude'], str(tmp_path)
+    assert (launcher._follow(*args) if command == '_follow' else launcher._wake(*args, b'{}')) == 0
+    assert len(runs) == expected
+
+
 def test_keep_alive_is_quiet_when_the_host_is_gone_or_a_newer_waiter_runs(tmp_path):
     result = connected(tmp_path)
     keep_alive(result)

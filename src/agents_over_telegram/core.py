@@ -1030,7 +1030,7 @@ class Core:
             if 'private' not in {row['name'] for row in db.execute('PRAGMA table_info(pairings)')}:
                 db.execute('ALTER TABLE pairings ADD COLUMN private INTEGER NOT NULL DEFAULT 0')
             # Claude Code's idle-session waiter wakes the session once when its
-            # time limit ends; off until the owner accepts that daily turn.
+            # time limit ends; off until the owner accepts that turn.
             # Development builds kept one settings panel per connection; a panel is
             # one per owner now. Panels are disposable: the owner sends /settings again.
             if 'remove' not in {row['name'] for row in db.execute('PRAGMA table_info(widget_answers)')}:
