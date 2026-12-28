@@ -328,14 +328,26 @@ By default, every new delivery is announced at once: an idle agent wakes up for 
 
 ### Keep an idle Claude Code session listening
 
-In Claude Code, an idle session hears Telegram through a background waiter that a turn end starts. The waiter stops after 23 hours. A session that stays idle for longer than that misses messages until someone sends it a prompt. Keep-alive closes that gap:
+In Claude Code, an idle session hears Telegram through a background waiter that a turn end starts. The waiter stops after 72 hours. A session that stays idle for longer than that misses messages until someone sends it a prompt.
+
+`--listen-hours` changes this time, from 1 to 167 hours. Listening is only a local process, so a longer time costs no model turn:
+
+```sh
+"$AOT_BIN" --state-dir "$AOT_STATE" delivery-settings --client-file "$AOT_STATE/clients/alpha.json" --listen-hours 120
+```
+
+- A new value applies from the next turn end. A waiter that runs already keeps its time.
+- Above 23 hours, it needs plugin version 1.1.0 or newer. Update the plugin, and then type `/reload-plugins` in the session. With an older plugin, the waiter stops after 23 hours.
+- The time does not count while the computer sleeps, on systems where the clock of a process stops then.
+
+Keep-alive also covers a session that stays idle for longer than that:
 
 ```sh
 "$AOT_BIN" --state-dir "$AOT_STATE" delivery-settings --client-file "$AOT_STATE/clients/alpha.json" --keep-alive on
 ```
 
-- When the waiter reaches its limit with no new message, it wakes the session once. The notice asks the model to end the turn at once. The turn end starts a new waiter for another 23 hours.
-- The cost is one short model turn per idle day. That turn reads the whole conversation again, and after a day the prompt cache has expired, so it is not cached.
+- When the waiter reaches its limit with no new message, it wakes the session once. The notice asks the model to end the turn at once. The turn end starts a new waiter with the full time.
+- The cost is one short model turn each time the listening time ends. That turn reads the whole conversation again, and the prompt cache has expired by then, so it is not cached.
 - It is off by default. With it off, the waiter stops quietly as before. Because it spends the owner's money, turning it on asks the owner to type `yes` at a terminal, or to [approve it in Telegram](#approve-a-change-in-telegram) when no terminal is attached.
 - It applies only to Claude Code's waiter. Codex, Pi, Amp and `relay-desktop` don't use it.
 

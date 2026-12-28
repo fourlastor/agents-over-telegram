@@ -343,9 +343,11 @@ WAKE_EXIT = 2
 REFRESH_NOTICE = ('[Agents over Telegram] No new Telegram messages. The background listener reached its '
                   'time limit and starts again when this turn ends. Nothing to do: end this turn now, '
                   'without tool calls and with at most one short line.')
-# Claude Code stops the hook at its timeout (86400 seconds in claude/hooks.json).
-# End a little earlier so the waiter exits on its own terms.
-WAKE_DURATION = 82800
+# Claude Code stops the hook at its timeout. The plugin's launcher passes on how
+# many seconds are left (AOT_HOOK_SECONDS). A plugin before 1.1.0 does not, and
+# has a timeout of 24 hours. End earlier, so the waiter exits on its own terms.
+OLD_HOOK_SECONDS = 86400
+HOOK_SLACK = 3600
 ANTIGRAVITY_RESTART = ('After you handle them, start the same background command again so this agent keeps '
                        'listening: {command}')
 
@@ -460,18 +462,28 @@ def run_wake(args) -> int:
         return 0
 
 
-def _keep_alive(core, client_id, remote=None) -> bool:
-    """Whether the owner turned on the daily keep-alive wake for this client."""
+def _routing(core, client_id, remote=None) -> dict:
+    """The delivery settings of this client, or nothing when they cannot be read."""
     from .relay_api import Unavailable
     try:
         if remote is not None:
             try:
-                return bool((remote.status().get('routing') or {}).get('keep_alive'))
+                return remote.status().get('routing') or {}
             except Unavailable:
                 pass
-        return bool((core.connection_status(client_id).get('routing') or {}).get('keep_alive'))
+        return core.connection_status(client_id).get('routing') or {}
     except Exception:
-        return False
+        return {}
+
+
+def _listen_seconds(routing: dict) -> int:
+    """How long Claude Code's waiter listens: the owner's setting, but never past the timeout of its hook."""
+    from .core import Core
+    left = os.environ.get('AOT_HOOK_SECONDS', '')
+    left = int(left) if left.isascii() and left.isdigit() else OLD_HOOK_SECONDS
+    # An older relay does not know the setting. Never 0, which would mean no limit.
+    wanted = routing.get('listen_hours') or Core.LISTEN_HOURS
+    return max(1, min(wanted * 3600, left - HOOK_SLACK))
 
 
 def _start_collector(state: Path) -> None:
@@ -538,11 +550,6 @@ def _wake(args, log=None) -> int:
         # This waiter is the agent's own background command, with no launcher
         # above it: it follows runtime updates itself (see the end).
         os.environ['AOT_FOLLOW_RUNTIME'] = '1'
-    duration = args.duration
-    if duration is None:
-        # Claude Code stops the hook at its timeout; an Antigravity background
-        # command has none, so it waits until a message or its host is gone.
-        duration = 0 if antigravity else WAKE_DURATION
     state = Path(profile['state_dir'])
     if not state.is_dir():
         return 0
@@ -619,6 +626,11 @@ def _wake(args, log=None) -> int:
             break
         except OSError:
             time.sleep(0.2)
+    duration = args.duration
+    if duration is None:
+        # An Antigravity background command has no timeout, so it waits until
+        # a message comes or its host is gone.
+        duration = 0 if antigravity else _listen_seconds(_routing(core, client_id, remote))
     notices = []
     # Only Claude Code: one session per folder is told about messages (sessions.py).
     name = _session_id(args.session)
@@ -660,7 +672,7 @@ def _wake(args, log=None) -> int:
     # for longer than the time limit would stop hearing Telegram for good.
     # With keep-alive on, the session's current waiter wakes it once when time
     # is up, so the turn end starts a fresh waiter.
-    if result.get('reason') == 'duration_elapsed' and _keep_alive(core, client_id, remote) and keep_running():
+    if result.get('reason') == 'duration_elapsed' and _routing(core, client_id, remote).get('keep_alive') and keep_running():
         sys.stderr.write(REFRESH_NOTICE + '\n')
         sys.stderr.flush()
         return done(WAKE_EXIT, 'keep_alive_refresh')

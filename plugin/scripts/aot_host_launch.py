@@ -163,6 +163,20 @@ def _follow(args, project):
     return 0
 
 
+def _take_hook_timeout(args):
+    """Remove --hook-timeout from the arguments. Returns the rest, and its seconds or None.
+
+    It repeats the "timeout" of the hook, which Claude Code does not tell its
+    hooks. A runtime that predates it would refuse the option, so the runtime
+    gets it in the environment.
+    """
+    if "--hook-timeout" not in args:
+        return args, None
+    at = args.index("--hook-timeout")
+    value = args[at + 1] if at + 1 < len(args) else ""
+    return args[:at] + args[at + 2:], int(value) if value.isascii() and value.isdigit() else None
+
+
 def _wake(args, project, hook_input):
     """Run the waiter and pass on exit status 2 only with a real notice.
 
@@ -172,14 +186,21 @@ def _wake(args, project, hook_input):
     result instead of replacing itself with the runtime.
     """
     import subprocess
+    started = time.monotonic()
+    args, hook_timeout = _take_hook_timeout(args)
     args = args + ["--project-dir", project, "--host-pid", _host_pid(args)]
     session = _session(hook_input)
     if session:
         args += ["--session", session]
     for _ in range(MAX_RUNTIME_SWITCHES + 1):
+        env = _follow_env(args)
+        env.pop("AOT_HOOK_SECONDS", None)
+        if hook_timeout is not None:
+            # What is left: Claude Code counts from the start of this launcher, also when the runtime changes.
+            env["AOT_HOOK_SECONDS"] = str(max(0, int(hook_timeout - (time.monotonic() - started))))
         try:
             result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.PIPE, env=_follow_env(args))
+                                    stderr=subprocess.PIPE, env=env)
         except OSError:
             return 0
         if result.returncode != RUNTIME_MOVED:

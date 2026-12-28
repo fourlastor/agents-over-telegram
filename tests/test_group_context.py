@@ -36,7 +36,7 @@ def test_defaults_deliver_everything_from_allowed_senders_with_media(group):
         'delivery_filter': 'all', 'capture_context': False, 'accept_media': True,
         'wake_interval': 0, 'wake_exempt': 'addressed,owner', 'owner_notify': True,
         'model_judge': False, 'auto_allow': False, 'checking_if_private': False, 'keep_alive': False,
-        'approvals_in': 'private'}
+        'approvals_in': 'private', 'listen_hours': 72}
     append(transport, 'plain owner message')
     append(transport, 'stranger message', sender=303)
     core.collect()
@@ -249,7 +249,7 @@ def test_existing_state_migrates_with_original_defaults(group):
         'delivery_filter': 'all', 'capture_context': False, 'accept_media': False,
         'wake_interval': 0, 'wake_exempt': 'addressed,owner', 'owner_notify': True,
         'model_judge': False, 'auto_allow': False, 'checking_if_private': False, 'keep_alive': False,
-        'approvals_in': 'private'}
+        'approvals_in': 'private', 'listen_hours': 72}
     assert [d['text'] for d in deliveries(core, client)] == ['before upgrade']
 
 

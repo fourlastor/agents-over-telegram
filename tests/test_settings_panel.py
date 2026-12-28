@@ -139,7 +139,7 @@ def test_a_new_owner_or_a_disconnect_ends_the_panel(panel):
     assert answered(transport, q) == {'e': 'not allowed'}
 
 
-@pytest.mark.parametrize('data', ['s:K:11:0', 's:K:0:2', 's:K:4:9', 'x:K:0:1', 's:K:0', 's:K:0:1:2', 's:K:-1:0',
+@pytest.mark.parametrize('data', ['s:K:12:0', 's:K:0:2', 's:K:4:9', 'x:K:0:1', 's:K:0', 's:K:0:1:2', 's:K:-1:0',
                                   'S:K:0:1', 's:K:00001:1', '', 'v:K ', 's:K:٣:1', 's:0:1', 'r'])
 def test_unknown_requests_change_nothing(panel, data):
     core, transport, clock, client, _, message_id = panel

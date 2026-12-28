@@ -34,8 +34,8 @@ def test_hooks_cover_tool_boundaries_prompts_and_turn_end():
     assert set(hooks) == {'SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop', 'StopFailure'}
     hook = {'type': 'command', 'command': f'python3 {LAUNCH} hook --host claude', 'timeout': 10}
     # asyncRewake wakes an idle session on exit status 2, also where monitors do not start.
-    wake = {'type': 'command', 'command': f'python3 {LAUNCH} wake --host claude', 'asyncRewake': True,
-            'timeout': 86400}
+    wake = {'type': 'command', 'command': f'python3 {LAUNCH} wake --host claude --hook-timeout 604800', 'asyncRewake': True,
+            'timeout': 604800}
     for event, entries in hooks.items():
         assert len(entries) == 1 and 'matcher' not in entries[0]
         # A turn that ends in an API error (the context limit, say) runs no Stop
