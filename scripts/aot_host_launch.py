@@ -47,6 +47,23 @@ def _project(hook_input=None):
     return os.getcwd()
 
 
+def _started_in(project, cwd, transcript):
+    """True when the transcript shows that this session started in the project folder.
+
+    Claude Code keeps it in <config>/projects/<start folder>/, with "-" for
+    every character of the path that is not an ASCII letter or digit. When the
+    name is anything else, the caller decides by "cwd" alone.
+    """
+    if not isinstance(transcript, str):
+        return False
+
+    def named(path):
+        return "".join(c if c.isascii() and c.isalnum() else "-" for c in path)
+    folder = os.path.basename(os.path.dirname(transcript))
+    # The environment has the path as Claude Code knows it, before links are resolved.
+    return folder in (named(project), named(os.environ["CLAUDE_PROJECT_DIR"])) and folder != named(cwd)
+
+
 def _outside_claude_project(project, hook_input):
     """True when a Claude Code hook runs for a session outside the project.
 
@@ -56,17 +73,22 @@ def _outside_claude_project(project, hook_input):
     parent's client and could take the parent's wakes (issue 148). The hook
     input's "cwd" is the session's own folder: a session working outside the
     project is not that project's agent.
+
+    "cwd" also follows a "cd" of the project's own session, for example into a
+    worktree. That session keeps its transcript in the folder that Claude Code
+    named after the place where it started, so it stays the project's agent.
     """
     if os.environ.get("AOT_PROJECT_DIR") or not os.environ.get("CLAUDE_PROJECT_DIR"):
         return False
     try:
-        cwd = json.loads(hook_input).get("cwd")
+        payload = json.loads(hook_input)
+        cwd, transcript = payload.get("cwd"), payload.get("transcript_path")
     except (ValueError, AttributeError, UnicodeError, TypeError):
         return False
     if not isinstance(cwd, str) or not os.path.isabs(cwd) or "\x00" in cwd:
         return False
     cwd = os.path.realpath(cwd)
-    if cwd == project:
+    if cwd == project or _started_in(project, cwd, transcript):
         return False
     if not cwd.startswith(project.rstrip(os.sep) + os.sep):
         return True

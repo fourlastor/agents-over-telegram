@@ -4,6 +4,7 @@ Everything is offline: fake transport state in tmp_path, no agent host CLI.
 """
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -465,9 +466,11 @@ def test_launcher_ignores_a_claude_session_working_outside_the_project(tmp_path,
     worktree.mkdir(parents=True)
     (project / 'src').mkdir()
 
-    def run(cwd, **env):
+    def run(cwd, started=None, **env):
+        folder = re.sub('[^a-zA-Z0-9]', '-', str(started or cwd))
         return subprocess.run([SYSTEM_PYTHON, str(LAUNCHER), command, '--host', 'claude'],
-                              input=json.dumps({'hook_event_name': 'Stop', 'cwd': str(cwd)}),
+                              input=json.dumps({'hook_event_name': 'Stop', 'cwd': str(cwd),
+                                                'transcript_path': str(tmp_path / 'projects' / folder / 'session.jsonl')}),
                               capture_output=True, text=True, cwd=tmp_path, timeout=60,
                               env=clean_env(CLAUDE_PROJECT_DIR=str(project), **env))
     def reached(done):
@@ -484,6 +487,10 @@ def test_launcher_ignores_a_claude_session_working_outside_the_project(tmp_path,
     # The project itself and its subfolders still reach the runtime.
     for cwd in (project, project / 'src'):
         assert reached(run(cwd))
+    # The project's own session stays its agent after a "cd" into a worktree or elsewhere.
+    for cwd in (inner, inner / 'src', worktree):
+        assert reached(run(cwd, started=project))
+        assert not reached(run(cwd, started=tmp_path / 'other'))
     # An explicit AOT_PROJECT_DIR keeps its meaning.
     assert reached(run(worktree, AOT_PROJECT_DIR=str(project)))
 
