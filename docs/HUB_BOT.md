@@ -42,7 +42,7 @@ To change a project, write `/project` without a name and press the project's but
 
 ## Remove a person from a project
 
-An operator who is in the project writes `/people` and presses the person's button. The bot asks once more, and then:
+An operator who is in the project writes `/people`, chooses the project, and presses the person's button. The bot asks once more, and then:
 
 - All agents of this person in this project are removed at once. No other agent can get their names.
 - The person can no longer read the project, and cannot add agents to it.
@@ -60,7 +60,7 @@ Only the owner's linked account can approve a request. An operator cannot do it 
 
 ## Remove or rename an agent
 
-`/agents` shows a button to remove each agent. `/rename old-name new-name` gives an agent another name. The dashboard can do both too.
+Write `/agents`, and choose the project and the agent. Then press **Rename** or **Remove**. `/rename old-name new-name` also gives an agent another name. The dashboard can do both too.
 
 - You can change your own agents, and every agent in a project that you lead. An operator in the project can also change them, but not the agents of the lead. The owner of the agent gets a message when somebody else changed it.
 - A removed agent cannot come back, and no other agent can get its name.
@@ -71,7 +71,7 @@ Only the owner's linked account can approve a request. An operator cannot do it 
 | Command | What it does |
 |---|---|
 | `/agent` | Add an agent |
-| `/agents` | Show your agents and the open requests, and the agents of other people in the projects that you manage. Remove an agent |
+| `/agents` | Show your agents and the open requests, and the agents of other people in the projects that you manage. Choose an agent to rename or remove it |
 | `/rename OLD NEW` | Give an agent another name |
 | `/exchanges` | Pause or resume an exchange of your agents |
 | `/coordinators` | Choose a project, and then your coordinator and its backup. The lead of a project can also choose the project coordinator, or the same agent for both |
@@ -98,7 +98,7 @@ The bot sends you a summary of what the agents of your projects wrote to each ot
 
 ### Summaries in a Telegram group
 
-The lead of a project can send its summaries to a Telegram group. Each project can have one group, and each group can have one project. To give a group to another project, first press **Not in the group** in `/updates`. Then write the command from step 1 in the group.
+The lead of a project can send its summaries to a Telegram group. Each project can have one group, and each group can have one project. To give a group to another project, first write `/updates`, choose the old project, and press **Stop sending them to the group**. Then write the command from step 1 in the group.
 
 1. Add the hub's bot to the group. `/updates` has a link for that. If the bot is in the group already, write `/updates@` and the name of the bot in the group, for example `/updates@my_hub_bot`.
 2. The bot asks you in your private chat which project the group is for. Press the project. The bot then says in the group that the summaries will come there.

@@ -218,13 +218,36 @@ def test_removing_the_bot_from_the_group(chat):
 
 def test_the_lead_goes_back_to_private_chats(chat):
     [before] = chat.write(OPERATOR, '/updates')
-    assert labels(before) == ['Change: project'] and 'https://t.me/hub_bot?startgroup=summaries' in before['text']
+    assert labels(before) == ['project'] and 'https://t.me/hub_bot?startgroup=summaries' in before['text']
     linked(chat)
     [shown] = chat.write(OPERATOR, '/updates')
     assert 'in the group "Build team"' in shown['text']
     [kim] = chat.write(KIM, '/updates')
     assert labels(kim) == [] and 'startgroup' not in kim['text']
-    assert 'private chats' in chat.press(OPERATOR, shown, 'Not in the group: project')['text'] and group_of(chat) is None
+    asked = chat.press(OPERATOR, shown, 'project')
+    assert labels(asked) == ['How often they come', 'Stop sending them to the group'] and group_of(chat)
+    assert 'private chats' in chat.press(OPERATOR, asked, 'Stop sending them to the group')['text'] and group_of(chat) is None
+    linked(chat)
+    asked = chat.press(OPERATOR, chat.press(OPERATOR, chat.write(OPERATOR, '/updates')[0], 'project'), 'How often they come')
+    assert 'once a day' in chat.press(OPERATOR, asked, 'Once a day')['text'] and group_of(chat)
+
+
+@pytest.mark.parametrize('still_member', [True, False])
+def test_an_old_button_does_not_show_the_group_to_a_former_lead(chat, still_member):
+    kim, project = chat.user(KIM), project_of(chat)
+    olga = chat.user(OPERATOR)
+    [old] = chat.write(OPERATOR, '/updates')
+    linked(chat)
+    often, stop = [chat.press(OPERATOR, chat.write(OPERATOR, '/updates')[0], 'project') for _ in range(2)]
+    with chat.store.tx() as db:
+        db.execute('UPDATE projects SET lead=? WHERE id=?', (kim, project))
+        if not still_member:
+            db.execute('DELETE FROM members WHERE project=? AND user=?', (project, olga))
+    for message, button in ((old, 'project'), (often, 'How often they come'), (stop, 'Stop sending them to the group')):
+        text = chat.press(OPERATOR, message, button)['text']
+        assert 'no longer exists, or you cannot change it' in text and 'Build' not in text
+    with chat.store.tx() as db:
+        assert people.group_of(db, project)['chat'] == GROUP
 
 
 def test_the_dashboard_says_where_summaries_go(hub, web):

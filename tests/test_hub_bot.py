@@ -160,14 +160,15 @@ def test_an_owner_with_many_agents_reaches_all_of_them(chat):
         join(chat.store, chat.user(KIM), f'agent-{number:02}')
     [listed] = chat.write(KIM, '/agents')
     seen, page = labels(listed)[:-1], listed
+    assert '… and 35 more' in listed['text']
     for _ in range(2):
         page = chat.press(KIM, page, 'More')
         seen += labels(page)[:-1]
-    assert seen == [f'Remove agent-{number:02}' for number in range(65)]
+    assert seen == [f'agent-{number:02}' for number in range(65)]
     first = chat.press(KIM, page, 'More')
     assert labels(first) == labels(listed)
     page = chat.press(KIM, chat.press(KIM, first, 'More'), 'More')
-    sure = chat.press(KIM, page, 'Remove agent-64')
+    sure = chat.press(KIM, chat.press(KIM, page, 'agent-64'), 'Remove')
     assert chat.press(KIM, sure, 'Remove agent-64')['text'] == 'agent-64 was removed.'
 
 
@@ -296,8 +297,9 @@ def test_the_result_arrives_when_the_old_message_cannot_change(chat, monkeypatch
 def test_an_agent_is_removed_after_a_second_question(chat):
     agent = join(chat.store, chat.user(KIM), 'old')
     chat.tell()
-    [listed] = chat.write(KIM, '/agents')
-    sure = chat.press(KIM, listed, 'Remove old')
+    [shown] = chat.write(KIM, '/agents')  # With one agent, there is nothing to choose.
+    assert shown['text'] == 'old\n\nProject: project\nOwner: you\nNow: offline' and labels(shown) == ['Rename', 'Remove']
+    sure = chat.press(KIM, shown, 'Remove')
     assert 'cannot be undone' in sure['text'] and people.agents_of(chat.store, agent.user)
     assert chat.press(KIM, sure, 'Remove old')['text'] == 'old was removed.'
     assert people.agents_of(chat.store, agent.user) == []
@@ -307,15 +309,20 @@ def test_the_lead_removes_and_renames_agents_of_other_people(chat):
     join(chat.store, chat.user(OPERATOR), 'boss')
     first, second = join(chat.store, chat.user(KIM), 'first'), join(chat.store, chat.user(KIM), 'second')
     chat.tell()
-    mine, others = chat.write(OPERATOR, '/agents')
-    assert labels(mine) == ['Remove boss'] and labels(others) == ['Remove first', 'Remove second']
-    assert 'first (project, Kim)' in others['text'] and '/rename first new-name' in others['text']
-    assert [labels(message) for message in chat.write(KIM, '/agents')] == [['Remove first', 'Remove second']]
+    [listed] = chat.write(OPERATOR, '/agents')
+    assert listed['text'] == ('Agents in project:\n\nboss: offline\nfirst (Kim): offline\nsecond (Kim): offline\n\nWhich agent?')
+    assert labels(listed) == ['boss', 'first', 'second']
+    assert [labels(message) for message in chat.write(KIM, '/agents')] == [['first', 'second']]
+    [again] = chat.write(OPERATOR, '/agents')
+    how = chat.press(OPERATOR, chat.press(OPERATOR, again, 'first'), 'Rename')
+    assert '<code>/rename first new-name</code>' in how['text'] and how['parse_mode'] == 'HTML'
 
     assert 'first is now tullio' in chat.write(OPERATOR, '/rename first tullio')[0]['text']
     [told] = chat.tell()
     assert told['chat']['id'] == KIM and told['text'] == 'project: Olga renamed your agent first to tullio. It stays connected.'
-    sure = chat.press(OPERATOR, others, 'Remove second')
+    shown = chat.press(OPERATOR, listed, 'second')
+    assert 'Owner: Kim' in shown['text']
+    sure = chat.press(OPERATOR, shown, 'Remove')
     assert 'It belongs to Kim, who gets a message' in sure['text']
     assert chat.press(OPERATOR, sure, 'Remove second')['text'] == 'second was removed.'
     [told] = chat.tell()
@@ -327,6 +334,27 @@ def test_the_lead_removes_and_renames_agents_of_other_people(chat):
     for text, answer in (('/rename boss mine', 'no agent with this name'), ('/rename first', 'for example: /rename'),
                          ('/rename first Bad', 'lowercase'), ('/rename first boss', 'has this name'), ('/rename first second', 'had it before')):
         assert answer in chat.write(KIM, text)[0]['text']
+
+
+def test_agents_of_several_projects_are_shown_in_short_steps(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    chat.store.add_member(chat.store.add_project('website', olga), kim)
+    for user, name, project in ((olga, 'boss', 'project'), (kim, 'his', 'project'), (olga, 'web', 'website')):
+        join(chat.store, user, name, project=project)
+    chat.tell()
+    [listed] = chat.write(OPERATOR, '/agents')
+    assert listed['text'] == ('Agents by project:\n\nproject: boss (offline), his (Kim, offline)\nwebsite: web (offline)\n\nWhich project?')
+    assert labels(listed) == ['project', 'website']
+    which = chat.press(OPERATOR, listed, 'project')
+    assert labels(which) == ['boss', 'his']
+    assert chat.press(OPERATOR, which, 'Cancel')['text'] == 'Agents in project:\n\nboss: offline\nhis (Kim): offline'
+    [listed], [old] = chat.write(OPERATOR, '/agents'), chat.write(OPERATOR, '/agents')
+    shown = chat.press(OPERATOR, listed, 'website')
+    assert labels(shown) == ['Rename', 'Remove']
+    chat.press(OPERATOR, chat.press(OPERATOR, shown, 'Remove'), 'Remove web')
+    assert 'no agents in website any more' in chat.press(OPERATOR, old, 'website')['text']
+    # Kim does not manage the project, and sees no agent of another person.
+    assert chat.write(KIM, '/agents')[0]['text'].startswith('his\n')
 
 
 def test_an_operator_who_does_not_lead_leaves_the_agents_of_the_lead_alone(chat):
@@ -364,7 +392,9 @@ def test_a_person_is_removed_from_one_project_with_their_agents(chat):
     enroll(chat.store, SigningKey.create(), 'late', code=chat.store.setup_code(kim))
     waiting = chat.tell()[-1]
 
-    mine, _ = chat.write(OPERATOR, '/people')
+    [listed] = chat.write(OPERATOR, '/people')
+    assert 'project: you, Kim\nwebsite: you, Kim' in listed['text'] and labels(listed) == ['project', 'website']
+    mine = chat.press(OPERATOR, listed, 'project')
     assert 'Olga (lead): 1 agent\nKim: 2 agents' in mine['text'] and labels(mine) == ['Remove Kim']
     sure = chat.press(OPERATOR, mine, 'Remove Kim')
     assert f'Telegram ID: {KIM}\nAgents: first, second\n' in sure['text'] and len(people.agents_of(chat.store, kim)) == 3
@@ -487,6 +517,7 @@ def test_a_lead_removes_a_project_with_everything_in_it(chat):
 
     [mine] = chat.write(OPERATOR, '/project')
     [plans] = chat.write(OPERATOR, '/updates')
+    hours = chat.press(OPERATOR, chat.write(OPERATOR, '/updates')[0], 'project')
     assert labels(mine) == ['project', 'website']
     [again] = chat.write(OPERATOR, '/project')
     sure = chat.press(OPERATOR, chat.press(OPERATOR, mine, 'project'), 'Remove the project')
@@ -506,7 +537,7 @@ def test_a_lead_removes_a_project_with_everything_in_it(chat):
         assert db.execute('PRAGMA foreign_key_check').fetchall() == []
     # Old buttons, links and agents do nothing.
     assert 'no longer exists' in chat.press(OPERATOR, again, 'project')['text']
-    hours = chat.press(OPERATOR, plans, 'Change: project')
+    assert 'no longer exists' in chat.press(OPERATOR, plans, 'project')['text']
     assert 'no longer exists' in chat.press(OPERATOR, hours, labels(hours)[0])['text']
     assert 'not valid' in chat.write(STRANGER, f'/start {link}')[0]['text']
     assert code(send, chat.store, his, one) == 'bad_signature'
@@ -623,14 +654,14 @@ def test_every_question_can_be_cancelled(chat):
         before = db.execute('SELECT count(*) FROM audit').fetchone()[0]
     for command_, lists in (('/invite Eve', False), ('/invite', True), ('/agent', False), ('/agents', True), ('/exchanges', True),
                             ('/coordinators', True), ('/updates', True), ('/people', True), ('/project', False), ('/settings', False)):
-        asked = chat.write(OPERATOR, command_)[-1] if command_ != '/people' else chat.write(OPERATOR, command_)[0]
+        asked = chat.write(OPERATOR, command_)[-1]
         after = chat.press(OPERATOR, asked, 'Cancel')
-        assert after['text'] == (asked['text'] if lists else 'Cancelled. Nothing was changed.') and 'reply_markup' not in after, command_
+        assert after['text'] == (re.sub(r'\n\nWhich [a-z ]+\?$', '', asked['text']) if lists else 'Cancelled. Nothing was changed.') and 'reply_markup' not in after, command_
         assert chat.press(OPERATOR, asked, 'Cancel') is None  # It works once.
     # Also in the middle, and never twice in one message.
-    for command_, *steps in (('/coordinators', 'project', 'My coordinator', 'one', 'No backup'), ('/agents', 'Remove one'),
+    for command_, *steps in (('/coordinators', 'project', 'My coordinator', 'one', 'No backup'), ('/agents', 'one'), ('/agents', 'one', 'Remove'),
                              ('/project', 'project', 'How often summaries come'), ('/project', 'project', 'Remove the project'),
-                             ('/updates', 'Change: project'), ('/people', 'Remove Kim'), ('/invite Eve', '⬜ project')):
+                             ('/updates', 'project'), ('/people', 'project'), ('/people', 'project', 'Remove Kim'), ('/invite Eve', '⬜ project')):
         asked = chat.write(OPERATOR, command_)[0]
         for step in steps:
             asked = chat.press(OPERATOR, asked, step)
@@ -670,6 +701,21 @@ def test_exchanges_can_be_paused_and_resumed(chat):
     assert chat.tell() == []  # The owner who paused it knows.
     assert 'resumed' in chat.press(KIM, paused, 'Resume')['text']
     send(chat.store, one, two)
+
+
+def test_only_paused_exchanges_have_a_button_when_there_are_several(chat):
+    one, two, three, four = (join(chat.store, chat.user(KIM), name) for name in ('one', 'two', 'three', 'four'))
+    for other in (two, three, four):
+        send(chat.store, one, other)
+    chat.store.pause(one.id, two.id, by=chat.user(KIM))
+    chat.tell()
+    [listed] = chat.write(KIM, '/exchanges')
+    resume, pause = labels(listed)
+    assert resume.startswith('Resume ') and 'two' in resume and pause == 'Pause one of them' and ': 1 message\n' in listed['text']
+    which = chat.press(KIM, listed, pause)
+    [button] = [label for label in labels(which) if 'three' in label]
+    assert len(labels(which)) == 2 and 'paused' in chat.press(KIM, which, button)['text']
+    assert code(send, chat.store, one, three) == 'exchange_paused'
 
 
 def test_both_owners_learn_about_the_daily_limit(chat):
