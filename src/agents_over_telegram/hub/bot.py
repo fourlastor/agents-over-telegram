@@ -963,6 +963,9 @@ class Bot:
                           + _short(lines) + no_model + how, 'plan', buttons, 'Which project do you want to change?')]
 
     def _on_plan(self, user, _details, project):
+        # An old button must not tell a former lead which group the project has now.
+        if not any(row['id'] == project['project'] and row['lead'] for row in people.projects_of(self.store, user['id'])):
+            raise HubError('unknown_project')
         if project.get('private'):
             people.set_group(self.store, project['project'], None, by=user['id'])
             return f"The summaries of {project['name']} come to the private chats of its members again. You can remove me from the group."

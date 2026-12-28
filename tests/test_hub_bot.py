@@ -517,6 +517,7 @@ def test_a_lead_removes_a_project_with_everything_in_it(chat):
 
     [mine] = chat.write(OPERATOR, '/project')
     [plans] = chat.write(OPERATOR, '/updates')
+    hours = chat.press(OPERATOR, chat.write(OPERATOR, '/updates')[0], 'project')
     assert labels(mine) == ['project', 'website']
     [again] = chat.write(OPERATOR, '/project')
     sure = chat.press(OPERATOR, chat.press(OPERATOR, mine, 'project'), 'Remove the project')
@@ -536,7 +537,7 @@ def test_a_lead_removes_a_project_with_everything_in_it(chat):
         assert db.execute('PRAGMA foreign_key_check').fetchall() == []
     # Old buttons, links and agents do nothing.
     assert 'no longer exists' in chat.press(OPERATOR, again, 'project')['text']
-    hours = chat.press(OPERATOR, plans, 'project')
+    assert 'no longer exists' in chat.press(OPERATOR, plans, 'project')['text']
     assert 'no longer exists' in chat.press(OPERATOR, hours, labels(hours)[0])['text']
     assert 'not valid' in chat.write(STRANGER, f'/start {link}')[0]['text']
     assert code(send, chat.store, his, one) == 'bad_signature'
