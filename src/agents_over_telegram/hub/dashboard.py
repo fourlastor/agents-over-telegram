@@ -559,7 +559,7 @@ class _Visit:
             found['name'], tag('h2', 'Agents'),
             tag('ul', stops, class_='panel') if stops else tag('p', 'No agents yet.', class_='panel empty'),
             tag('h2', 'Exchanges in the last 24 hours'),
-            tag('p', 'Pause stops an exchange at once. To resume it, write /exchanges to ', self.bot, ' in Telegram.',
+            tag('p', 'When you pause an exchange, the hub refuses new messages between the two agents. To resume it, write /exchanges to ', self.bot, ' in Telegram.',
                 class_='soft before') if can_pause else None,
             self._notice(are_paused(*sorted((self.known[agent] for agent in both.split('|')), key=lambda agent: agent['name'])), '.')
             if both in paused and self.query.get('done') == 'paused' else None,
@@ -852,13 +852,13 @@ class _Visit:
             me = person['id'] == self.user['id']
             rows.append(tag('li', tag('div', tag('b', person['name'], ' (you)' if me else None), tag('div', ', '.join(
                 project['name'] + (' (lead)' if project['lead'] else '') for project in person['projects']), class_='soft small')),
-                None if me else link(f"{ROOT}/people/{person['id']}", 'Change', class_='button', aria_label=f"Change {person['name']}"),
+                None if me else link(f"{ROOT}/people/{person['id']}", 'Change access', class_='button', aria_label=f"Change access of {person['name']}"),
                 class_='person', data_key=person['id']))
         for one in people.opened_invitations(self.store, by=self.user['id']):
             waiting.append(tag('li', tag('div', tag('b', one['name']), tag('div', one['project'], class_='soft small'),
                                          tag('p', one['account'], class_='text small'),
                                          tag('p', 'To confirm this account, write /invite to ', self.bot, ' in Telegram. ',
-                                             left(one['expires'], self.now), ' left.', class_='small')),
+                                             left(one['expires'], self.now), ' left. If you refuse it, the invitation ends.', class_='small')),
                                self.form('/invitation-refuse', 'Refuse', {'invitation': one['hash']}, name=f"Refuse {one['name']}"),
                                class_='person', data_key=one['hash']))
         for one in people.open_invitations(self.store, self.user['id']):
@@ -963,7 +963,7 @@ class _Visit:
                 if self.runs_hub else None]
             if self.bot_name else None,
             tag('h2', 'Summaries'), self._plan(project), self._where(project),
-            [tag('h2', 'Remove this project'), tag('p', 'This also removes its agents and messages.'),
+            [tag('h2', 'Remove this project'), tag('p', 'This also removes all its agents and messages.'),
              tag('div', link(f'{ROOT}/project/{project}/remove', f"Remove {found['name']}", class_='button'), class_='actions')] if lead else
             tag('p', 'Only the lead can remove this project.', class_='note'), project=found, tab='Manage')
 

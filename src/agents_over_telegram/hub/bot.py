@@ -83,6 +83,7 @@ class Screen:
     cancel: str | None = 'Cancelled. Nothing was changed.'
     start: int = 0  # The first button to show.
     always: int = 0  # So many buttons at the end are on every page.
+    back: str = 'Cancel'  # The label of that button. It is Close when there is nothing to cancel.
 
 
 # --- The token ----------------------------------------------------------------
@@ -306,6 +307,9 @@ class Bot:
             if name == 'start':
                 self.show(chat, 'This bot is private. To use it, open the invitation link from the operator of the hub.')
             return  # Strangers get no other answer.
+        if name in FOR_OPERATORS and not user['operator']:
+            self.show(chat, 'Only an operator of this hub can use this command. /help shows what you can do.')
+            return
         action = getattr(self, f'_do_{name}', None) if name in COMMANDS else self._do_help
         try:
             for screen in action(user, rest):
@@ -323,7 +327,7 @@ class Bot:
         if screen.buttons:
             buttons, start, end = screen.buttons, screen.start, screen.start + MAX_BUTTONS
             last = len(buttons) - screen.always
-            more = {'more': {'text': screen.text, 'html': screen.html, 'always': screen.always, 'labels': [label for label, _ in buttons],
+            more = {'more': {'text': screen.text, 'html': screen.html, 'always': screen.always, 'back': screen.back, 'labels': [label for label, _ in buttons],
                              'start': end if end < last else 0}} if last > MAX_BUTTONS else {}
             question = people.ask(self.store, chat, screen.kind,
                                   {**screen.details, **more, 'cancel': screen.cancel, 'values': [value for _, value in buttons]})
@@ -331,7 +335,7 @@ class Bot:
             shown = [*shown[start:min(end, last)], *shown[last:]]
             markup = {'inline_keyboard': [[{'text': label[:64], 'callback_data': f'{question}:{number}'}]
                                           for label, number in [*shown, *([('More', 'more')] if more else []),
-                                                                *([('Cancel', 'cancel')] if screen.cancel else [])]]}
+                                                                *([(screen.back, 'cancel')] if screen.cancel else [])]]}
         mode = 'HTML' if screen.html else None
         if message_id is None:
             result = self.transport.send_message(chat, screen.text, reply_markup=markup, parse_mode=mode)
@@ -357,7 +361,7 @@ class Bot:
             if match.group(2) == 'more':
                 more = details['more']
                 screen = Screen(more['text'], kind, _without(details), list(zip(more['labels'], details['values'])), more['html'],
-                                details.get('cancel'), more['start'], more.get('always', 0))
+                                details.get('cancel'), more['start'], more.get('always', 0), more.get('back', 'Cancel'))
             elif match.group(2) == 'cancel':
                 screen = details['cancel']
             elif (number := int(match.group(2))) >= len(details['values']):
@@ -408,9 +412,10 @@ class Bot:
     def _invitation(row: dict) -> Screen:
         linked = f"\n\nThis account is already linked as {row['linked']}, and keeps this name." if row['linked'] else ''
         return Screen(f"Someone opened your invitation.\n\nInvited: {row['name']}\n{_projects(row['projects'])}\n\n"
-                      f"{row['account']}{linked}\n\nIs this the right person? Check the ID or the username, because anyone can "
-                      'choose any name. They can then read every message there, also the old ones, and add their own agents.',
-                      'invitation', {'invitation': row['hash']}, [('Confirm', True), ('Refuse', False)], cancel=None)
+                      f"{row['account']}{linked}\n\nCheck the ID or the username, because anyone can "
+                      'choose any name. If you confirm, this person can read every message there, also the old ones, and add their own '
+                      'agents. If you refuse, the invitation ends.',
+                      'invitation', {'invitation': row['hash']}, [(f"Confirm {row['linked'] or row['name']}", True), ('Refuse this account', False)], cancel=None)
 
     def _tell_invitation_opened(self, notice):
         for row in people.opened_invitations(self.store, notice['invitation']):
@@ -444,7 +449,7 @@ class Bot:
         for row in people.open_invitations(self.store, user['id']):
             lines.append(f"{row['name']}: {_listed(row['projects'], 3)}{', as an operator' if row['operator'] else ''}. The link ends in "
                          f"{left(row['expires'], self.store.clock())}")
-            buttons.append((f"Cancel: {row['name']}, {row['project']}", row['hash']))
+            buttons.append((f"Cancel invitation: {row['name']}, {row['project']}", row['hash']))
         return _overview(('Nobody has opened these invitations yet:\n\n' + _short(lines) if lines else 'No invitation is open.')
                          + '\n\nTo invite a person, write the name after the command, for example: /invite Kim', 'sent', buttons)
 
@@ -752,7 +757,8 @@ class Bot:
             self.store.resume(first, second, by=user['id'])
             return f"{value['names']}: resumed. Waiting messages are delivered now."
         self.store.pause(first, second, by=user['id'])
-        return Screen(f"{value['names']}: paused. New messages between them are refused.", 'exchange', {},
+        return Screen(f"{value['names']}: paused. New messages between them are refused. Messages that wait stay until "
+                      'you resume it, for up to 7 days after they were sent.', 'exchange', {},
                       [('Resume', {**value, 'resume': True})], cancel=None)
 
     def _on_stuck(self, user, details, value):
@@ -954,8 +960,8 @@ class Bot:
                 private = private or not group
         if not lines:
             return ['You are not in a project yet.']
-        no_model = (f'\n\nNo summaries come yet for {_listed(waiting, 5)}: the operator has not chosen an AI model yet. /settings does '
-                    'that.') if waiting else ''
+        no_model = (f'\n\nNo summaries come yet for {_listed(waiting, 5)}: there is no AI model yet. '
+                    + ('Choose one with /settings.' if user['operator'] else 'The operator of the hub must choose one.')) if waiting else ''
         how = ('\n\nTo send the summaries of a project to a Telegram group, add me to the group: '
                f'https://t.me/{self.username}?startgroup=summaries\nI then ask you here which project it is for. If I am in the group '
                f'already, write there: /updates@{self.username}') if private else ''
@@ -973,13 +979,13 @@ class Bot:
             group = people.group_of(db, project['project'])
         if group and not project.get('time'):
             return Screen(f"The summaries of {project['name']} come to the group \"{group['title']}\". What do you want to change?", 'plan', {},
-                          [('How often they come', {**project, 'time': True}), ('Stop sending them to the group', {**project, 'private': True})])
+                          [('How often they come', {**project, 'time': True}), ('Send them to private chats', {**project, 'private': True})])
         return Screen(f"How often should the summary of {project['name']} come? This applies to every member of the project.", 'hours',
                       {name: project[name] for name in ('project', 'name')}, [(_every(hours).capitalize(), hours) for hours in updates.EVERY])
 
     def _on_hours(self, user, details, hours):
         updates.change_plan(self.store, details['project'], hours=hours, by=user['id'])
-        return f"{details['name']}: {_every(hours)}."
+        return f"Summaries of {details['name']}: {_every(hours)}."
 
     # --- Dashboard ---
 
@@ -1199,7 +1205,7 @@ def _summary(found: dict, known: dict, where: str) -> str:
     """Telegram HTML."""
     content = found['content']
     parts = [f"<b>{html.escape(found['project'])}</b>: {found['messages']} new message{'' if found['messages'] == 1 else 's'} between agents"]
-    for name, title in (('done', 'Done'), ('decided', 'Decided'), ('for_owner', 'For a person')):
+    for name, title in (('done', 'Done'), ('decided', 'Decided'), ('for_owner', 'For the owners')):
         if content[name]:
             parts.append('\n'.join([f'<b>{title}</b>', *(f'• {_formatted(text)}' for text in content[name])]))
     if content['stuck']:
@@ -1235,8 +1241,8 @@ def _projects(names: list[str]) -> str:
 
 
 def _overview(text: str, kind: str, buttons: list, question: str = '', details: dict | None = None) -> Screen:
-    """A text that is useful by itself. Cancel takes only the question and its buttons away."""
-    return Screen(f'{text}\n\n{question}' if question and buttons else text, kind, details or {}, buttons, cancel=text)
+    """A text that is useful by itself. Close takes only the question and its buttons away."""
+    return Screen(f'{text}\n\n{question}' if question and buttons else text, kind, details or {}, buttons, cancel=text, back='Close')
 
 
 def _short(lines: list[str]) -> str:

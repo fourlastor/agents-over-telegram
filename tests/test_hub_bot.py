@@ -93,7 +93,7 @@ def chat(new):
     """An operator with the project "project", and Kim as a second person."""
     new.write(OPERATOR, '/start ' + people.invite(new.store, 'Olga', 'project', operator=True))
     [asked] = new.opened(KIM, 'Kim')
-    new.press(OPERATOR, asked, 'Confirm')
+    new.press(OPERATOR, asked, 'Confirm Kim')
     new.tell()
     return new
 
@@ -113,7 +113,7 @@ def test_the_first_operator_and_an_invited_person(new):
     assert people.linked_user(new.store, KIM) is None and new.write(KIM, '/agent') == []
     [used] = new.write(STRANGER, f'/start {link}')
     assert 'not valid' in used['text']
-    assert 'can now use the hub' in new.press(OPERATOR, asked, 'Confirm')['text']
+    assert 'can now use the hub' in new.press(OPERATOR, asked, 'Confirm Kim')['text']
     [last] = new.tell()
     assert 'linked as Kim' in last['text'] and last['chat']['id'] == KIM and '/invite' not in last['text']
 
@@ -121,7 +121,7 @@ def test_the_first_operator_and_an_invited_person(new):
 def test_a_refused_person_stays_outside(new):
     new.write(OPERATOR, '/start ' + people.invite(new.store, 'Olga', 'project', operator=True))
     [asked] = new.opened(KIM, 'Kim')
-    new.press(OPERATOR, asked, 'Refuse')
+    new.press(OPERATOR, asked, 'Refuse this account')
     assert people.linked_user(new.store, KIM) is None and 'did not confirm' in new.tell()[0]['text']
 
 
@@ -136,7 +136,7 @@ def test_a_lost_message_does_not_leave_an_invited_person_stuck(chat, outcome):
     else:
         [asked] = chat.tell()
     assert 'Invited: Eve' in asked['text']
-    chat.press(OPERATOR, asked, 'Confirm')
+    chat.press(OPERATOR, asked, 'Confirm Eve')
     assert people.linked_user(chat.store, STRANGER)['name'] == 'Eve'
 
 
@@ -146,13 +146,13 @@ def test_the_operator_has_a_day_after_the_link_was_opened(chat):
     chat.write(STRANGER, f'/start {link}')
     [asked] = chat.tell()
     chat.clock.now += 86000
-    assert 'Eve can now' in chat.press(OPERATOR, asked, 'Confirm')['text']
+    assert 'Eve can now' in chat.press(OPERATOR, asked, 'Confirm Eve')['text']
 
 
 def test_an_account_that_is_already_linked_keeps_its_name(chat):
     [asked] = chat.opened(KIM, 'Somebody')
     assert 'already linked as Kim' in asked['text']
-    assert 'Kim can now' in chat.press(OPERATOR, asked, 'Confirm')['text']
+    assert 'Kim can now' in chat.press(OPERATOR, asked, 'Confirm Kim')['text']
 
 
 def test_an_owner_with_many_agents_reaches_all_of_them(chat):
@@ -180,7 +180,7 @@ def test_an_invitation_ends_after_a_day_and_needs_an_operator(new):
 
 
 def test_only_an_operator_can_invite(chat):
-    assert chat.write(KIM, '/invite Eve')[0]['text'] == 'You may not do this.'
+    assert chat.write(KIM, '/invite Eve')[0]['text'] == 'Only an operator of this hub can use this command. /help shows what you can do.'
     assert code(people.invite, chat.store, 'Eve', 'project', by=chat.user(KIM)) == 'not_allowed'
     assert code(people.invite, chat.store, 'Eve', 'project', operator=True, by=chat.user(OPERATOR)) == 'not_allowed'
 
@@ -347,7 +347,7 @@ def test_agents_of_several_projects_are_shown_in_short_steps(chat):
     assert labels(listed) == ['project', 'website']
     which = chat.press(OPERATOR, listed, 'project')
     assert labels(which) == ['boss', 'his']
-    assert chat.press(OPERATOR, which, 'Cancel')['text'] == 'Agents in project:\n\nboss: offline\nhis (Kim): offline'
+    assert chat.press(OPERATOR, which, 'Close')['text'] == 'Agents in project:\n\nboss: offline\nhis (Kim): offline'
     [listed], [old] = chat.write(OPERATOR, '/agents'), chat.write(OPERATOR, '/agents')
     shown = chat.press(OPERATOR, listed, 'website')
     assert labels(shown) == ['Rename', 'Remove']
@@ -371,12 +371,12 @@ def test_an_operator_creates_a_project_and_invites_someone_who_is_already_linked
     assert 'lowercase' in chat.write(OPERATOR, '/project My Site')[0]['text']
     assert 'already has a project' in chat.write(OPERATOR, '/project project')[0]['text']
     assert 'you lead it' in chat.write(OPERATOR, '/project website')[0]['text']
-    assert chat.write(KIM, '/project mine')[0]['text'] == chat.write(KIM, '/people')[0]['text'] == 'You may not do this.'
+    assert chat.write(KIM, '/project mine')[0]['text'] == chat.write(KIM, '/people')[0]['text'] == 'Only an operator of this hub can use this command. /help shows what you can do.'
     assert [row['name'] for row in people.projects_of(chat.store, chat.user(KIM))] == ['project']
     [which] = chat.write(OPERATOR, '/invite Kim')
     link = re.search(r'start=(\S+)', chat.invite(which, 'website')['text']).group(1)
     chat.write(KIM, f'/start {link}')
-    chat.press(OPERATOR, chat.tell()[0], 'Confirm')
+    chat.press(OPERATOR, chat.tell()[0], 'Confirm Kim')
     assert [row['name'] for row in people.projects_of(chat.store, chat.user(KIM))] == ['project', 'website']
 
 
@@ -460,7 +460,7 @@ def test_an_operator_who_left_a_project_cannot_invite_to_it(chat):
     chat.tell()
     assert 'may not' in chat.press(KIM, which, '⬜ project')['text']
     [old] = [message for message in asked if message['chat']['id'] == KIM]
-    assert 'may not' in chat.press(KIM, old, 'Confirm')['text']
+    assert 'may not' in chat.press(KIM, old, 'Confirm Eve')['text']
     assert 'Eve' not in str(chat.write(KIM, '/invite')) and 'Eve' in str(chat.write(OPERATOR, '/invite'))
     assert [message['chat']['id'] for message in chat.opened(44, 'Zoe')] == [OPERATOR]
 
@@ -569,7 +569,7 @@ def test_one_invitation_for_several_projects(chat):
     chat.store.remove_project(next(row['id'] for row in people.projects_of(chat.store, olga) if row['name'] == 'app'), by=olga)
     [asked] = chat.tell()
     assert 'Projects: project, website\n' in asked['text']
-    chat.press(OPERATOR, asked, 'Confirm')
+    chat.press(OPERATOR, asked, 'Confirm Eve')
     assert [row['name'] for row in people.projects_of(chat.store, chat.user(STRANGER))] == ['project', 'website']
     assert 'Projects: project, website.' in chat.tell()[0]['text']
 
@@ -632,15 +632,15 @@ def test_open_invitations_are_listed_and_cancelled(chat):
     link, other = people.invite(chat.store, 'Eve', 'project'), people.invite(chat.store, 'Zoe', 'project')
     chat.clock.now += 3600
     [listed] = chat.write(OPERATOR, '/invite')
-    assert 'Eve: project. The link ends in 23 hours' in listed['text'] and labels(listed) == ['Cancel: Eve, project', 'Cancel: Zoe, project']
-    assert 'Eve was cancelled' in chat.press(OPERATOR, listed, 'Cancel: Eve, project')['text']
+    assert 'Eve: project. The link ends in 23 hours' in listed['text'] and labels(listed) == ['Cancel invitation: Eve, project', 'Cancel invitation: Zoe, project']
+    assert 'Eve was cancelled' in chat.press(OPERATOR, listed, 'Cancel invitation: Eve, project')['text']
     assert 'not valid' in chat.write(STRANGER, f'/start {link}')[0]['text']
     [listed] = chat.write(OPERATOR, '/invite')
-    assert labels(listed) == ['Cancel: Zoe, project']
+    assert labels(listed) == ['Cancel invitation: Zoe, project']
     chat.write(STRANGER, f'/start {other}')  # Somebody is faster.
-    assert 'Somebody opened this link' in chat.press(OPERATOR, listed, 'Cancel: Zoe, project')['text']
+    assert 'Somebody opened this link' in chat.press(OPERATOR, listed, 'Cancel invitation: Zoe, project')['text']
     [asked, listed] = chat.write(OPERATOR, '/invite')
-    assert labels(asked) == ['Confirm', 'Refuse'] and labels(listed) == []
+    assert labels(asked) == ['Confirm Zoe', 'Refuse this account'] and 'If you refuse, the invitation ends.' in asked['text'] and labels(listed) == []
 
 
 def test_every_question_can_be_cancelled(chat):
@@ -655,9 +655,10 @@ def test_every_question_can_be_cancelled(chat):
     for command_, lists in (('/invite Eve', False), ('/invite', True), ('/agent', False), ('/agents', True), ('/exchanges', True),
                             ('/coordinators', True), ('/updates', True), ('/people', True), ('/project', False), ('/settings', False)):
         asked = chat.write(OPERATOR, command_)[-1]
-        after = chat.press(OPERATOR, asked, 'Cancel')
+        button = 'Close' if lists else 'Cancel'  # A list has nothing to cancel.
+        after = chat.press(OPERATOR, asked, button)
         assert after['text'] == (re.sub(r'\n\nWhich [a-z ]+\?$', '', asked['text']) if lists else 'Cancelled. Nothing was changed.') and 'reply_markup' not in after, command_
-        assert chat.press(OPERATOR, asked, 'Cancel') is None  # It works once.
+        assert chat.press(OPERATOR, asked, button) is None  # It works once.
     # Also in the middle, and never twice in one message.
     for command_, *steps in (('/coordinators', 'project', 'My coordinator', 'one', 'No backup'), ('/agents', 'one'), ('/agents', 'one', 'Remove'),
                              ('/project', 'project', 'How often summaries come'), ('/project', 'project', 'Remove the project'),
@@ -665,7 +666,8 @@ def test_every_question_can_be_cancelled(chat):
         asked = chat.write(OPERATOR, command_)[0]
         for step in steps:
             asked = chat.press(OPERATOR, asked, step)
-        assert 'reply_markup' not in chat.press(OPERATOR, asked, 'Cancel')
+        [button] = {'Cancel', 'Close'} & {row[0]['text'] for row in asked['reply_markup']['inline_keyboard']}
+        assert 'reply_markup' not in chat.press(OPERATOR, asked, button)
     with chat.store.tx() as db:
         assert db.execute('SELECT count(*) FROM audit').fetchone()[0] == before
 
@@ -675,7 +677,7 @@ def test_a_waiting_invitation_ends_with_the_removal(chat):
     project = people.projects_of(chat.store, olga)[0]['id']
     [asked] = chat.opened(KIM, 'Kim')
     chat.store.remove_member(project, kim, by=olga)
-    assert 'already over' in chat.press(OPERATOR, asked, 'Confirm')['text']
+    assert 'already over' in chat.press(OPERATOR, asked, 'Confirm Kim')['text']
     assert people.projects_of(chat.store, kim) == []
 
 
@@ -891,3 +893,27 @@ command.run(SimpleNamespace(action='serve', directory=Path(sys.argv[1]), port=in
     finally:
         first.kill()
         first.wait()
+
+
+def test_a_long_list_keeps_its_close_button_on_every_page(chat):
+    for number in range(35):
+        join(chat.store, chat.user(KIM), f'agent-{number:02}')
+    [first] = chat.write(KIM, '/agents')
+    second = chat.press(KIM, first, 'More')
+    for shown in (first, second):
+        assert shown['reply_markup']['inline_keyboard'][-1][0]['text'] == 'Close'
+
+
+def test_updates_tells_each_person_who_can_choose_the_model(chat):
+    assert 'Choose one with /settings.' in chat.write(OPERATOR, '/updates')[0]['text']
+    [told] = chat.write(KIM, '/updates')
+    assert 'The operator of the hub must choose one.' in told['text'] and '/settings' not in told['text']
+
+
+def test_a_pause_says_what_happens_to_waiting_messages(chat):
+    olga = chat.user(OPERATOR)
+    one, two = join(chat.store, olga, 'one'), join(chat.store, olga, 'two')
+    send(chat.store, one, two)
+    [asked] = chat.write(OPERATOR, '/exchanges')
+    paused = chat.press(OPERATOR, asked, labels(asked)[0])
+    assert 'New messages between them are refused' in paused['text'] and 'up to 7 days' in paused['text']
