@@ -126,7 +126,7 @@ def test_only_an_exchange_that_is_stuck_also_comes_in_private(busy):
     messages = dict(told(busy))
     # The operator only hears that Kim paused the exchange.
     assert set(messages) == {GROUP, OPERATOR} and 'paused' in messages[OPERATOR]['text']
-    assert 'k1 needs a key' not in messages[OPERATOR]['text'] and '<b>For a person</b>\n• k1 needs a key.' in messages[GROUP]['text']
+    assert 'k1 needs a key' not in messages[OPERATOR]['text'] and '<b>For the owners</b>\n• k1 needs a key.' in messages[GROUP]['text']
 
 
 def test_a_lost_group_gives_the_whole_summary_to_the_people(busy):
@@ -225,8 +225,8 @@ def test_the_lead_goes_back_to_private_chats(chat):
     [kim] = chat.write(KIM, '/updates')
     assert labels(kim) == [] and 'startgroup' not in kim['text']
     asked = chat.press(OPERATOR, shown, 'project')
-    assert labels(asked) == ['How often they come', 'Stop sending them to the group'] and group_of(chat)
-    assert 'private chats' in chat.press(OPERATOR, asked, 'Stop sending them to the group')['text'] and group_of(chat) is None
+    assert labels(asked) == ['How often they come', 'Send them to private chats'] and group_of(chat)
+    assert 'private chats' in chat.press(OPERATOR, asked, 'Send them to private chats')['text'] and group_of(chat) is None
     linked(chat)
     asked = chat.press(OPERATOR, chat.press(OPERATOR, chat.write(OPERATOR, '/updates')[0], 'project'), 'How often they come')
     assert 'once a day' in chat.press(OPERATOR, asked, 'Once a day')['text'] and group_of(chat)
@@ -243,7 +243,7 @@ def test_an_old_button_does_not_show_the_group_to_a_former_lead(chat, still_memb
         db.execute('UPDATE projects SET lead=? WHERE id=?', (kim, project))
         if not still_member:
             db.execute('DELETE FROM members WHERE project=? AND user=?', (project, olga))
-    for message, button in ((old, 'project'), (often, 'How often they come'), (stop, 'Stop sending them to the group')):
+    for message, button in ((old, 'project'), (often, 'How often they come'), (stop, 'Send them to private chats')):
         text = chat.press(OPERATOR, message, button)['text']
         assert 'no longer exists, or you cannot change it' in text and 'Build' not in text
     with chat.store.tx() as db:

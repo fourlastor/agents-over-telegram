@@ -546,7 +546,7 @@ def test_an_exchange_with_a_removed_agent_has_no_pause_button(web, coordinators)
     assert browser.post('/dashboard/remove', token=browser.token(), agent=hub.a2.id).status == 303
     shown = browser.get(project)
     assert f'id="{dashboard.row_of((hub.a1.id, hub.a2.id))}"' in shown and 'between a1 and a2' in shown
-    assert '>Pause<' not in shown and 'Pause stops an exchange' not in shown
+    assert '>Pause<' not in shown and 'When you pause an exchange' not in shown
 
 
 # Requests from other pages
