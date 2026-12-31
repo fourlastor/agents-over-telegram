@@ -461,7 +461,7 @@ def test_the_summary_in_telegram_and_its_pause_button(busy):
     assert [message['chat']['id'] for message in told] == [OPERATOR, KIM]
     text = told[1]['text']
     assert text.startswith('<b>project</b>: 1 new message between agents') and '<b>Done</b>\n• o1 finished the build.' in text
-    assert '<b>For a person</b>\n• k1 needs a key.' in text and 'Decided' not in text and 'can be wrong' in text
+    assert '<b>For the owners</b>\n• k1 needs a key.' in text and 'Decided' not in text and 'can be wrong' in text
     [label] = labels(told[1])
     assert label in ('Pause o1 and k1', 'Pause k1 and o1')
     after = busy.press(KIM, told[1], label)
@@ -538,7 +538,7 @@ def test_the_lead_chooses_how_often(busy):
     [answer] = busy.write(KIM, '/updates')
     assert 'project: every hour' in answer['text'] and labels(answer) == []
     [answer] = busy.write(OPERATOR, '/updates')
-    asked = busy.press(OPERATOR, answer, 'Change: project')
+    asked = busy.press(OPERATOR, answer, 'project')
     assert labels(asked) == ['Every hour', 'Every 3 hours', 'Once a day', 'Never']
     assert 'never' in busy.press(OPERATOR, asked, 'Never')['text']
     later(busy, busy.watcher, 2 * HOUR)

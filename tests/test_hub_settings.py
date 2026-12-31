@@ -320,7 +320,7 @@ def test_the_model_is_tested_and_then_saved(operator, hub):
 
 def test_settings_in_the_bot(chat, release):
     chat.bot.chooser.model = FakeModel()
-    assert chat.write(KIM, '/settings')[0]['text'] == 'You may not do this.'
+    assert chat.write(KIM, '/settings')[0]['text'] == 'Only an operator of this hub can use this command. /help shows what you can do.'
     chat.bot.chooser.models = lambda: ['google/small', 'zai/glm']
     chat.bot.chooser._program = lambda project='': (sys.executable, None)
     [settings] = chat.write(OPERATOR, '/settings')

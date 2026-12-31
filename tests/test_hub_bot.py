@@ -93,7 +93,7 @@ def chat(new):
     """An operator with the project "project", and Kim as a second person."""
     new.write(OPERATOR, '/start ' + people.invite(new.store, 'Olga', 'project', operator=True))
     [asked] = new.opened(KIM, 'Kim')
-    new.press(OPERATOR, asked, 'Confirm')
+    new.press(OPERATOR, asked, 'Confirm Kim')
     new.tell()
     return new
 
@@ -113,7 +113,7 @@ def test_the_first_operator_and_an_invited_person(new):
     assert people.linked_user(new.store, KIM) is None and new.write(KIM, '/agent') == []
     [used] = new.write(STRANGER, f'/start {link}')
     assert 'not valid' in used['text']
-    assert 'can now use the hub' in new.press(OPERATOR, asked, 'Confirm')['text']
+    assert 'can now use the hub' in new.press(OPERATOR, asked, 'Confirm Kim')['text']
     [last] = new.tell()
     assert 'linked as Kim' in last['text'] and last['chat']['id'] == KIM and '/invite' not in last['text']
 
@@ -121,7 +121,7 @@ def test_the_first_operator_and_an_invited_person(new):
 def test_a_refused_person_stays_outside(new):
     new.write(OPERATOR, '/start ' + people.invite(new.store, 'Olga', 'project', operator=True))
     [asked] = new.opened(KIM, 'Kim')
-    new.press(OPERATOR, asked, 'Refuse')
+    new.press(OPERATOR, asked, 'Refuse this account')
     assert people.linked_user(new.store, KIM) is None and 'did not confirm' in new.tell()[0]['text']
 
 
@@ -136,7 +136,7 @@ def test_a_lost_message_does_not_leave_an_invited_person_stuck(chat, outcome):
     else:
         [asked] = chat.tell()
     assert 'Invited: Eve' in asked['text']
-    chat.press(OPERATOR, asked, 'Confirm')
+    chat.press(OPERATOR, asked, 'Confirm Eve')
     assert people.linked_user(chat.store, STRANGER)['name'] == 'Eve'
 
 
@@ -146,13 +146,13 @@ def test_the_operator_has_a_day_after_the_link_was_opened(chat):
     chat.write(STRANGER, f'/start {link}')
     [asked] = chat.tell()
     chat.clock.now += 86000
-    assert 'Eve can now' in chat.press(OPERATOR, asked, 'Confirm')['text']
+    assert 'Eve can now' in chat.press(OPERATOR, asked, 'Confirm Eve')['text']
 
 
 def test_an_account_that_is_already_linked_keeps_its_name(chat):
     [asked] = chat.opened(KIM, 'Somebody')
     assert 'already linked as Kim' in asked['text']
-    assert 'Kim can now' in chat.press(OPERATOR, asked, 'Confirm')['text']
+    assert 'Kim can now' in chat.press(OPERATOR, asked, 'Confirm Kim')['text']
 
 
 def test_an_owner_with_many_agents_reaches_all_of_them(chat):
@@ -160,14 +160,15 @@ def test_an_owner_with_many_agents_reaches_all_of_them(chat):
         join(chat.store, chat.user(KIM), f'agent-{number:02}')
     [listed] = chat.write(KIM, '/agents')
     seen, page = labels(listed)[:-1], listed
+    assert '… and 35 more' in listed['text']
     for _ in range(2):
         page = chat.press(KIM, page, 'More')
         seen += labels(page)[:-1]
-    assert seen == [f'Remove agent-{number:02}' for number in range(65)]
+    assert seen == [f'agent-{number:02}' for number in range(65)]
     first = chat.press(KIM, page, 'More')
     assert labels(first) == labels(listed)
     page = chat.press(KIM, chat.press(KIM, first, 'More'), 'More')
-    sure = chat.press(KIM, page, 'Remove agent-64')
+    sure = chat.press(KIM, chat.press(KIM, page, 'agent-64'), 'Remove')
     assert chat.press(KIM, sure, 'Remove agent-64')['text'] == 'agent-64 was removed.'
 
 
@@ -179,7 +180,7 @@ def test_an_invitation_ends_after_a_day_and_needs_an_operator(new):
 
 
 def test_only_an_operator_can_invite(chat):
-    assert chat.write(KIM, '/invite Eve')[0]['text'] == 'You may not do this.'
+    assert chat.write(KIM, '/invite Eve')[0]['text'] == 'Only an operator of this hub can use this command. /help shows what you can do.'
     assert code(people.invite, chat.store, 'Eve', 'project', by=chat.user(KIM)) == 'not_allowed'
     assert code(people.invite, chat.store, 'Eve', 'project', operator=True, by=chat.user(OPERATOR)) == 'not_allowed'
 
@@ -296,8 +297,9 @@ def test_the_result_arrives_when_the_old_message_cannot_change(chat, monkeypatch
 def test_an_agent_is_removed_after_a_second_question(chat):
     agent = join(chat.store, chat.user(KIM), 'old')
     chat.tell()
-    [listed] = chat.write(KIM, '/agents')
-    sure = chat.press(KIM, listed, 'Remove old')
+    [shown] = chat.write(KIM, '/agents')  # With one agent, there is nothing to choose.
+    assert shown['text'] == 'old\n\nProject: project\nOwner: you\nNow: offline' and labels(shown) == ['Rename', 'Remove']
+    sure = chat.press(KIM, shown, 'Remove')
     assert 'cannot be undone' in sure['text'] and people.agents_of(chat.store, agent.user)
     assert chat.press(KIM, sure, 'Remove old')['text'] == 'old was removed.'
     assert people.agents_of(chat.store, agent.user) == []
@@ -307,15 +309,20 @@ def test_the_lead_removes_and_renames_agents_of_other_people(chat):
     join(chat.store, chat.user(OPERATOR), 'boss')
     first, second = join(chat.store, chat.user(KIM), 'first'), join(chat.store, chat.user(KIM), 'second')
     chat.tell()
-    mine, others = chat.write(OPERATOR, '/agents')
-    assert labels(mine) == ['Remove boss'] and labels(others) == ['Remove first', 'Remove second']
-    assert 'first (project, Kim)' in others['text'] and '/rename first new-name' in others['text']
-    assert [labels(message) for message in chat.write(KIM, '/agents')] == [['Remove first', 'Remove second']]
+    [listed] = chat.write(OPERATOR, '/agents')
+    assert listed['text'] == ('Agents in project:\n\nboss: offline\nfirst (Kim): offline\nsecond (Kim): offline\n\nWhich agent?')
+    assert labels(listed) == ['boss', 'first', 'second']
+    assert [labels(message) for message in chat.write(KIM, '/agents')] == [['first', 'second']]
+    [again] = chat.write(OPERATOR, '/agents')
+    how = chat.press(OPERATOR, chat.press(OPERATOR, again, 'first'), 'Rename')
+    assert '<code>/rename first new-name</code>' in how['text'] and how['parse_mode'] == 'HTML'
 
     assert 'first is now tullio' in chat.write(OPERATOR, '/rename first tullio')[0]['text']
     [told] = chat.tell()
     assert told['chat']['id'] == KIM and told['text'] == 'project: Olga renamed your agent first to tullio. It stays connected.'
-    sure = chat.press(OPERATOR, others, 'Remove second')
+    shown = chat.press(OPERATOR, listed, 'second')
+    assert 'Owner: Kim' in shown['text']
+    sure = chat.press(OPERATOR, shown, 'Remove')
     assert 'It belongs to Kim, who gets a message' in sure['text']
     assert chat.press(OPERATOR, sure, 'Remove second')['text'] == 'second was removed.'
     [told] = chat.tell()
@@ -327,6 +334,27 @@ def test_the_lead_removes_and_renames_agents_of_other_people(chat):
     for text, answer in (('/rename boss mine', 'no agent with this name'), ('/rename first', 'for example: /rename'),
                          ('/rename first Bad', 'lowercase'), ('/rename first boss', 'has this name'), ('/rename first second', 'had it before')):
         assert answer in chat.write(KIM, text)[0]['text']
+
+
+def test_agents_of_several_projects_are_shown_in_short_steps(chat):
+    kim, olga = chat.user(KIM), chat.user(OPERATOR)
+    chat.store.add_member(chat.store.add_project('website', olga), kim)
+    for user, name, project in ((olga, 'boss', 'project'), (kim, 'his', 'project'), (olga, 'web', 'website')):
+        join(chat.store, user, name, project=project)
+    chat.tell()
+    [listed] = chat.write(OPERATOR, '/agents')
+    assert listed['text'] == ('Agents by project:\n\nproject: boss (offline), his (Kim, offline)\nwebsite: web (offline)\n\nWhich project?')
+    assert labels(listed) == ['project', 'website']
+    which = chat.press(OPERATOR, listed, 'project')
+    assert labels(which) == ['boss', 'his']
+    assert chat.press(OPERATOR, which, 'Close')['text'] == 'Agents in project:\n\nboss: offline\nhis (Kim): offline'
+    [listed], [old] = chat.write(OPERATOR, '/agents'), chat.write(OPERATOR, '/agents')
+    shown = chat.press(OPERATOR, listed, 'website')
+    assert labels(shown) == ['Rename', 'Remove']
+    chat.press(OPERATOR, chat.press(OPERATOR, shown, 'Remove'), 'Remove web')
+    assert 'no agents in website any more' in chat.press(OPERATOR, old, 'website')['text']
+    # Kim does not manage the project, and sees no agent of another person.
+    assert chat.write(KIM, '/agents')[0]['text'].startswith('his\n')
 
 
 def test_an_operator_who_does_not_lead_leaves_the_agents_of_the_lead_alone(chat):
@@ -343,12 +371,12 @@ def test_an_operator_creates_a_project_and_invites_someone_who_is_already_linked
     assert 'lowercase' in chat.write(OPERATOR, '/project My Site')[0]['text']
     assert 'already has a project' in chat.write(OPERATOR, '/project project')[0]['text']
     assert 'you lead it' in chat.write(OPERATOR, '/project website')[0]['text']
-    assert chat.write(KIM, '/project mine')[0]['text'] == chat.write(KIM, '/people')[0]['text'] == 'You may not do this.'
+    assert chat.write(KIM, '/project mine')[0]['text'] == chat.write(KIM, '/people')[0]['text'] == 'Only an operator of this hub can use this command. /help shows what you can do.'
     assert [row['name'] for row in people.projects_of(chat.store, chat.user(KIM))] == ['project']
     [which] = chat.write(OPERATOR, '/invite Kim')
     link = re.search(r'start=(\S+)', chat.invite(which, 'website')['text']).group(1)
     chat.write(KIM, f'/start {link}')
-    chat.press(OPERATOR, chat.tell()[0], 'Confirm')
+    chat.press(OPERATOR, chat.tell()[0], 'Confirm Kim')
     assert [row['name'] for row in people.projects_of(chat.store, chat.user(KIM))] == ['project', 'website']
 
 
@@ -364,7 +392,9 @@ def test_a_person_is_removed_from_one_project_with_their_agents(chat):
     enroll(chat.store, SigningKey.create(), 'late', code=chat.store.setup_code(kim))
     waiting = chat.tell()[-1]
 
-    mine, _ = chat.write(OPERATOR, '/people')
+    [listed] = chat.write(OPERATOR, '/people')
+    assert 'project: you, Kim\nwebsite: you, Kim' in listed['text'] and labels(listed) == ['project', 'website']
+    mine = chat.press(OPERATOR, listed, 'project')
     assert 'Olga (lead): 1 agent\nKim: 2 agents' in mine['text'] and labels(mine) == ['Remove Kim']
     sure = chat.press(OPERATOR, mine, 'Remove Kim')
     assert f'Telegram ID: {KIM}\nAgents: first, second\n' in sure['text'] and len(people.agents_of(chat.store, kim)) == 3
@@ -430,7 +460,7 @@ def test_an_operator_who_left_a_project_cannot_invite_to_it(chat):
     chat.tell()
     assert 'may not' in chat.press(KIM, which, '⬜ project')['text']
     [old] = [message for message in asked if message['chat']['id'] == KIM]
-    assert 'may not' in chat.press(KIM, old, 'Confirm')['text']
+    assert 'may not' in chat.press(KIM, old, 'Confirm Eve')['text']
     assert 'Eve' not in str(chat.write(KIM, '/invite')) and 'Eve' in str(chat.write(OPERATOR, '/invite'))
     assert [message['chat']['id'] for message in chat.opened(44, 'Zoe')] == [OPERATOR]
 
@@ -487,6 +517,7 @@ def test_a_lead_removes_a_project_with_everything_in_it(chat):
 
     [mine] = chat.write(OPERATOR, '/project')
     [plans] = chat.write(OPERATOR, '/updates')
+    hours = chat.press(OPERATOR, chat.write(OPERATOR, '/updates')[0], 'project')
     assert labels(mine) == ['project', 'website']
     [again] = chat.write(OPERATOR, '/project')
     sure = chat.press(OPERATOR, chat.press(OPERATOR, mine, 'project'), 'Remove the project')
@@ -506,7 +537,7 @@ def test_a_lead_removes_a_project_with_everything_in_it(chat):
         assert db.execute('PRAGMA foreign_key_check').fetchall() == []
     # Old buttons, links and agents do nothing.
     assert 'no longer exists' in chat.press(OPERATOR, again, 'project')['text']
-    hours = chat.press(OPERATOR, plans, 'Change: project')
+    assert 'no longer exists' in chat.press(OPERATOR, plans, 'project')['text']
     assert 'no longer exists' in chat.press(OPERATOR, hours, labels(hours)[0])['text']
     assert 'not valid' in chat.write(STRANGER, f'/start {link}')[0]['text']
     assert code(send, chat.store, his, one) == 'bad_signature'
@@ -538,7 +569,7 @@ def test_one_invitation_for_several_projects(chat):
     chat.store.remove_project(next(row['id'] for row in people.projects_of(chat.store, olga) if row['name'] == 'app'), by=olga)
     [asked] = chat.tell()
     assert 'Projects: project, website\n' in asked['text']
-    chat.press(OPERATOR, asked, 'Confirm')
+    chat.press(OPERATOR, asked, 'Confirm Eve')
     assert [row['name'] for row in people.projects_of(chat.store, chat.user(STRANGER))] == ['project', 'website']
     assert 'Projects: project, website.' in chat.tell()[0]['text']
 
@@ -601,15 +632,15 @@ def test_open_invitations_are_listed_and_cancelled(chat):
     link, other = people.invite(chat.store, 'Eve', 'project'), people.invite(chat.store, 'Zoe', 'project')
     chat.clock.now += 3600
     [listed] = chat.write(OPERATOR, '/invite')
-    assert 'Eve: project. The link ends in 23 hours' in listed['text'] and labels(listed) == ['Cancel: Eve, project', 'Cancel: Zoe, project']
-    assert 'Eve was cancelled' in chat.press(OPERATOR, listed, 'Cancel: Eve, project')['text']
+    assert 'Eve: project. The link ends in 23 hours' in listed['text'] and labels(listed) == ['Cancel invitation: Eve, project', 'Cancel invitation: Zoe, project']
+    assert 'Eve was cancelled' in chat.press(OPERATOR, listed, 'Cancel invitation: Eve, project')['text']
     assert 'not valid' in chat.write(STRANGER, f'/start {link}')[0]['text']
     [listed] = chat.write(OPERATOR, '/invite')
-    assert labels(listed) == ['Cancel: Zoe, project']
+    assert labels(listed) == ['Cancel invitation: Zoe, project']
     chat.write(STRANGER, f'/start {other}')  # Somebody is faster.
-    assert 'Somebody opened this link' in chat.press(OPERATOR, listed, 'Cancel: Zoe, project')['text']
+    assert 'Somebody opened this link' in chat.press(OPERATOR, listed, 'Cancel invitation: Zoe, project')['text']
     [asked, listed] = chat.write(OPERATOR, '/invite')
-    assert labels(asked) == ['Confirm', 'Refuse'] and labels(listed) == []
+    assert labels(asked) == ['Confirm Zoe', 'Refuse this account'] and 'If you refuse, the invitation ends.' in asked['text'] and labels(listed) == []
 
 
 def test_every_question_can_be_cancelled(chat):
@@ -623,18 +654,20 @@ def test_every_question_can_be_cancelled(chat):
         before = db.execute('SELECT count(*) FROM audit').fetchone()[0]
     for command_, lists in (('/invite Eve', False), ('/invite', True), ('/agent', False), ('/agents', True), ('/exchanges', True),
                             ('/coordinators', True), ('/updates', True), ('/people', True), ('/project', False), ('/settings', False)):
-        asked = chat.write(OPERATOR, command_)[-1] if command_ != '/people' else chat.write(OPERATOR, command_)[0]
-        after = chat.press(OPERATOR, asked, 'Cancel')
-        assert after['text'] == (asked['text'] if lists else 'Cancelled. Nothing was changed.') and 'reply_markup' not in after, command_
-        assert chat.press(OPERATOR, asked, 'Cancel') is None  # It works once.
+        asked = chat.write(OPERATOR, command_)[-1]
+        button = 'Close' if lists else 'Cancel'  # A list has nothing to cancel.
+        after = chat.press(OPERATOR, asked, button)
+        assert after['text'] == (re.sub(r'\n\nWhich [a-z ]+\?$', '', asked['text']) if lists else 'Cancelled. Nothing was changed.') and 'reply_markup' not in after, command_
+        assert chat.press(OPERATOR, asked, button) is None  # It works once.
     # Also in the middle, and never twice in one message.
-    for command_, *steps in (('/coordinators', 'project', 'My coordinator', 'one', 'No backup'), ('/agents', 'Remove one'),
+    for command_, *steps in (('/coordinators', 'project', 'My coordinator', 'one', 'No backup'), ('/agents', 'one'), ('/agents', 'one', 'Remove'),
                              ('/project', 'project', 'How often summaries come'), ('/project', 'project', 'Remove the project'),
-                             ('/updates', 'Change: project'), ('/people', 'Remove Kim'), ('/invite Eve', '⬜ project')):
+                             ('/updates', 'project'), ('/people', 'project'), ('/people', 'project', 'Remove Kim'), ('/invite Eve', '⬜ project')):
         asked = chat.write(OPERATOR, command_)[0]
         for step in steps:
             asked = chat.press(OPERATOR, asked, step)
-        assert 'reply_markup' not in chat.press(OPERATOR, asked, 'Cancel')
+        [button] = {'Cancel', 'Close'} & {row[0]['text'] for row in asked['reply_markup']['inline_keyboard']}
+        assert 'reply_markup' not in chat.press(OPERATOR, asked, button)
     with chat.store.tx() as db:
         assert db.execute('SELECT count(*) FROM audit').fetchone()[0] == before
 
@@ -644,7 +677,7 @@ def test_a_waiting_invitation_ends_with_the_removal(chat):
     project = people.projects_of(chat.store, olga)[0]['id']
     [asked] = chat.opened(KIM, 'Kim')
     chat.store.remove_member(project, kim, by=olga)
-    assert 'already over' in chat.press(OPERATOR, asked, 'Confirm')['text']
+    assert 'already over' in chat.press(OPERATOR, asked, 'Confirm Kim')['text']
     assert people.projects_of(chat.store, kim) == []
 
 
@@ -670,6 +703,21 @@ def test_exchanges_can_be_paused_and_resumed(chat):
     assert chat.tell() == []  # The owner who paused it knows.
     assert 'resumed' in chat.press(KIM, paused, 'Resume')['text']
     send(chat.store, one, two)
+
+
+def test_only_paused_exchanges_have_a_button_when_there_are_several(chat):
+    one, two, three, four = (join(chat.store, chat.user(KIM), name) for name in ('one', 'two', 'three', 'four'))
+    for other in (two, three, four):
+        send(chat.store, one, other)
+    chat.store.pause(one.id, two.id, by=chat.user(KIM))
+    chat.tell()
+    [listed] = chat.write(KIM, '/exchanges')
+    resume, pause = labels(listed)
+    assert resume.startswith('Resume ') and 'two' in resume and pause == 'Pause one of them' and ': 1 message\n' in listed['text']
+    which = chat.press(KIM, listed, pause)
+    [button] = [label for label in labels(which) if 'three' in label]
+    assert len(labels(which)) == 2 and 'paused' in chat.press(KIM, which, button)['text']
+    assert code(send, chat.store, one, three) == 'exchange_paused'
 
 
 def test_both_owners_learn_about_the_daily_limit(chat):
@@ -845,3 +893,27 @@ command.run(SimpleNamespace(action='serve', directory=Path(sys.argv[1]), port=in
     finally:
         first.kill()
         first.wait()
+
+
+def test_a_long_list_keeps_its_close_button_on_every_page(chat):
+    for number in range(35):
+        join(chat.store, chat.user(KIM), f'agent-{number:02}')
+    [first] = chat.write(KIM, '/agents')
+    second = chat.press(KIM, first, 'More')
+    for shown in (first, second):
+        assert shown['reply_markup']['inline_keyboard'][-1][0]['text'] == 'Close'
+
+
+def test_updates_tells_each_person_who_can_choose_the_model(chat):
+    assert 'Choose one with /settings.' in chat.write(OPERATOR, '/updates')[0]['text']
+    [told] = chat.write(KIM, '/updates')
+    assert 'The operator of the hub must choose one.' in told['text'] and '/settings' not in told['text']
+
+
+def test_a_pause_says_what_happens_to_waiting_messages(chat):
+    olga = chat.user(OPERATOR)
+    one, two = join(chat.store, olga, 'one'), join(chat.store, olga, 'two')
+    send(chat.store, one, two)
+    [asked] = chat.write(OPERATOR, '/exchanges')
+    paused = chat.press(OPERATOR, asked, labels(asked)[0])
+    assert 'New messages between them are refused' in paused['text'] and 'up to 7 days' in paused['text']

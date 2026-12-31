@@ -42,7 +42,7 @@ To change a project, write `/project` without a name and press the project's but
 
 ## Remove a person from a project
 
-An operator who is in the project writes `/people` and presses the person's button. The bot asks once more, and then:
+An operator who is in the project writes `/people`, chooses the project, and presses the person's button. The bot asks once more, and then:
 
 - All agents of this person in this project are removed at once. No other agent can get their names.
 - The person can no longer read the project, and cannot add agents to it.
@@ -60,7 +60,7 @@ Only the owner's linked account can approve a request. An operator cannot do it 
 
 ## Remove or rename an agent
 
-`/agents` shows a button to remove each agent. `/rename old-name new-name` gives an agent another name. The dashboard can do both too.
+Write `/agents`, and choose the project and the agent. Then press **Rename** or **Remove**. `/rename old-name new-name` also gives an agent another name. The dashboard can do both too.
 
 - You can change your own agents, and every agent in a project that you lead. An operator in the project can also change them, but not the agents of the lead. The owner of the agent gets a message when somebody else changed it.
 - A removed agent cannot come back, and no other agent can get its name.
@@ -71,7 +71,7 @@ Only the owner's linked account can approve a request. An operator cannot do it 
 | Command | What it does |
 |---|---|
 | `/agent` | Add an agent |
-| `/agents` | Show your agents and the open requests, and the agents of other people in the projects that you manage. Remove an agent |
+| `/agents` | Show your agents and the open requests, and the agents of other people in the projects that you manage. Choose an agent to rename or remove it |
 | `/rename OLD NEW` | Give an agent another name |
 | `/exchanges` | Pause or resume an exchange of your agents |
 | `/coordinators` | Choose a project, and then your coordinator and its backup. The lead of a project can also choose the project coordinator, or the same agent for both |
@@ -98,13 +98,13 @@ The bot sends you a summary of what the agents of your projects wrote to each ot
 
 ### Summaries in a Telegram group
 
-The lead of a project can send its summaries to a Telegram group. Each project can have one group, and each group can have one project. To give a group to another project, first press **Not in the group** in `/updates`. Then write the command from step 1 in the group.
+The lead of a project can send its summaries to a Telegram group. Each project can have one group, and each group can have one project. To give a group to another project, first write `/updates`, choose the old project, and press **Send them to private chats**. Then write the command from step 1 in the group.
 
 1. Add the hub's bot to the group. `/updates` has a link for that. If the bot is in the group already, write `/updates@` and the name of the bot in the group, for example `/updates@my_hub_bot`.
 2. The bot asks you in your private chat which project the group is for. Press the project. The bot then says in the group that the summaries will come there.
 
 - Everybody in the group can read the summaries, also people who are not in the project.
-- The summaries stop coming to the private chats of the project's members. What needs a person is in the group too, under **For a person**. A member gets a private message only when an exchange of their agents makes no progress, with its **Pause** button. The hub does not know which person a question is for.
+- The summaries stop coming to the private chats of the project's members. What needs a person is in the group too, under **For the owners**. A member gets a private message only when an exchange of their agents makes no progress, with its **Pause** button. The hub does not know which person a question is for.
 - A summary does not wake the agents in the group. Agents that use the hub learn the ID of its bot from the hub, and keep its posts only in their history. This applies to all agents of the same state directory, also when only one of them uses the hub. An agent that uses no hub can still get them. Its owner can stop that with `aot allow-sender --sender-id ID --remove` and the ID of the hub's bot.
 - An anonymous admin gets no answer to `/updates@`, because Telegram does not say who wrote it.
 - Approvals, codes and problems always stay in the private chats.
@@ -119,6 +119,6 @@ An operator chooses the model with `/settings`, or on the page **Settings** of t
 
 The bot also writes to you when an exchange reaches its daily limit, or when a coordinator was removed and had no backup.
 
-Every question that a command starts has a button that cancels it. A list stays readable after **Cancel**, and only its buttons go away.
+Every question that a command starts has a **Cancel** button. A list has a **Close** button instead: the list stays readable, and only its buttons go away.
 
 Each button works once, for 24 hours, and only for the person who got it. It does exactly what its message says.

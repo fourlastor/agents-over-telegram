@@ -1,5 +1,6 @@
 """Outgoing connections race their addresses instead of waiting out a stalled one."""
 import socket
+import ssl
 import time
 import urllib.request
 
@@ -110,3 +111,12 @@ def test_clients_connect_by_racing(opener):
     assert isinstance(handler, net.RacingHTTPSHandler)
     connection = net._RacingHTTPSConnection('api.example', 443)
     assert connection._create_connection is net.racing_connection
+
+
+def test_every_client_shares_one_tls_context():
+    """A context loads all certificate authorities. One for each client made the memory of the collector grow."""
+    def context():
+        return next(handler._context for handler in urllib.request.build_opener(net.RacingHTTPSHandler()).handlers
+                    if isinstance(handler, urllib.request.HTTPSHandler))
+    first = context()
+    assert first is context() and first.verify_mode == ssl.CERT_REQUIRED and first.check_hostname
