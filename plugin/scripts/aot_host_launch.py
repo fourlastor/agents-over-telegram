@@ -110,8 +110,24 @@ MAX_NOTICE = 4096
 # project's .aot-runtime.json names another runtime; the launcher then starts
 # the same command on that one. An older runtime ignores the variable.
 RUNTIME_MOVED = 3
-# Bound the restarts of one launcher run, in case paths never compare equal.
+# Bound the restarts that follow each other quickly, in case paths never compare
+# equal. Real updates can be many during a wait of days, and must not end it.
 MAX_RUNTIME_SWITCHES = 5
+QUICK_SWITCH_SECONDS = 60
+
+
+class _Switches:
+    """Counts quick runtime changes. ``allowed`` is asked after each runtime that moved."""
+
+    def __init__(self):
+        self.quick = 0
+        self.began = time.monotonic()
+
+    def allowed(self):
+        now = time.monotonic()
+        self.quick = self.quick + 1 if now - self.began < QUICK_SWITCH_SECONDS else 0
+        self.began = now
+        return self.quick <= MAX_RUNTIME_SWITCHES
 
 
 def _host_pid(args):
@@ -149,7 +165,8 @@ def _next_runtime(args, project):
 def _follow(args, project):
     """Run a long-lived command and move it to each new runtime the pointer names."""
     import subprocess
-    for _ in range(MAX_RUNTIME_SWITCHES + 1):
+    switches = _Switches()
+    while True:
         try:
             code = subprocess.call(args, env=_follow_env(args))
         except OSError:
@@ -158,9 +175,22 @@ def _follow(args, project):
         if code != RUNTIME_MOVED:
             return code
         args = _next_runtime(args, project)
-        if args is None:
+        if args is None or not switches.allowed():
             return 0
-    return 0
+
+
+def _take_hook_timeout(args):
+    """Remove --hook-timeout from the arguments. Returns the rest, and its seconds or None.
+
+    It repeats the "timeout" of the hook, which Claude Code does not tell its
+    hooks. A runtime that predates it would refuse the option, so the runtime
+    gets it in the environment.
+    """
+    if "--hook-timeout" not in args:
+        return args, None
+    at = args.index("--hook-timeout")
+    value = args[at + 1] if at + 1 < len(args) else ""
+    return args[:at] + args[at + 2:], int(value) if value.isascii() and value.isdigit() else None
 
 
 def _wake(args, project, hook_input):
@@ -172,14 +202,22 @@ def _wake(args, project, hook_input):
     result instead of replacing itself with the runtime.
     """
     import subprocess
+    started = time.monotonic()
+    args, hook_timeout = _take_hook_timeout(args)
     args = args + ["--project-dir", project, "--host-pid", _host_pid(args)]
     session = _session(hook_input)
     if session:
         args += ["--session", session]
-    for _ in range(MAX_RUNTIME_SWITCHES + 1):
+    switches = _Switches()
+    while True:
+        env = _follow_env(args)
+        env.pop("AOT_HOOK_SECONDS", None)
+        if hook_timeout is not None:
+            # What is left: Claude Code counts from the start of this launcher, also when the runtime changes.
+            env["AOT_HOOK_SECONDS"] = str(max(0, int(hook_timeout - (time.monotonic() - started))))
         try:
             result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.PIPE, env=_follow_env(args))
+                                    stderr=subprocess.PIPE, env=env)
         except OSError:
             return 0
         if result.returncode != RUNTIME_MOVED:
@@ -187,7 +225,7 @@ def _wake(args, project, hook_input):
         # The project moved to a new runtime: keep waiting on that one, so an
         # idle session is never left without a waiter running current code.
         args = _next_runtime(args, project)
-        if args is None:
+        if args is None or not switches.allowed():
             return 0
     notice = result.stderr[:MAX_NOTICE]
     if result.returncode != 2 or not notice.startswith(NOTICE):

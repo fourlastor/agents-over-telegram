@@ -301,8 +301,12 @@ def parser():
                                       "one; off keeps the senders added so far)")
             command.add_argument("--keep-alive", dest="keep_alive", choices=["on", "off"],
                                  help="on: Claude Code only; when an idle session's background listener reaches its "
-                                      "23-hour limit, wake the session for one short turn so a new listener starts "
-                                      "(off by default: after 23 idle hours the session stops hearing Telegram)")
+                                      "--listen-hours, wake the session for one short turn so a new listener starts "
+                                      "(off by default: the idle session then stops hearing Telegram)")
+            command.add_argument("--listen-hours", dest="listen_hours", type=int, metavar="HOURS",
+                                 help="Claude Code only: how long an idle session listens after its last turn, "
+                                      "1 to 167 (default 72). Listening costs no model turn. A plugin before 1.1.0 "
+                                      "stops after 23 hours")
             command.add_argument("--approvals-in", dest="approvals_in", choices=["private", "group"],
                                  help="where owner approvals are asked: private (default) in the owner's private "
                                       "chat with the bot, or group in this group or topic as a message only the "
@@ -405,7 +409,7 @@ def parser():
     wake.add_argument("--session", default="", help="Host session id; one waiter runs per client and session")
     wake.add_argument("--host-pid", type=int, help="Host process; the waiter stops when it is gone")
     wake.add_argument("--duration", type=float, default=None,
-                      help="Seconds to wait before exiting quietly (Claude Code: 82800; Antigravity: 0, no limit)")
+                      help="Seconds to wait before exiting quietly (Claude Code: the listen-hours setting; Antigravity: 0, no limit)")
     from .hub import command as hub_command
     _add_hub_agent_commands(hub_command.add_parser(sub))
     sub.add_parser("demo", help="Run a standalone temporary two-agent offline demonstration")
@@ -724,7 +728,7 @@ def run(args):
                    "wake_interval": args.wake_interval, "wake_exempt": args.wake_exempt,
                    "owner_notify": switch(args.owner_notify), "model_judge": switch(args.model_judge),
                    "auto_allow": switch(args.auto_allow), "keep_alive": switch(args.keep_alive),
-                   "approvals_in": args.approvals_in}
+                   "approvals_in": args.approvals_in, "listen_hours": args.listen_hours}
         warnings = []
         if args.model_judge == "on":
             warnings.append("With the addressed filter, recent messages from this group or topic will be sent "
@@ -739,9 +743,9 @@ def run(args):
             warnings.append("This agent will be able to send you private notices from the bot, at most 3 per "
                             "hour and 10 per day.")
         if args.keep_alive == "on":
-            warnings.append("Claude Code only: when this idle session's background listener reaches its 23-hour "
-                            "limit, it wakes the session for one short turn so a new listener starts. Each such "
-                            "turn reads the whole conversation without the prompt cache, once per idle day.")
+            warnings.append("Claude Code only: when this idle session's background listener reaches its time "
+                            "limit (--listen-hours, 72 by default), it wakes the session for one short turn so a new "
+                            "listener starts. Each such turn reads the whole conversation without the prompt cache.")
         if warnings:
             # The whole command waits for the owner, so nothing applies half.
             pending = _confirm_or_ask_owner(core, client_id, " ".join(warnings), "delivery_settings",

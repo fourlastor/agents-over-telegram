@@ -30,8 +30,9 @@ SETTINGS = (
     ('auto_allow', 'Auto-allow', (False, True), ('Off', 'On')),
     ('keep_alive', 'Keep-alive', (False, True), ('Off', 'On')),
     ('approvals_in', 'Ask approvals in', ('private', 'group'), ('Private', 'Group')),
+    ('listen_hours', 'Listen when idle', (24, 72, 120, 167), ('1d', '3d', '5d', '7d')),
 )
-SECTIONS = (('Messages', (0, 1, 2)), ('Wake-ups', (3, 4, 5, 9)), ('Access', (8, 7, 6, 10)))
+SECTIONS = (('Messages', (0, 1, 2)), ('Wake-ups', (3, 4, 5, 11, 9)), ('Access', (8, 7, 6, 10)))
 
 # Turning these on needs a second tap, with the warning the terminal shows.
 WARNINGS = {
@@ -39,7 +40,7 @@ WARNINGS = {
                    'decision model to decide whether a message is meant for this agent.',
     'auto_allow': 'Everyone who posts in this group, people and bots, becomes an allowed sender and can give '
                   'this agent work, including anyone who joins later through an invite link.',
-    'keep_alive': 'An idle Claude Code session is woken for one short turn per idle day, which reads the '
+    'keep_alive': 'An idle Claude Code session is woken for one short turn each time its listening time ends, which reads the '
                   'whole conversation without the prompt cache.',
 }
 

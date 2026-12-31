@@ -1030,7 +1030,7 @@ class Core:
             if 'private' not in {row['name'] for row in db.execute('PRAGMA table_info(pairings)')}:
                 db.execute('ALTER TABLE pairings ADD COLUMN private INTEGER NOT NULL DEFAULT 0')
             # Claude Code's idle-session waiter wakes the session once when its
-            # time limit ends; off until the owner accepts that daily turn.
+            # time limit ends; off until the owner accepts that turn.
             # Development builds kept one settings panel per connection; a panel is
             # one per owner now. Panels are disposable: the owner sends /settings again.
             if 'remove' not in {row['name'] for row in db.execute('PRAGMA table_info(widget_answers)')}:
@@ -1045,6 +1045,8 @@ class Core:
                 db.execute('ALTER TABLE settings_panels ADD COLUMN shown TEXT')
             if 'keep_alive' not in binding_columns:
                 db.execute('ALTER TABLE bindings ADD COLUMN keep_alive INTEGER NOT NULL DEFAULT 0')
+            if 'listen_hours' not in binding_columns:
+                db.execute(f'ALTER TABLE bindings ADD COLUMN listen_hours INTEGER NOT NULL DEFAULT {self.LISTEN_HOURS}')
             # Where owner approvals are asked: the owner's private chat (the
             # default) or the bound group, as a message only the owner sees.
             if 'approvals_in' not in binding_columns:
@@ -1466,7 +1468,8 @@ class Core:
 
     def delivery_settings(self, client_id, delivery_filter=None, capture_context=None, accept_media=None,
                           reaction_wake=None, wake_interval=None, wake_exempt=None, owner_notify=None,
-                          model_judge=None, auto_allow=None, keep_alive=None, approvals_in=None):
+                          model_judge=None, auto_allow=None, keep_alive=None, approvals_in=None,
+                          listen_hours=None):
         """Local operator control; never exposed as an agent MCP mutation.
 
         ``delivery_filter`` 'all' (the default) delivers every message from an
@@ -1502,7 +1505,9 @@ class Core:
         it off keeps the senders added so far.
         ``keep_alive`` lets Claude Code's idle-session waiter wake the session
         once when its time limit ends, so a new waiter starts; it costs one short
-        turn per idle day and is off until the owner turns it on.
+        turn each time and is off until the owner turns it on.
+        ``listen_hours`` is that time limit: how long an idle Claude Code session
+        listens after its last turn. Listening costs no model turn.
         ``approvals_in`` is where owner approvals are asked: 'private' (the
         default) in the owner's private chat, or 'group' in the bound group as
         an ephemeral message only the owner sees, with the private chat as the
@@ -1513,7 +1518,7 @@ class Core:
                    'accept_media': accept_media, 'reaction_wake': reaction_wake,
                    'wake_interval': wake_interval, 'wake_exempt': wake_exempt,
                    'owner_notify': owner_notify, 'model_judge': model_judge, 'auto_allow': auto_allow,
-                   'keep_alive': keep_alive, 'approvals_in': approvals_in}
+                   'keep_alive': keep_alive, 'approvals_in': approvals_in, 'listen_hours': listen_hours}
         self._check_delivery_settings(changes)
         with self._tx() as db:
             self._binding(db, client_id)
@@ -1522,10 +1527,13 @@ class Core:
         return self._delivery_settings_view(row)
 
     APPROVALS_IN = ('private', 'group')
+    LISTEN_HOURS = 72
+    LISTEN_HOURS_MAX = 167  # An hour less than the timeout of the hook in claude/hooks.json.
     _BOOL_SETTINGS = ('capture_context', 'accept_media', 'owner_notify', 'model_judge', 'auto_allow', 'keep_alive')
 
     def _check_delivery_settings(self, changes):
         if set(changes) - {'delivery_filter', 'reaction_wake', 'wake_interval', 'wake_exempt', 'approvals_in',
+                           'listen_hours',
                            *self._BOOL_SETTINGS}:
             raise CoreError('invalid_delivery_settings')
         value = changes.get('approvals_in')
@@ -1541,6 +1549,9 @@ class Core:
             raise CoreError('invalid_delivery_settings')
         value = changes.get('wake_interval')
         if value is not None and (not _integer(value) or not 0 <= value <= self.WAKE_INTERVAL_MAX):
+            raise CoreError('invalid_delivery_settings')
+        value = changes.get('listen_hours')
+        if value is not None and (not _integer(value) or not 1 <= value <= self.LISTEN_HOURS_MAX):
             raise CoreError('invalid_delivery_settings')
         value = changes.get('wake_exempt')
         if value is not None and value not in self.WAKE_EXEMPT_MODES:
@@ -1562,7 +1573,8 @@ class Core:
                 'wake_interval': row['wake_interval'], 'wake_exempt': row['wake_exempt'],
                 'owner_notify': bool(row['owner_notify']), 'model_judge': bool(row['model_judge']),
                 'auto_allow': bool(row['auto_allow']), 'keep_alive': bool(row['keep_alive']),
-                'approvals_in': row['approvals_in'], 'context_window_seconds': self.HISTORY_WINDOW}
+                'approvals_in': row['approvals_in'], 'listen_hours': row['listen_hours'],
+                'context_window_seconds': self.HISTORY_WINDOW}
 
     def _limits(self, db):
         row = db.execute('SELECT * FROM exchange_limits WHERE singleton=1').fetchone()
@@ -1815,6 +1827,7 @@ class Core:
                             'auto_allow': bool(row['auto_allow']),
                             'checking_if_private': bool(row['private_check']),
                             'keep_alive': bool(row['keep_alive']),
+                            'listen_hours': row['listen_hours'],
                             'approvals_in': row['approvals_in']} if row else None,
                 'reactions': self._reaction_capability(row) if row else None,
                 'state': state, 'next_action': {'code': action, 'message': message},

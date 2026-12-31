@@ -2,6 +2,7 @@
 
 Everything is offline: fake transport state in tmp_path, no agent host CLI.
 """
+import importlib.util
 import json
 import os
 import re
@@ -12,14 +13,17 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from agents_over_telegram import compat
 from agents_over_telegram import cli
+from agents_over_telegram import hosts
+from agents_over_telegram.core import Core, CoreError
 from agents_over_telegram.credentials import read_private_json
 from agents_over_telegram.hosts import RUNTIME_POINTER, read_runtime_pointer, runtime_pointer
-from agents_over_telegram.transport import FileFakeTransport
+from agents_over_telegram.transport import FakeTransport, FileFakeTransport
 from conftest import posix_only
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -668,6 +672,84 @@ def test_keep_alive_wakes_the_session_once_at_the_time_limit(tmp_path):
     quiet = run_wake('--project-dir', result['project_dir'], '--duration', '0.5')
     assert (quiet.returncode, quiet.stderr) == (0, '')
     assert exits(result) == ['keep_alive_refresh', 'watch_ended:duration_elapsed']
+
+
+def test_the_hook_passes_its_own_timeout(tmp_path):
+    hooks = json.loads((ROOT / 'claude' / 'hooks.json').read_text(encoding='utf-8'))['hooks']
+    wakes = [hook for groups in hooks.values() for group in groups for hook in group['hooks'] if hook.get('asyncRewake')]
+    assert len(wakes) == 3
+    for hook in wakes:
+        assert hook['command'].endswith(f"wake --host claude --hook-timeout {hook['timeout']}")
+        assert Core.LISTEN_HOURS_MAX * 3600 == hook['timeout'] - hosts.HOOK_SLACK
+
+
+@pytest.mark.parametrize('left, hours, seconds', [
+    ('604800', 72, 72 * 3600), ('604790', 167, 604790 - 3600), ('604800', None, 72 * 3600),
+    (None, 72, 82800), (None, 5, 5 * 3600), ('odd', 72, 82800), ('10', 72, 1)])
+def test_the_waiter_ends_before_claude_code_stops_it(monkeypatch, left, hours, seconds):
+    monkeypatch.delenv('AOT_HOOK_SECONDS', raising=False)
+    if left is not None:
+        monkeypatch.setenv('AOT_HOOK_SECONDS', left)
+    assert hosts._listen_seconds({} if hours is None else {'listen_hours': hours}) == seconds
+
+
+def test_the_listening_time_is_a_setting(tmp_path):
+    result = connected(tmp_path)
+
+    def change(*args):
+        return invoke('--state-dir', result['state_dir'], '--fake', 'delivery-settings', '--client-file', result['client_file'], *args)
+    assert change()['listen_hours'] == 72
+    assert change('--listen-hours', '120')['listen_hours'] == 120  # It costs nothing, so the owner is not asked.
+    core = Core(Path(result['state_dir']), FakeTransport())
+    assert hosts._routing(core, result['client_id'])['listen_hours'] == 120
+    for wrong in (0, 168, True, 1.5):
+        with pytest.raises(CoreError, match='invalid_delivery_settings'):
+            core.delivery_settings(result['client_id'], listen_hours=wrong)
+
+
+def test_the_launcher_tells_the_runtime_how_much_time_is_left(tmp_path, monkeypatch):
+    """A runtime that takes over later gets only the rest, and an old one never sees the option."""
+    spec = importlib.util.spec_from_file_location('launcher_time', LAUNCHER)
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    calls, now = [], [1000.0]
+
+    def run(args, env, **_):
+        calls.append((args, env.get('AOT_HOOK_SECONDS')))
+        now[0] += 90000
+        return SimpleNamespace(returncode=launcher.RUNTIME_MOVED if len(calls) == 1 else 0, stderr=b'')
+    monkeypatch.setenv('AOT_HOOK_SECONDS', '5')
+    monkeypatch.setattr(subprocess, 'run', run)
+    monkeypatch.setattr(launcher.time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(launcher, '_next_runtime', lambda args, project: ['new', *args[1:]])
+    launcher._wake(['old', 'wake', '--host', 'claude', '--hook-timeout', '604800'], str(tmp_path), b'{}')
+    assert [seconds for _, seconds in calls] == ['604800', '514800']
+    assert [args[0] for args, _ in calls] == ['old', 'new'] and not any('--hook-timeout' in args for args, _ in calls)
+    calls[:] = [None]
+    launcher._wake(['old', 'wake', '--host', 'claude'], str(tmp_path), b'{}')
+    assert calls[1][1] is None  # Not what another hook left in the environment.
+
+
+@pytest.mark.parametrize('command', ['_wake', '_follow'])
+@pytest.mark.parametrize('each, moves, expected', [(3600, 20, 21), (1, 20, 6)])
+def test_only_quick_runtime_changes_are_limited(tmp_path, monkeypatch, command, each, moves, expected):
+    """Many updates during a long wait must not leave the session deaf; a fast loop must end."""
+    spec = importlib.util.spec_from_file_location('launcher_moves', LAUNCHER)
+    launcher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(launcher)
+    runs, now = [], [1000.0]
+
+    def run(args, env, **_):
+        runs.append(args)
+        now[0] += each
+        code = launcher.RUNTIME_MOVED if len(runs) <= moves else 0
+        return code if command == '_follow' else SimpleNamespace(returncode=code, stderr=b'')
+    monkeypatch.setattr(subprocess, 'call' if command == '_follow' else 'run', run)
+    monkeypatch.setattr(launcher.time, 'monotonic', lambda: now[0])
+    monkeypatch.setattr(launcher, '_next_runtime', lambda args, project: args)
+    args = ['aot', 'wake', '--host', 'claude'], str(tmp_path)
+    assert (launcher._follow(*args) if command == '_follow' else launcher._wake(*args, b'{}')) == 0
+    assert len(runs) == expected
 
 
 def test_keep_alive_is_quiet_when_the_host_is_gone_or_a_newer_waiter_runs(tmp_path):
